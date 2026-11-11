@@ -899,6 +899,8 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
                 return 0;
             }
             try {
+                if (size > kMaxBufferedSaveBytes || bw->buf.size() > kMaxBufferedSaveBytes - size)
+                    return 0;
                 auto* src = static_cast<const uint8_t*>(data);
                 bw->buf.insert(bw->buf.end(), src, src + size);
                 return 1;
