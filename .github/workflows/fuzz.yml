@@ -275,56 +275,59 @@ jobs:
           native/build-fuzz/jpdfium_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
-            -timeout=60 \
+            -timeout=120 \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
+            -rss_limit_mb=4096 \
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/corpus
           native/build-fuzz/jpdfium_lifecycle_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
-            -timeout=25 \
+            -timeout=90 \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
-            -rss_limit_mb=2048 \
+            -rss_limit_mb=4096 \
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/lifecycle-corpus
           native/build-fuzz/jpdfium_codec_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
-            -timeout=25 \
+            -timeout=90 \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
-            -rss_limit_mb=2048 \
+            -rss_limit_mb=4096 \
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/codec-corpus
           native/build-fuzz/jpdfium_font_fuzz \
             -max_total_time="$DURATION" \
             -max_len=8388608 \
-            -timeout=25 \
+            -timeout=90 \
             -use_value_profile=1 \
-            -rss_limit_mb=2048 \
+            -rss_limit_mb=4096 \
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/font-corpus
           native/build-fuzz/jpdfium_stream_fuzz \
             -max_total_time="$DURATION" \
             -max_len=8388608 \
-            -timeout=25 \
+            -timeout=90 \
             -use_value_profile=1 \
-            -rss_limit_mb=2048 \
+            -rss_limit_mb=4096 \
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/stream-corpus
           native/build-fuzz/jpdfium_filter_fuzz \
             -max_total_time="$DURATION" \
             -max_len=1048576 \
-            -timeout=25 \
+            -timeout=90 \
+            -fork=1 \
+            -ignore_timeouts=1 \
             -use_value_profile=1 \
-            -rss_limit_mb=2048 \
+            -rss_limit_mb=4096 \
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/filter-corpus

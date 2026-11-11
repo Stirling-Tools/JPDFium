@@ -120,6 +120,7 @@ public final class ImageCodecs {
         if (data == null || data.length == 0) {
             throw new IllegalArgumentException("data must not be null or empty");
         }
+        checkFirstImageDimensions(data);
         ImageCodec codec = Holder.CODEC;
         if (codec != null) {
             try {
@@ -187,12 +188,13 @@ public final class ImageCodecs {
     }
 
     /**
-     * Checks the declared dimensions of the first frame with a throwaway reader
-     * before ImageIO allocates the decoded raster. The actual decode still uses
-     * ImageIO.read so its multi-reader fallback behavior is preserved.
+     * Checks the declared frame count and dimensions with a throwaway reader
+     * before a codec or ImageIO allocates any decoded raster. The actual decode
+     * still uses the codec or ImageIO.read so its multi-reader behavior is
+     * preserved.
      */
     private static void checkFirstImageDimensions(byte[] data) throws IOException {
-        if (MAX_IMAGE_DIMENSION <= 0 && MAX_IMAGE_PIXELS <= 0) {
+        if (!limitsActive()) {
             return;
         }
         try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
@@ -207,6 +209,10 @@ public final class ImageCodecs {
             try {
                 reader.setInput(iis, true, true);
                 checkImageDimensions(reader, 0);
+                int count = MAX_FRAMES > 0 ? checkedFrameCount(reader) : 1;
+                for (int i = 1; i < count; i++) {
+                    checkImageDimensions(reader, i);
+                }
             } finally {
                 reader.dispose();
             }
