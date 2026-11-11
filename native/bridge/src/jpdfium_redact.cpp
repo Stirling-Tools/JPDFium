@@ -867,8 +867,8 @@ struct AppearanceGuard {
     explicit AppearanceGuard(FPDF_DOCUMENT document) : doc(document) {}
 
     bool allows(FPDF_PAGE page, int32_t pageIndex) {
-        if (!pageHasAppearances(page)) return true;
 #ifdef JPDFIUM_HAS_QPDF
+        (void)page;
         if (!computed) {
             safe = appearanceSafePages(doc);
             computed = true;
