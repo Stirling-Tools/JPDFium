@@ -245,23 +245,20 @@ std::string Name(QPDFObjectHandle h) {
 // the renderer's tile raster dimensions. Clamp the step magnitude to what PDF
 // rasterisers accept.
 void ClampPatternSteps(QPDFObjectHandle pattern) {
-    // Tiling patterns are streams; isDictionary() is false for them.
+    if (!pattern.isDictionary() && !pattern.isStream()) return;
     QPDFObjectHandle dict = pattern.isStream() ? pattern.getDict() : pattern;
-    if (!dict.isDictionary()) return;
     QPDFObjectHandle type = dict.getKey("/PatternType");
     if (!type.isInteger() || type.getIntValueAsInt() != 1) return;
     for (const char* key : {"/XStep", "/YStep"}) {
         QPDFObjectHandle value = dict.getKey(key);
-        if (!value.isNumber()) continue;
-        double original = value.getNumericValue();
-        // Negative steps are valid (renderers use the magnitude); keep the sign.
-        double step = original;
-        if (!std::isfinite(step) || step == 0.0) {
+        double step = value.isNumber() ? value.getNumericValue() : 1.0;
+        if (!std::isfinite(step) || std::fabs(step) < 1e-12) {
             step = 1.0;
-        } else if (std::abs(step) > 32767.0) {
+        } else if (std::fabs(step) > 32767.0) {
             step = std::copysign(32767.0, step);
         }
-        if (step != original) dict.replaceKey(key, QPDFObjectHandle::newReal(step, 4));
+        if (!value.isNumber() || std::fabs(value.getNumericValue() - step) > 1e-9)
+            dict.replaceKey(key, QPDFObjectHandle::newReal(step, 4));
     }
 }
 
