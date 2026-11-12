@@ -2133,6 +2133,7 @@ static void repair_simple_font_widths(QPDFObjectHandle& target, FT_Face face,
             item = existing_widths.getArrayItem(index);
         const bool existing_number = item.isNumber();
         const double preserved = existing_number ? item.getNumericValue() : 0.0;
+        const bool existing_nonnegative = existing_number && preserved >= 0.0;
         int computed = 0;
         const bool resolved = simple_glyphs[code].gid != 0 &&
                               pdf_width_from_glyph(face, simple_glyphs[code].gid, computed);
