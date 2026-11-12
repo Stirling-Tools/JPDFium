@@ -15,6 +15,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -319,6 +320,18 @@ public final class PdfFontAuditor {
      * @return fonts in file order, or an empty list when the native build cannot inventory
      */
     public static List<FontResource> inventory(PdfDocument doc) {
+        // Prefer the original file so a large file-backed document is never
+        // serialized just to list its font resources.
+        Path sourcePath = doc.sourcePath();
+        if (!doc.isContentModified()
+                && sourcePath != null
+                && QpdfLib.isFileFontInventorySupported()) {
+            String json = QpdfLib.inspectFonts(sourcePath);
+            if (json != null) {
+                List<FontResource> parsed = parseInventory(json);
+                if (!parsed.isEmpty()) return parsed;
+            }
+        }
         // sourceBytes() is the open-time snapshot. After an in-memory edit it no longer
         // describes the document, so inventory the serialized current state instead.
         byte[] source = doc.sourceBytes();
@@ -343,27 +356,72 @@ public final class PdfFontAuditor {
             String json = QpdfLib.inspectFonts(pdf);
             if (json != null) {
                 List<FontResource> all = parseInventory(json);
-                if (!all.isEmpty()) {
-                    List<FontResource> resources = new ArrayList<>();
-                    for (FontResource resource : all) {
-                        if (resource.baseName().isEmpty() || resource.embedded()
-                                || "Type3".equals(resource.subtype())) continue;
-                        resources.add(resource);
-                    }
-                    return resources;
-                }
+                if (!all.isEmpty()) return nonEmbeddedResources(all);
             }
         }
         try (PdfDocument doc = PdfDocument.open(pdf)) {
-            List<FontResource> resources = new ArrayList<>();
-            for (FontInfo font : audit(doc).nonEmbeddedFonts()) {
-                resources.add(new FontResource(
-                        font.baseName(), "", "", false, false, false, false, false, "", Set.of(), ""));
+            if (QpdfLib.isFontInventorySupported()) {
+                List<FontResource> all = inventory(doc);
+                if (!all.isEmpty()) return nonEmbeddedResources(all);
             }
-            return resources;
+            return auditFallback(doc);
         } catch (Exception e) {
             throw e instanceof JPDFiumException jpe ? jpe : new JPDFiumException(e);
         }
+    }
+
+    /**
+     * File-backed form of {@link #unembeddedResources(byte[])}. Uses the native file inventory
+     * when available so the input is never materialized on the Java heap.
+     */
+    static List<FontResource> unembeddedResources(Path pdf) {
+        if (QpdfLib.isFileFontInventorySupported()) {
+            String json = QpdfLib.inspectFonts(pdf);
+            if (json != null) {
+                List<FontResource> all = parseInventory(json);
+                if (!all.isEmpty()) return nonEmbeddedResources(all);
+            }
+        }
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            if (QpdfLib.isFontInventorySupported()) {
+                List<FontResource> all = inventory(doc);
+                if (!all.isEmpty()) return nonEmbeddedResources(all);
+            }
+            return auditFallback(doc);
+        } catch (Exception e) {
+            throw e instanceof JPDFiumException jpe ? jpe : new JPDFiumException(e);
+        }
+    }
+
+    private static List<FontResource> nonEmbeddedResources(List<FontResource> all) {
+        List<FontResource> resources = new ArrayList<>();
+        for (FontResource resource : all) {
+            if (resource.baseName().isEmpty()
+                    || resource.embedded()
+                    || "Type3".equals(resource.subtype())) continue;
+            resources.add(resource);
+        }
+        return resources;
+    }
+
+    private static List<FontResource> auditFallback(PdfDocument doc) {
+        List<FontResource> resources = new ArrayList<>();
+        for (FontInfo font : audit(doc).nonEmbeddedFonts()) {
+            resources.add(
+                    new FontResource(
+                            font.baseName(),
+                            "",
+                            "",
+                            false,
+                            false,
+                            false,
+                            false,
+                            false,
+                            "",
+                            Set.of(),
+                            ""));
+        }
+        return resources;
     }
 
     static List<FontResource> inventoryBytes(byte[] pdf) {
