@@ -3866,9 +3866,9 @@ void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool sy
         font.removeKey("/Encoding");
         auto unicodeOf = unicodeByGlyph(face, symbolic);
         std::map<uint32_t, FT_ULong> codes;
+        SimpleEncoding none;
         for (int code = 0; code < 256; ++code) {
-            FT_UInt gid = FT_Get_Char_Index(face, code);
-            if (!gid) gid = FT_Get_Char_Index(face, 0xF000 | code);
+            FT_UInt gid = glyphForCode(face, code, true, none);
             if (gid) {
                 if (auto it = unicodeOf.find(gid); it != unicodeOf.end()) codes[code] = it->second;
             }
@@ -4820,10 +4820,6 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 } else {
                     pinTrueTypeMapping(*qpdf, target, program.face, symbolic);
                 }
-            }
-            if (!cid && (mode == 1 || !target.getKey("/Widths").isArray()) &&
-                !addWidths(target, program.face, mapBuiltIn)) {
-                continue;
             }
             // OTTO/CFF can be carried by a pre-1.6 PDF as /FontFile3
             // /Subtype /Type1C or /CIDFontType0C instead of requiring /Subtype /OpenType

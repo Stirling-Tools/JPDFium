@@ -2189,9 +2189,12 @@ static std::map<uint32_t, int> parse_cid_widths(QPDFObjectHandle const& w, bool*
             const auto run = items[i].getArrayAsVector();
             ++i;
             for (size_t j = 0; j < run.size() && first + j <= kFontMaxCid; ++j) {
-                if (run[j].isNumber())
+                if (run[j].isNumber()) {
                     widths[first + static_cast<uint32_t>(j)] =
                         static_cast<int>(std::lround(run[j].getNumericValue()));
+                } else {
+                    complete = false;
+                }
             }
             continue;
         }
@@ -2200,7 +2203,10 @@ static std::map<uint32_t, int> parse_cid_widths(QPDFObjectHandle const& w, bool*
         const uint32_t last = static_cast<uint32_t>(items[i].getIntValueAsInt());
         const int width = static_cast<int>(std::lround(items[i + 1].getNumericValue()));
         i += 2;
-        if (last < first || last > kFontMaxCid) continue;
+        if (last < first || last > kFontMaxCid) {
+            complete = false;
+            continue;
+        }
         for (uint32_t cid = first; cid <= last; ++cid) widths[cid] = width;
     }
     *complete = true;
