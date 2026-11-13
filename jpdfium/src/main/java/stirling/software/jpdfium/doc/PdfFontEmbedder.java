@@ -8,7 +8,9 @@ import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -298,9 +300,9 @@ public final class PdfFontEmbedder {
                 statuses.add(new FontStatus(name, "", -1, false, blocker));
                 continue;
             }
-            Face face = resolve(index, name);
+            Face face = resolveName(index, name);
             if (face == null) {
-                Face restricted = restricted(index, name);
+                Face restricted = restrictedName(index, name);
                 statuses.add(restricted == null
                         ? new FontStatus(name, "", -1, false, "no matching font")
                         : new FontStatus(name, source(restricted), restricted.fsType(), false,
@@ -430,11 +432,11 @@ public final class PdfFontEmbedder {
     public static FontStatus diagnose(String baseName, Path... fontDirs) {
         Map<String, Face> index = indexFor(fontDirs);
         boolean allowCjkHints = fontDirs.length == 0;
-        Face face = resolve(index, baseName, allowCjkHints);
+        Face face = resolveName(index, baseName, allowCjkHints);
         if (face != null) {
             return new FontStatus(baseName, source(face), face.fsType(), true, "available");
         }
-        Face restricted = restricted(index, baseName, allowCjkHints);
+        Face restricted = restrictedName(index, baseName, allowCjkHints);
         return restricted == null
                 ? new FontStatus(baseName, "", -1, false, "no matching font")
                 : new FontStatus(baseName, source(restricted), restricted.fsType(), false,
@@ -500,7 +502,7 @@ public final class PdfFontEmbedder {
         Map<Face, byte[]> operationPrograms = new HashMap<>();
         for (String name : missing) {
             if (blockers.containsKey(name)) continue;
-            Face face = resolve(index, name);
+            Face face = resolveName(index, name);
             if (face == null) continue;
             byte[] data = program(face, operationPrograms);
             if (!embeddableProgram(programFsType(face, data))) continue;
@@ -576,6 +578,56 @@ public final class PdfFontEmbedder {
         // A real installed face beats a bundled alias with the same name.
         if (existing.resource() != null && replacement.resource() == null) return replacement;
         return existing;
+    }
+
+    private static Face resolveName(Map<String, Face> index, String name) {
+        return resolveName(index, name, true);
+    }
+
+    private static Face resolveName(Map<String, Face> index, String name, boolean allowCjkHints) {
+        Face direct = resolve(index, name, allowCjkHints);
+        if (direct != null) return direct;
+        for (String candidate : nameKeys(name)) {
+            Face face = resolve(index, candidate, allowCjkHints);
+            if (face != null) return face;
+        }
+        return null;
+    }
+
+    private static Face restrictedName(Map<String, Face> index, String name) {
+        return restrictedName(index, name, true);
+    }
+
+    private static Face restrictedName(
+            Map<String, Face> index, String name, boolean allowCjkHints) {
+        Face direct = restricted(index, name, allowCjkHints);
+        if (direct != null) return direct;
+        for (String candidate : nameKeys(name)) {
+            Face face = restricted(index, candidate, allowCjkHints);
+            if (face != null) return face;
+        }
+        return null;
+    }
+
+    static List<String> nameKeys(String name) {
+        List<String> keys = new ArrayList<>(2);
+        String direct = key(name);
+        if (!direct.isEmpty()) keys.add(direct);
+        boolean latin1 = !name.isEmpty() && name.chars().allMatch(c -> c <= 0xFF);
+        if (latin1) {
+            try {
+                String decoded = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(name.getBytes(StandardCharsets.ISO_8859_1)))
+                        .toString();
+                String decodedKey = key(decoded);
+                if (!decodedKey.isEmpty() && !keys.contains(decodedKey)) keys.add(decodedKey);
+            } catch (CharacterCodingException ignored) {
+                // Not a UTF-8 byte sequence after the Latin-1 round trip.
+            }
+        }
+        return keys;
     }
 
     static String key(String name) {
