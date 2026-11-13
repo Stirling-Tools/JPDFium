@@ -5104,7 +5104,7 @@ std::string inspectFonts(QPDF& qpdf) {
             }
         }
         for (size_t directIndex = 0; directIndex < directFonts.size(); ++directIndex) {
-            auto directFont = directFonts[directIndex];
+            QPDFObjectHandle directFont = directFonts[directIndex];
             std::string key = directFont.unparse();
             if (!reachableDirect.contains(key)) continue;
             auto subtype = directFont.getKey("/Subtype");
