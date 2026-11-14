@@ -231,10 +231,8 @@ public final class QpdfLib {
         Semaphore held = acquireSlotOrThrow("font inspection");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment jsonPtr = arena.allocate(ADDRESS);
-            int rc =
-                    (int)
-                            INSPECT_FONTS_FILE_HANDLE.invokeExact(
-                                    arena.allocateFrom(input.toAbsolutePath().toString()), jsonPtr);
+            int rc = (int) INSPECT_FONTS_FILE_HANDLE.invokeExact(
+                    arena.allocateFrom(input.toAbsolutePath().toString()), jsonPtr);
             if (rc != 0) return null;
             MemorySegment json = jsonPtr.get(ADDRESS, 0);
             if (json.equals(MemorySegment.NULL)) return null;
@@ -251,7 +249,7 @@ public final class QpdfLib {
         }
     }
 
-    /** Single-font form of {@link #embedFonts}, replacing the embedded program of every font named {@code baseFont}. */
+    /** Replace the embedded program of every font named {@code baseFont}; programless fonts stay unchanged. */
     public static byte[] replaceFontStream(byte[] input, String baseFont, byte[] fontData) {
         if (input == null || input.length == 0 || baseFont == null || baseFont.isBlank()
                 || fontData == null || fontData.length == 0) {
