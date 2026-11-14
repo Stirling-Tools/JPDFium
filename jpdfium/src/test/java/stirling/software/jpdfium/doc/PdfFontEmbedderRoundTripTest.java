@@ -171,7 +171,7 @@ class PdfFontEmbedderRoundTripTest {
             return;
         }
         try (before; PdfDocument after = PdfDocument.open(result.pdf())) {
-            assumeTrue(before.pageCount() == after.pageCount(), "page tree was normalized during repair");
+            assertEquals(before.pageCount(), after.pageCount(), "page tree was normalized during repair");
             try {
                 assertEquals(result.unresolved(), PdfFontAuditor.auditAll(after).nonEmbeddedFonts().stream()
                         .map(PdfFontAuditor.FontInfo::baseName).distinct().toList());
