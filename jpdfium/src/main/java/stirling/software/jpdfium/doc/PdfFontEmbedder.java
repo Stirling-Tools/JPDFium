@@ -300,11 +300,14 @@ public final class PdfFontEmbedder {
             // and the drawn glyphs because there is no /ToUnicode to preserve.
             return false;
         }
-        // CID codes are font-specific. A substitute program has a different
-        // glyph order, so retaining the original codes would draw the wrong
-        // glyphs. Leave CID fonts unresolved until their CID-to-GID mapping can
-        // be rebuilt from the original font.
-        return !resource.cid();
+        if (!resource.cid()) return true;
+        // Identity CID fonts can be remapped when the original ToUnicode CMap
+        // describes every used CID; predefined CMaps and stream maps cannot.
+        boolean identityEncoding = "Identity-H".equals(resource.encoding())
+                || "Identity-V".equals(resource.encoding());
+        boolean identityMap = resource.cidToGidMap().isEmpty()
+                || "Identity".equals(resource.cidToGidMap());
+        return identityEncoding && identityMap && resource.hasToUnicode();
     }
 
     private static boolean isAscii(String value) {
