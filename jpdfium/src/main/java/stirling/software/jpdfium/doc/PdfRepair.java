@@ -1051,7 +1051,7 @@ public final class PdfRepair {
     }
 
     private static String replaceParent(String dict, long parent) {
-        java.util.regex.Matcher m = Pattern.compile("/Parent\\s+\\d+\\s+\\d+\\s+R").matcher(dict);
+        Matcher m = Pattern.compile("/Parent\\s+\\d+\\s+\\d+\\s+R").matcher(dict);
         if (m.find()) {
             return dict.substring(0, m.start()) + "/Parent " + parent + " 0 R" + dict.substring(m.end());
         }
@@ -1112,7 +1112,6 @@ public final class PdfRepair {
         int genStart = j;
         while (j < dict.length() && Character.isDigit(dict.charAt(j))) j++;
         if (j > genStart) {
-            int genEnd = j;
             while (j < dict.length() && Character.isWhitespace(dict.charAt(j))) j++;
             if (j < dict.length() && dict.charAt(j) == 'R'
                     && (j + 1 >= dict.length() || !Character.isLetterOrDigit(dict.charAt(j + 1)))) {
@@ -1327,7 +1326,7 @@ public final class PdfRepair {
         StringBuilder trailer = new StringBuilder();
         if (root != null) {
             int maxObj = 0;
-            java.util.regex.Matcher m = java.util.regex.Pattern
+            Matcher m = Pattern
                     .compile("(?m)(\\d+)\\s+\\d+\\s+obj")
                     .matcher(body);
             // parseObjectNumber caps accepted object numbers at 9,000,000 everywhere
