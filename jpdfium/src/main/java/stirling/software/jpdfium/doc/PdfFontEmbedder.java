@@ -7,6 +7,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.StringReader;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
@@ -38,7 +40,6 @@ import java.util.stream.Stream;
 
 import org.tukaani.xz.XZInputStream;
 
-import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.FontLib;
 import stirling.software.jpdfium.panama.QpdfLib;
@@ -81,8 +82,20 @@ public final class PdfFontEmbedder {
      */
     public record Result(
             byte[] pdf, List<String> embedded, List<String> unresolved, List<FontStatus> statuses) {
+        public Result {
+            pdf = pdf == null ? new byte[0] : pdf.clone();
+            embedded = embedded == null ? List.of() : List.copyOf(embedded);
+            unresolved = unresolved == null ? List.of() : List.copyOf(unresolved);
+            statuses = statuses == null ? List.of() : List.copyOf(statuses);
+        }
+
         public Result(byte[] pdf, List<String> embedded, List<String> unresolved) {
             this(pdf, embedded, unresolved, List.of());
+        }
+
+        @Override
+        public byte[] pdf() {
+            return pdf.clone();
         }
 
         /**
@@ -106,7 +119,12 @@ public final class PdfFontEmbedder {
             String baseName, String source, int fsType, boolean resolved, String reason) {}
 
     /** Outcome of the file-backed embedding pass. */
-    public record FileResult(List<String> embedded, List<String> unresolved) {}
+    public record FileResult(List<String> embedded, List<String> unresolved) {
+        public FileResult {
+            embedded = embedded == null ? List.of() : List.copyOf(embedded);
+            unresolved = unresolved == null ? List.of() : List.copyOf(unresolved);
+        }
+    }
 
     record Face(
             Path path,
@@ -306,8 +324,9 @@ public final class PdfFontEmbedder {
         if (pdf == null || pdf.length == 0) {
             return new Result(pdf == null ? new byte[0] : pdf, List.of(), List.of(), List.of());
         }
-        List<PdfFontAuditor.FontResource> resources = PdfFontAuditor.unembeddedResources(pdf);
-        Set<String> corrupt = new LinkedHashSet<>(PdfFontAuditor.corruptEmbeddedKeys(pdf));
+        PdfFontAuditor.FontInventorySnapshot before = PdfFontAuditor.inspectInventory(pdf);
+        List<PdfFontAuditor.FontResource> resources = before.unembeddedResources();
+        Set<String> corrupt = new LinkedHashSet<>(before.corruptEmbeddedKeys());
         Set<String> names = new LinkedHashSet<>(corrupt);
         Set<String> resourceOnly = new HashSet<>();
         Map<String, String> blockers = new HashMap<>();
@@ -351,6 +370,7 @@ public final class PdfFontEmbedder {
             }
             String key = key(name);
             Face face = null;
+            boolean fromBundledFallback = false;
             if (bundled != null) {
                 for (String candidate : nameKeys(name)) {
                     face = bundled.get(candidate);
@@ -368,6 +388,7 @@ public final class PdfFontEmbedder {
             }
             if (face == null && bundled != null) {
                 face = resolveName(bundled, name);
+                fromBundledFallback = face != null;
             }
             if (face == null) {
                 if (index == null) index = indexFor(fontDirs);
@@ -377,6 +398,7 @@ public final class PdfFontEmbedder {
                 Face bundledAlt = restrictedName(bundled, name);
                 if (bundledAlt != null && bundledAlt.embeddable()) {
                     face = bundledAlt;
+                    fromBundledFallback = true;
                 }
             }
             if (face == null) {
@@ -390,28 +412,24 @@ public final class PdfFontEmbedder {
             }
             byte[] data = program(face, operationPrograms);
             Set<Integer> needed = usedCodepoints.get(key);
-            if (needed != null && !needed.isEmpty()) {
-                int[] cps = needed.stream().mapToInt(Integer::intValue).toArray();
-                boolean[] covered;
-                try {
-                    covered = FontLib.coversText(data, cps);
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    covered = null;
-                }
-                if (covered != null) {
-                    for (int i = 0; i < covered.length; i++) {
-                        if (!covered[i]) {
-                            statuses.add(new FontStatus(name, source(face), face.fsType(), false,
-                                    "candidate font does not cover used codepoint U+"
-                                            + Integer.toHexString(cps[i]).toUpperCase()));
-                            data = null;
-                            break;
-                        }
+            String missingCp = uncoveredCodepoint(data, needed);
+            if (missingCp != null && fromBundledFallback) {
+                if (index == null) index = indexFor(fontDirs);
+                Face alt = resolveName(index, name);
+                if (alt != null && !alt.equals(face)) {
+                    byte[] altData = program(alt, operationPrograms);
+                    if (uncoveredCodepoint(altData, needed) == null) {
+                        face = alt;
+                        data = altData;
+                        missingCp = null;
                     }
                 }
             }
-            if (data == null) continue;
+            if (missingCp != null) {
+                statuses.add(new FontStatus(name, source(face), face.fsType(), false,
+                        "candidate font does not cover used codepoint U+" + missingCp));
+                continue;
+            }
             int fsType = programFsType(face, data);
             if (!embeddableProgram(fsType)) {
                 statuses.add(new FontStatus(name, source(face), fsType, false,
@@ -443,10 +461,9 @@ public final class PdfFontEmbedder {
             }
             return new Result(pdf, List.of(), missing, failed);
         }
-        List<String> unresolved = PdfFontAuditor.unembeddedNames(out);
-        Set<String> stillCorrupt = new LinkedHashSet<>(PdfFontAuditor.corruptEmbeddedKeys(out));
-        Set<String> remaining = new LinkedHashSet<>(unresolved);
-        remaining.addAll(stillCorrupt);
+        PdfFontAuditor.FontInventorySnapshot after = PdfFontAuditor.inspectInventory(out);
+        Set<String> remaining = new LinkedHashSet<>(after.unembeddedNames());
+        remaining.addAll(after.corruptEmbeddedKeys());
         List<FontStatus> finalStatuses = new ArrayList<>(statuses.size());
         for (FontStatus status : statuses) {
             finalStatuses.add(status.resolved()
@@ -460,6 +477,23 @@ public final class PdfFontEmbedder {
                         .filter(n -> !remaining.contains(n))
                         .toList(),
                 List.copyOf(remaining), finalStatuses);
+    }
+
+    private static String uncoveredCodepoint(byte[] data, Set<Integer> needed) {
+        if (needed == null || needed.isEmpty()) return null;
+        int[] cps = needed.stream().mapToInt(Integer::intValue).toArray();
+        boolean[] covered;
+        try {
+            covered = FontLib.coversText(data, cps);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return null;
+        }
+        if (covered == null) return null;
+        for (int i = 0; i < covered.length; i++) {
+            if (!covered[i]) return Integer.toHexString(cps[i]).toUpperCase(Locale.ROOT);
+        }
+        return null;
     }
 
     /**
@@ -589,7 +623,7 @@ public final class PdfFontEmbedder {
         String extra = System.getProperty("jpdfium.font.path");
         if (extra == null || extra.isBlank()) extra = System.getenv("JPDFIUM_FONT_PATH");
         if (extra != null) {
-            for (String part : extra.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+            for (String part : extra.split(Pattern.quote(java.io.File.pathSeparator))) {
                 if (!part.isBlank()) dirs.add(Path.of(part));
             }
         }
@@ -637,10 +671,18 @@ public final class PdfFontEmbedder {
                 .map(PdfFontAuditor.FontResource::baseName)
                 .distinct()
                 .toList();
+        if (allMissing.isEmpty()) {
+            if (!Files.exists(output) || !Files.isSameFile(input, output)) {
+                Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return new FileResult(List.of(), List.of());
+        }
         Map<String, byte[]> found = programsFor(allMissing, blockers, fontDirs);
         if (found.isEmpty()
                 || !QpdfLib.embedFontsToFile(input, output, found, true, stripSignatures)) {
-            Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
+            if (!Files.exists(output) || !Files.isSameFile(input, output)) {
+                Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
+            }
             return new FileResult(List.of(), allMissing);
         }
         List<String> unresolved = nonEmbedded(output);
@@ -716,7 +758,8 @@ public final class PdfFontEmbedder {
         return lookupName(index, name, true, true);
     }
 
-    private static Face resolveName(Map<String, Face> index, String name, boolean allowCjkHints) {
+    private static Face resolveName(
+            Map<String, Face> index, String name, boolean allowCjkHints) {
         return lookupName(index, name, true, allowCjkHints);
     }
 
@@ -729,7 +772,6 @@ public final class PdfFontEmbedder {
         Face face = lookupName(index, name, false, allowCjkHints);
         return face != null && !face.embeddable() ? face : null;
     }
-
     private static Face lookupName(
             Map<String, Face> index, String name, boolean embeddableOnly, boolean allowCjkHints) {
         String exactName = exactKey(name);
@@ -1001,10 +1043,9 @@ public final class PdfFontEmbedder {
                             @Override
                             public FileVisitResult visitFile(
                                     Path file, BasicFileAttributes attrs) {
-                                String name = Objects.requireNonNull(
-                                                file.getFileName(), "font file has no name")
-                                        .toString()
-                                        .toLowerCase(Locale.ROOT);
+                                Path fileName = file.getFileName();
+                                if (fileName == null) return FileVisitResult.CONTINUE;
+                                String name = fileName.toString().toLowerCase(Locale.ROOT);
                                 if ((attrs.isRegularFile()
                                                 || (attrs.isSymbolicLink()
                                                     && Files.isRegularFile(file)))
@@ -1113,11 +1154,16 @@ public final class PdfFontEmbedder {
     }
 
     private static void indexFile(Path path, Map<String, Face> index) {
-        try (FileChannel channel = FileChannel.open(path)) {
+        try (FileChannel channel = FileChannel.open(path);
+                Arena arena = Arena.ofConfined()) {
             BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
             long size = attrs.size();
+            if (size <= 0 || size > MAX_PROGRAM_BYTES) {
+                return;
+            }
             long mtime = attrs.lastModifiedTime().toMillis();
-            ByteBuffer b = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
+            MemorySegment mapped = channel.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
+            ByteBuffer b = mapped.asByteBuffer();
             if (b.getShort(0) == (short) 0x8001 || b.get(0) == '%') {
                 byte[] head = new byte[Math.min(b.capacity(), 8192)];
                 b.get(0, head);
@@ -1155,7 +1201,8 @@ public final class PdfFontEmbedder {
     }
 
     private static int fsType(ByteBuffer b, int face) {
-        for (int i = 0, n = b.getShort(face + 4) & 0xFFFF; i < n; i++) {
+        int n = b.getShort(face + 4) & 0xFFFF;
+        for (int i = 0; i < n; i++) {
             int record = face + 12 + 16 * i;
             if (b.getInt(record) == 0x4F532F32) {
                 int tableOffset = b.getInt(record + 8);
@@ -1168,12 +1215,14 @@ public final class PdfFontEmbedder {
 
     private static List<String> names(ByteBuffer b, int face) {
         List<String> names = new ArrayList<>();
-        for (int i = 0, n = b.getShort(face + 4) & 0xFFFF; i < n; i++) {
+        int n = b.getShort(face + 4) & 0xFFFF;
+        for (int i = 0; i < n; i++) {
             int record = face + 12 + 16 * i;
             if (b.getInt(record) != 0x6E616D65) continue;
             int table = b.getInt(record + 8);
             int strings = table + (b.getShort(table + 4) & 0xFFFF);
-            for (int j = 0, count = b.getShort(table + 2) & 0xFFFF; j < count; j++) {
+            int count = b.getShort(table + 2) & 0xFFFF;
+            for (int j = 0; j < count; j++) {
                 int q = table + 6 + 12 * j;
                 int platform = b.getShort(q) & 0xFFFF;
                 int id = b.getShort(q + 6);
@@ -1235,6 +1284,10 @@ public final class PdfFontEmbedder {
         Face key = face;
         if (face.resource() == null) {
             long size = Files.size(face.path());
+            if (size > MAX_PROGRAM_BYTES) {
+                throw new IOException(
+                        "font file exceeds " + MAX_PROGRAM_BYTES + " bytes: " + face.path());
+            }
             long mtime = Files.getLastModifiedTime(face.path()).toMillis();
             if (size != face.size() || mtime != face.mtime()) {
                 key = new Face(
@@ -1336,12 +1389,8 @@ public final class PdfFontEmbedder {
 
     private static boolean isSymbolicName(String name) {
         String n = name.toLowerCase(Locale.ROOT).replaceFirst("^[a-z]{6}\\+", "");
-        return "symbol".equals(n)
-                || "zapfdingbats".equals(n)
-                || n.startsWith("symbol,")
-                || n.startsWith("zapfdingbats,")
-                || "dingbats".equals(n)
-                || n.startsWith("dingbats,");
+        return "symbol".equals(n) || "zapfdingbats".equals(n) || n.startsWith("symbol,")
+                || n.startsWith("zapfdingbats,") || "dingbats".equals(n) || n.startsWith("dingbats,");
     }
 
     private static byte[] sanitizeSymbolicTrueType(byte[] fontData) {
@@ -1465,7 +1514,8 @@ public final class PdfFontEmbedder {
             throw new IllegalArgumentException("font face is unreasonably large: " + size);
         }
         ByteBuffer out = ByteBuffer.allocate((int) size).put(0, collection, face, header);
-        for (int i = 0, pos = header; i < tables; i++) {
+        int pos = header;
+        for (int i = 0; i < tables; i++) {
             int record = 12 + 16 * i;
             int offset = in.getInt(face + record + 8);
             int length = in.getInt(face + record + 12);

@@ -2784,7 +2784,7 @@ class PdfFontEmbedderTest {
         assertTrue(bestEffort.unresolved().contains("Helvetica-Bold"),
                 "the skipped font must remain in the unresolved list: "
                         + bestEffort.unresolved());
-        assertTrue(bestEffort.statuses().stream().anyMatch(s -> s.baseName().equals("Helvetica-Bold")
+        assertTrue(bestEffort.statuses().stream().anyMatch(s -> "Helvetica-Bold".equals(s.baseName())
                         && !s.resolved() && s.reason().contains("invisible text")),
                 "the skipped font must carry the Tr 3 reason: " + bestEffort.statuses());
 
