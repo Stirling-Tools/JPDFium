@@ -100,6 +100,7 @@ public final class PdfFontAuditor {
      *                      program
      * @param hasDescriptor the font or its CID descendant has a {@code /FontDescriptor}
      * @param cid           the font is a Type 0 font with a CID descendant
+     * @param cidKnown      the native inventory established the CID status
      * @param hasToUnicode  the font has a readable {@code /ToUnicode} stream
      * @param cidToGidMap   {@code Identity}, {@code stream}, or empty
      * @param pages         page indices whose resource dictionaries reach this font; empty for
@@ -113,6 +114,7 @@ public final class PdfFontAuditor {
             boolean embedded,
             boolean hasDescriptor,
             boolean cid,
+            boolean cidKnown,
             boolean hasToUnicode,
             String cidToGidMap,
             Set<Integer> pages,
@@ -361,6 +363,7 @@ public final class PdfFontAuditor {
                     "true".equals(field.get("program")),
                     "true".equals(field.get("descriptor")),
                     "true".equals(field.get("cid")),
+                    true,
                     "true".equals(field.get("toUnicode")),
                     field.getOrDefault("cidToGid", ""),
                     parsePages(field.get("pages")),
