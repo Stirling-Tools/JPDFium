@@ -297,7 +297,27 @@ public final class QpdfLib {
 
     public static byte[] embedFonts(
             byte[] input, Map<String, byte[]> fonts, boolean onlyMissing, boolean stripSignatures) {
-        int flags = (onlyMissing ? 1 : 0) | (stripSignatures ? 2 : 0);
+        return embedFonts(input, fonts, onlyMissing, stripSignatures, false);
+    }
+
+    /**
+     * Embed font programs, optionally verifying a CID font's code-to-glyph mapping.
+     *
+     * <p>{@code verifyCidMapping} must be set when a donor program replaces a corrupt CID
+     * program: the native bridge then rebuilds {@code /CIDToGIDMap} from the font's
+     * {@code /ToUnicode} map and leaves the font unresolved when that mapping cannot be
+     * preserved. Without it, an Identity CMap would render the donor's glyph IDs as if they
+     * were the original CIDs.
+     */
+    public static byte[] embedFonts(
+            byte[] input,
+            Map<String, byte[]> fonts,
+            boolean onlyMissing,
+            boolean stripSignatures,
+            boolean verifyCidMapping) {
+        int flags = (onlyMissing ? 1 : 0)
+                | (stripSignatures ? 2 : 0)
+                | (verifyCidMapping ? 4 : 0);
         return embedFonts(input, fonts, flags);
     }
 
