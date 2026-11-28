@@ -162,13 +162,13 @@ jobs:
         run: bash native/build-stub.sh
       - name: Compile and validate module descriptor
         run: |
-          ./gradlew :jpdfium:jar --no-daemon
+          ./gradlew :jpdfium:jar :jpdfium:copyXzRuntimeJar --no-daemon
           JAR=$(find jpdfium/build/libs -name 'jpdfium-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n1)
           echo "Describing module from $JAR"
           jar --describe-module --file="$JAR"
-          XZ_JAR="$GITHUB_WORKSPACE/buildSrc/libs/xz-1.10.jar"
+          XZ_JAR="$GITHUB_WORKSPACE/jpdfium/build/ci/xz.jar"
           if [ ! -f "$XZ_JAR" ]; then
-            echo "::error::vendored xz runtime jar is missing"
+            echo "::error::resolved xz runtime jar is missing"
             exit 1
           fi
           jdeps --multi-release 25 --module-path "$JAR:$XZ_JAR" -s "$JAR" 2>&1 | tee /tmp/jdeps.txt

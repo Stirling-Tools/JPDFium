@@ -4,6 +4,9 @@ on:
   pull_request: {}
   push:
     branches: [main]
+  # Merge queue commits are distinct from the PR head. Run CI on the queued
+  # commit so the SHA that lands on main has its own check runs.
+  merge_group:
   # The post-release version bump dispatches this workflow on its branch, because
   # a branch pushed and a pull request opened with GITHUB_TOKEN schedule no run.
   workflow_dispatch: {}
@@ -40,7 +43,7 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
 
       - name: Validate Gradle Wrapper checksum
-        uses: gradle/actions/wrapper-validation@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+        uses: ./.github/actions/validate-gradle-wrapper
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
@@ -164,7 +167,11 @@ jobs:
             echo "FAIL: could not pull an Alpine JDK image from any registry"; exit 1
           fi
           echo "Using Alpine JDK image: $IMG"
-          cp buildSrc/libs/xz-1.10.jar /tmp/xz.jar
+          XZ_VERSION=$(sed -n 's/^xz = "\(.*\)"/\1/p' gradle/libs.versions.toml | head -n1)
+          XZ_URL="https://repo1.maven.org/maven2/org/tukaani/xz/${XZ_VERSION}/xz-${XZ_VERSION}.jar"
+          curl -fsSL --retry 3 --retry-delay 3 "$XZ_URL" -o /tmp/xz.jar
+          XZ_SHA256=$(curl -fsSL --retry 3 --retry-delay 3 "$XZ_URL.sha256")
+          echo "${XZ_SHA256}  /tmp/xz.jar" | sha256sum -c -
           docker run --rm -i -v "$PWD":/src -v /tmp/xz.jar:/tmp/xz.jar:ro -w /src "$IMG" sh -s <<'INNER'
           set -e
           mkdir -p /tmp/m
