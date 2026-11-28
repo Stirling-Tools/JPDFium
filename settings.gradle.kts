@@ -11,9 +11,6 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
     repositories {
-        // The xz runtime is vendored for buildSrc and CI resilience; keep the
-        // published POM coordinate so consumers resolve it normally.
-        flatDir { dirs("buildSrc/libs") }
         mavenCentral()
         google()
     }

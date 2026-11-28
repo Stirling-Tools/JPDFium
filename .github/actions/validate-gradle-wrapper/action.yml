@@ -1,0 +1,8 @@
+name: Validate Gradle wrapper
+description: Validate gradle-wrapper.jar against the checksums published by Gradle.
+
+runs:
+  using: composite
+  steps:
+    - name: Validate Gradle wrapper
+      uses: gradle/actions/wrapper-validation@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0

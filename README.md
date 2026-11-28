@@ -7,8 +7,8 @@
 <p align="center"><b>PDF rendering, editing, and redaction for Java</b></p>
 
 <p align="center">
-  <a href="https://central.sonatype.com/artifact/com.stirling/jpdfium">
-    <img src="https://img.shields.io/maven-central/v/com.stirling/jpdfium.svg" alt="Maven Central">
+  <a href="https://maven.stirlingpdf.com/com/stirling/jpdfium/maven-metadata.xml">
+    <img src="https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.stirlingpdf.com%2Fcom%2Fstirling%2Fjpdfium%2Fmaven-metadata.xml&amp;label=stirling%20maven" alt="Stirling Maven">
   </a>
   <a href="https://jdk.java.net/25/">
     <img src="https://img.shields.io/badge/java-25-ED8B00.svg" alt="Java 25">
@@ -18,6 +18,9 @@
   </a>
   <a href="https://github.com/Stirling-Tools/JPDFium/actions/workflows/ci.yml">
     <img src="https://github.com/Stirling-Tools/JPDFium/actions/workflows/ci.yml/badge.svg" alt="CI">
+  </a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/Stirling-Tools/JPDFium">
+    <img src="https://api.scorecard.dev/projects/github.com/Stirling-Tools/JPDFium/badge" alt="OpenSSF Scorecard">
   </a>
 </p>
 

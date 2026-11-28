@@ -6,8 +6,11 @@ Please report security vulnerabilities privately. **Do not open a public issue.*
 
 Send details to the maintainers via GitHub's private vulnerability reporting:
 
-1. Open the **Security** tab of this repository.
-2. Click **Report a vulnerability**.
+1. Open the **Security** tab of this repository:
+   <https://github.com/Stirling-Tools/JPDFium/security>
+2. Click **Report a vulnerability**. The private advisory form is also
+   available directly at
+   <https://github.com/Stirling-Tools/JPDFium/security/advisories/new>.
 3. Include:
    - The affected version / commit
    - A minimal reproduction (sample PDF or call sequence) if possible
@@ -28,7 +31,6 @@ Out of scope:
   A vulnerable or outdated engine inside a JPDFium artifact is still in scope here
   for triage, tracking, and dependency updates, and so is every bridge, loader,
   packaging, and integration bug.
-- Third-party system packages invoked by external tooling (qpdf, Ghostscript)
 
 ## Supported Versions
 

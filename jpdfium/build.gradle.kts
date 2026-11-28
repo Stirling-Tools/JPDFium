@@ -80,6 +80,18 @@ configurations.named("nativeImageClasspath") { extendsFrom(localNatives) }
 configurations.findByName("nativeImageCliClasspath")?.extendsFrom(localNatives)
 configurations.findByName("nativeImageTestClasspath")?.extendsFrom(localNatives)
 
+// CI helper: materialize the exact xz runtime jar so compatibility checks can
+// put it on the module path without a vendored copy in the repository.
+tasks.register<Copy>("copyXzRuntimeJar") {
+    group = "build"
+    description = "Copies the resolved xz runtime jar to build/ci/xz.jar"
+    from(configurations.runtimeClasspath) {
+        include("xz-*.jar")
+    }
+    into(layout.buildDirectory.dir("ci"))
+    rename { "xz.jar" }
+}
+
 dependencies {
     // No imageio-webp or imageio-tiff runtime dependency: jpdfium-vips
     // registers a libvips-backed ImageCodec and handles TIFF, including

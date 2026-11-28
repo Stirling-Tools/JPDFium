@@ -5,12 +5,19 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The merge queue creates a separate commit; analyze that commit too so the
+  # SHA that lands on main has a CodeQL check run.
+  merge_group:
   schedule:
     - cron: '0 6 * * 1'
 
 permissions:
   actions: read
   contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analyze:
