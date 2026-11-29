@@ -415,7 +415,7 @@ class PdfFontEmbedderTest {
     }
 
     @Test
-    void adobeGlyphNamesResolveThroughTheUnicodeCmap() throws Exception {
+    void adobeGlyphNamesResolveThroughTheUnicodeCmap(@TempDir Path empty) throws Exception {
         assertTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
         String[][] names = {
                 {"F1", "eacute"},
@@ -447,7 +447,7 @@ class PdfFontEmbedderTest {
             pdf.save(out);
             input = out.toByteArray();
         }
-        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input);
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, empty);
         assertTrue(result.embedded().contains("Helvetica"),
                 "Helvetica substitute must be installed: " + result.unresolved());
         try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
@@ -472,52 +472,13 @@ class PdfFontEmbedderTest {
     }
 
     @Test
-    void cidSubstituteIsRemappedToTheProgramGlyphOrder() throws Exception {
-        assertCidRemap("<0001> <0041>");
+    void cidSubstituteIsReportedUnresolved() throws Exception {
+        assertCidSubstituteUnresolved("<0001> <0041>");
     }
 
     @Test
-    void cidRemapDecodesWhitespaceInsideHexStrings() throws Exception {
-        assertCidRemap("<00 01> <00 41>");
-    }
-
-    private static void assertCidRemap(String toUnicodeBody) throws Exception {
-        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
-        FontProgram source = findEmbeddedFont(
-                Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
-                        .getResource("/pdfs/general/basic-text.pdf").toURI())), "ArialMT");
-        assertNotNull(source, "fixture must contain ArialMT");
-        Path dir = Files.createTempDirectory("jpdfium-cid-remap");
-        try {
-            Files.write(dir.resolve(source.baseName() + ".ttf"), source.data());
-            byte[] input = identityCidPdf(source.baseName(), toUnicodeBody);
-            PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
-            assertTrue(result.embedded().contains(source.baseName()),
-                    "CID substitute must be embedded: " + result.unresolved());
-            try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
-                COSDictionary descendant = identityCidDescendant(pdf);
-                COSDictionary descriptor =
-                        descendant.getCOSDictionary(COSName.FONT_DESC);
-                assertNotNull(descriptor);
-                assertTrue(descriptor.containsKey(COSName.FONT_FILE2),
-                        "the substitute program must be installed");
-                COSBase mapping = descendant.getDictionaryObject(COSName.CID_TO_GID_MAP);
-                assertTrue(mapping instanceof COSStream,
-                        "a differing glyph order must produce a /CIDToGIDMap stream");
-                byte[] bytes;
-                try (var in = ((COSStream) mapping).createInputStream()) {
-                    bytes = in.readAllBytes();
-                }
-                assertEquals(4, bytes.length, "CID 1 needs a two-byte glyph entry");
-                int gid = ((bytes[2] & 0xFF) << 8) | (bytes[3] & 0xFF);
-                assertEquals(36, gid, "CID 1 must select A in ArialMT");
-            }
-        } finally {
-            try (var files = Files.list(dir)) {
-                for (Path file : files.toList()) Files.deleteIfExists(file);
-            }
-            Files.deleteIfExists(dir);
-        }
+    void cidRemapDecodesWhitespaceWithoutSubstituting() throws Exception {
+        assertCidSubstituteUnresolved("<00 01> <00 41>");
     }
 
     @Test
@@ -918,55 +879,53 @@ class PdfFontEmbedderTest {
     }
 
     @Test
-    void bundledFallbacksResolveKnownFamilyAliases() {
-        PdfFontEmbedder.FontStatus calibri = PdfFontEmbedder.diagnose("Calibri");
+    void bundledFallbacksResolveKnownFamilyAliases(@TempDir Path empty) {
+        PdfFontEmbedder.FontStatus calibri = PdfFontEmbedder.diagnose("Calibri", empty);
         assertTrue(calibri.resolved(), calibri.reason());
         assertTrue(calibri.source().endsWith("Carlito-Regular.ttf.xz"), calibri.source());
         assertEquals(0, calibri.fsType());
 
-        PdfFontEmbedder.FontStatus arialItalic = PdfFontEmbedder.diagnose("Arial-ItalicMT,Italic");
+        PdfFontEmbedder.FontStatus arialItalic = PdfFontEmbedder.diagnose("Arial-ItalicMT", empty);
         assertTrue(arialItalic.resolved(), arialItalic.reason());
         assertTrue(arialItalic.source().endsWith("LiberationSans-Italic.ttf.xz"),
                 arialItalic.source());
 
-        PdfFontEmbedder.FontStatus cambria = PdfFontEmbedder.diagnose("Cambria-Bold");
+        PdfFontEmbedder.FontStatus cambria = PdfFontEmbedder.diagnose("Cambria-Bold", empty);
         assertTrue(cambria.resolved(), cambria.reason());
         assertTrue(cambria.source().endsWith("Caladea-Bold.ttf.xz"), cambria.source());
 
-        PdfFontEmbedder.FontStatus simSun = PdfFontEmbedder.diagnose("SimSun");
+        PdfFontEmbedder.FontStatus simSun = PdfFontEmbedder.diagnose("SimSun", empty);
         assertTrue(simSun.resolved(), simSun.reason());
         assertTrue(simSun.source().endsWith("NotoSansSC-Regular.ttf.xz"), simSun.source());
 
-        PdfFontEmbedder.FontStatus arabic = PdfFontEmbedder.diagnose("TraditionalArabic");
+        PdfFontEmbedder.FontStatus arabic = PdfFontEmbedder.diagnose("TraditionalArabic", empty);
         assertTrue(arabic.resolved(), arabic.reason());
         assertTrue(arabic.source().endsWith("NotoSansArabic-Regular.ttf.xz"), arabic.source());
 
-        PdfFontEmbedder.FontStatus fangSong = PdfFontEmbedder.diagnose("\u00b7\u00c2\u00cb\u00ce_GB2312");
+        PdfFontEmbedder.FontStatus fangSong = PdfFontEmbedder.diagnose("\u00b7\u00c2\u00cb\u00ce_GB2312", empty);
         assertTrue(fangSong.resolved(), fangSong.reason());
         assertTrue(fangSong.source().endsWith("NotoSansSC-Regular.ttf.xz"), fangSong.source());
 
-        PdfFontEmbedder.FontStatus swiss = PdfFontEmbedder.diagnose("SWISS_742_BOLD__TM_");
+        PdfFontEmbedder.FontStatus swiss = PdfFontEmbedder.diagnose("SWISS_742_BOLD__TM_", empty);
         assertTrue(swiss.resolved(), swiss.reason());
         assertTrue(swiss.source().endsWith("LiberationSans-Bold.ttf.xz"), swiss.source());
 
-        PdfFontEmbedder.FontStatus goNoto = PdfFontEmbedder.diagnose("AGVOXM+GoNotoCurrent-Regular-Regular");
+        PdfFontEmbedder.FontStatus goNoto = PdfFontEmbedder.diagnose("AGVOXM+GoNotoCurrent-Regular-Regular", empty);
         assertTrue(goNoto.resolved(), goNoto.reason());
         assertTrue(goNoto.source().endsWith("NotoSansSC-Regular.ttf.xz"), goNoto.source());
     }
 
     @Test
-    void safeIdentityCidFontsEmbedWithBundledFallbacks() throws Exception {
+    void safeIdentityCidFontsAreReportedUnresolved() throws Exception {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
         byte[] input = identityCidPdf("ArialMT", "<0001> <0041>");
         PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input);
-        assertTrue(result.unresolved().isEmpty(), "unresolved: " + result.unresolved());
-        assertTrue(result.statuses().stream().allMatch(PdfFontEmbedder.FontStatus::resolved),
+        assertTrue(result.embedded().isEmpty(), "CID fonts must not be substituted: " + result);
+        assertTrue(result.unresolved().contains("ArialMT"), "unresolved: " + result.unresolved());
+        assertTrue(result.statuses().stream().anyMatch(status ->
+                        status.baseName().equals("ArialMT")
+                                && status.reason().contains("CID encoding")),
                 "statuses: " + result.statuses());
-        assertTrue(result.embedded().contains("ArialMT"), "Arial alias must resolve: " + result);
-        try (PdfDocument after = PdfDocument.open(result.pdf())) {
-            assertFalse(after.page(0).extractText().isBlank(),
-                    "safe CID embedding must keep extractable text");
-        }
     }
 
     @Test

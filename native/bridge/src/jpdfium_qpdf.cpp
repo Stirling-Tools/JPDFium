@@ -1774,10 +1774,27 @@ FT_UInt glyphForName(FT_Face face, std::string const& name) {
     if (FT_HAS_GLYPH_NAMES(face)) {
         if (FT_UInt gid = FT_Get_Name_Index(face, name.c_str())) return gid;
     }
-    uint32_t u = name.size() == 7 && name.starts_with("uni")
-                     ? std::strtoul(name.c_str() + 3, nullptr, 16)
-                 : name.size() == 1 ? uint8_t(name[0])
-                                    : 0;
+    auto hexValue = [](std::string const& text) -> uint32_t {
+        uint32_t value = 0;
+        for (char c : text) {
+            int digit = c >= '0' && c <= '9'   ? c - '0'
+                        : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                        : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                               : -1;
+            if (digit < 0) return 0;
+            value = (value << 4) | static_cast<uint32_t>(digit);
+        }
+        return value;
+    };
+    uint32_t u = 0;
+    if (name.size() == 7 && name.starts_with("uni")) {
+        u = hexValue(name.substr(3));
+    } else if (name.size() >= 5 && name.size() <= 7 && name[0] == 'u' && !name.starts_with("uni")) {
+        u = hexValue(name.substr(1));
+        if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) u = 0;
+    } else if (name.size() == 1) {
+        u = static_cast<uint8_t>(name[0]);
+    }
     return u && !FT_Select_Charmap(face, FT_ENCODING_UNICODE) ? FT_Get_Char_Index(face, u) : 0;
 }
 
@@ -1965,7 +1982,7 @@ QPDFObjectHandle newDescriptor(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, 
 }
 
 EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
-                            std::vector<FontSource> const& sources, bool onlyMissing,
+                            std::vector<FontSource> const& sources, int32_t mode,
                             FILE* out = nullptr) {
     struct Programs : std::vector<FontProgram> {
         FT_Library lib = nullptr;
@@ -2037,7 +2054,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
 
         for (size_t i = 0; i < sources.size(); ++i) {
             programs[i].usable = loadProgram(lib, sources[i].data, programs[i]);
-            if (!programs[i].usable && !onlyMissing) {
+            if (!programs[i].usable && mode <= 0) {
                 return {nullptr, "unusable font program for /BaseFont " + sources[i].name, -4};
             }
         }
@@ -2081,7 +2098,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                           .getKey("/BaseEncoding")
                           .isNameAndEquals("/MacExpertEncoding")
                     : font.getKey("/Encoding").isNameAndEquals("/MacExpertEncoding")) {
-                if (onlyMissing) continue;
+                if (mode == 1) continue;
                 return {nullptr,
                         "MacExpertEncoding fonts cannot be substituted safely: " + fontName, -4};
             }
@@ -2089,7 +2106,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             bool hasProgram = descriptor.isDictionary() &&
                               (descriptor.hasKey("/FontFile") || descriptor.hasKey("/FontFile2") ||
                                descriptor.hasKey("/FontFile3"));
-            if (hasProgram && onlyMissing) continue;
+            if (hasProgram && mode == 1) continue;
+            if (!hasProgram && mode < 0) continue;
             if (descriptor.isIndirect()) {
                 // A descriptor can be shared by a font that is not being
                 // replaced. Always isolate it before installing a program so
@@ -2625,7 +2643,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts(const uint8_t* input, int64_t in
                 qpdf.processMemoryFile("font-in", reinterpret_cast<const char*>(input),
                                        static_cast<size_t>(inputLen));
             },
-            sources, onlyMissing != 0);
+            sources, onlyMissing);
         if (result.rc != 0) {
             std::fprintf(stderr, "jpdfium qpdf embed fonts: %s\n", result.error.c_str());
             return result.rc;
@@ -2656,8 +2674,8 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts_file(const char* in_path, const 
         }
         FILE* out = createOutputFile(out_path);
         if (!out) return -1;
-        auto result = embedFonts([&](QPDF& qpdf) { qpdf.processFile(in_path); }, sources,
-                                 onlyMissing != 0, out);
+        auto result =
+            embedFonts([&](QPDF& qpdf) { qpdf.processFile(in_path); }, sources, onlyMissing, out);
         const bool closed = std::fclose(out) == 0;
         if (result.rc != 0) {
             std::fprintf(stderr, "jpdfium qpdf embed fonts file: %s\n", result.error.c_str());
