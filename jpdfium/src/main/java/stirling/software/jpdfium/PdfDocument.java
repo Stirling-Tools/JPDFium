@@ -50,6 +50,7 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.ref.Cleaner;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.WritableByteChannel;
@@ -62,6 +63,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -82,7 +84,13 @@ import java.util.function.ObjIntConsumer;
  */
 public final class PdfDocument implements AutoCloseable {
 
+    private static final Cleaner CLEANER = Cleaner.create();
+
     private final long handle;
+    private final Cleanup cleanup;
+    private final Cleaner.Cleanable cleanable;
+    private final Set<PdfPage> openPages = ConcurrentHashMap.newKeySet();
+    private final Object pageLock = new Object();
     private volatile MemorySegment rawDocSegment;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicInteger structureEpoch = new AtomicInteger(0);
@@ -97,16 +105,6 @@ public final class PdfDocument implements AutoCloseable {
 
     /** Set once on the first content edit; survives handle reloads, unlike {@link #contentGeneration}. */
     private volatile boolean contentModified;
-
-    /**
-     * Temporary file this document owns, deleted on {@link #close()}.
-     *
-     * <p>Set both when a document is opened from a stream (which spools to a
-     * spool file) and when a file-backed merge or split produces one. PDFium keeps
-     * its own handle on the file for the document's lifetime, so it cannot be
-     * removed earlier. Volatile and cleared on close so the deletion happens once.
-     */
-    private volatile Path ownedTempFile;
 
     /**
      * Original file this document was opened from, or null for memory/stream
@@ -124,7 +122,8 @@ public final class PdfDocument implements AutoCloseable {
     PdfDocument(long handle, Path ownedTempFile) {
         this.handle = handle;
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
-        this.ownedTempFile = ownedTempFile;
+        this.cleanup = new Cleanup(handle, ownedTempFile);
+        this.cleanable = CLEANER.register(this, cleanup);
     }
 
     /**
@@ -776,8 +775,19 @@ public final class PdfDocument implements AutoCloseable {
      * @return open page handle
      */
     public PdfPage page(int index) {
-        ensureOpen();
-        return PdfPage.open(this, handle, index);
+        synchronized (pageLock) {
+            ensureOpen();
+            PdfPage page = PdfPage.open(this, handle, index);
+            openPages.add(page);
+            cleanup.pageOpened(page.nativeHandleForTracking());
+            return page;
+        }
+    }
+
+    /** Removes a page from the owner's cleanup registry; called by {@link PdfPage#close()}. */
+    void pageClosed(PdfPage page) {
+        openPages.remove(page);
+        cleanup.pageClosed(page.nativeHandleForTracking());
     }
 
     /**
@@ -1813,27 +1823,91 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Close the document and release native state. Idempotent; a document backed
-     * by an owned temporary spool file deletes it here.
+     * Close the document and release native state. Open pages are closed first.
+     * Idempotent; a document backed by an owned temporary spool file deletes it
+     * here. A document abandoned without this call is reclaimed by the Cleaner.
      */
     @Override
     public void close() {
-        // compareAndSet, not check-then-set: a lost race here frees the same
-        // native document twice and corrupts the heap.
-        if (!closed.compareAndSet(false, true)) return;
-        try {
-            JpdfiumLib.docClose(handle);
-        } finally {
-            // PDFium has released its handle on the temp file, so it can go now.
-            // A still-locked file (Windows) falls back to delete-on-exit rather
-            // than leaving document content behind for an unbounded time.
-            Path tmp = ownedTempFile;
-            if (tmp != null) {
-                ownedTempFile = null;
-                try {
-                    Files.deleteIfExists(tmp);
-                } catch (IOException | RuntimeException ignored) {
-                    tmp.toFile().deleteOnExit();
+        List<PdfPage> pages;
+        synchronized (pageLock) {
+            // compareAndSet, not check-then-set: a lost race here frees the same
+            // native document twice and corrupts the heap.
+            if (!closed.compareAndSet(false, true)) return;
+            pages = new ArrayList<>(openPages);
+            openPages.clear();
+        }
+
+        RuntimeException firstFailure = null;
+        for (PdfPage page : pages) {
+            try {
+                page.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) firstFailure = e;
+                else firstFailure.addSuppressed(e);
+            }
+        }
+        cleanable.clean();
+        if (firstFailure != null) throw firstFailure;
+    }
+
+    /**
+     * Keeps the native handle and page leases out of the {@link PdfDocument}
+     * object graph so a document and its pages can become phantom-reachable
+     * together. The Cleaner state holds only primitive handles and the owned
+     * temporary path, never a {@code PdfDocument} or {@code PdfPage}.
+     */
+    private static final class Cleanup implements Runnable {
+        private final long docHandle;
+        private final Path tempFile;
+        private final Set<Long> pageHandles = ConcurrentHashMap.newKeySet();
+        private final AtomicBoolean nativeClosed = new AtomicBoolean();
+
+        Cleanup(long docHandle, Path tempFile) {
+            this.docHandle = docHandle;
+            this.tempFile = tempFile;
+        }
+
+        void pageOpened(long pageHandle) {
+            pageHandles.add(pageHandle);
+        }
+
+        void pageClosed(long pageHandle) {
+            pageHandles.remove(pageHandle);
+        }
+
+        @Override
+        public void run() {
+            for (Long pageHandle : pageHandles) {
+                if (pageHandles.remove(pageHandle)) {
+                    try {
+                        JpdfiumLib.pageClose(pageHandle);
+                    } catch (Throwable ignored) {
+                        // The document close below is the mandatory cleanup step.
+                    }
+                }
+            }
+            try {
+                closeNative();
+            } catch (Throwable ignored) {
+                // A Cleaner thread must not fail the process during reclamation.
+            }
+        }
+
+        void closeNative() {
+            if (!nativeClosed.compareAndSet(false, true)) return;
+            try {
+                JpdfiumLib.docClose(docHandle);
+            } finally {
+                // PDFium has released its handle on the temp file, so it can go now.
+                // A still-locked file (Windows) falls back to delete-on-exit rather
+                // than leaving document content behind for an unbounded time.
+                if (tempFile != null) {
+                    try {
+                        Files.deleteIfExists(tempFile);
+                    } catch (IOException | RuntimeException ignored) {
+                        tempFile.toFile().deleteOnExit();
+                    }
                 }
             }
         }

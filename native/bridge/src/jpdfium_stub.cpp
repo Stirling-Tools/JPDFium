@@ -1036,7 +1036,7 @@ void jpdfium_pcre2_free(int64_t handle) noexcept {
 int32_t jpdfium_luhn_validate(const char* number) {
     if (!number) return 0;
     std::string_view sv(number);
-    // Count digits first so we can compute the doubling parity from the right.
+    // Count digits first so the doubling parity is computed from the right.
     int n = 0;
     for (char c : sv)
         if (c >= '0' && c <= '9') ++n;

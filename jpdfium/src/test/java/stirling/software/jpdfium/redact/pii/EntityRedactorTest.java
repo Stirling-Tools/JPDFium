@@ -94,6 +94,17 @@ class EntityRedactorTest {
     }
 
     @Test
+    void parseMalformedOffsetsDoesNotThrow() {
+        List<EntityRedactor.EntityMatch> matches = EntityRedactor.parseEntityJson(
+                "[{\"start\":\"bad\",\"end\":999999999999,\"keyword\":\"x\",\"label\":\"TEST\"}]", 3);
+        assertEquals(1, matches.size());
+        assertEquals(3, matches.get(0).pageIndex());
+        assertEquals(0, matches.get(0).start());
+        assertEquals(0, matches.get(0).end());
+        assertEquals("x", matches.get(0).text());
+    }
+
+    @Test
     void resultRecord() {
         var entities = List.of(
                 new EntityRedactor.EntityMatch(0, 0, 10, "test", "TEST"));

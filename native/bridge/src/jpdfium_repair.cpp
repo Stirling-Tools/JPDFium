@@ -110,7 +110,7 @@ bool publish_staged(const std::string& staging, const char* destination) {
     struct stat st;
     std::memset(&st, 0, sizeof(st));
     if (::stat(destination, &st) == 0) {
-        // Keep the destination's mode. chmod on our own staging file should not
+        // Keep the destination's mode. chmod on the staging file should not
         // fail; if it does, publishing would silently change the destination's
         // permissions, so drop the staging file and report failure instead.
         if (::chmod(staging.c_str(), st.st_mode & 07777) != 0) {
@@ -261,7 +261,7 @@ static int try_qpdf_repair(const uint8_t* input, int64_t inputLen, uint8_t** out
 static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, int32_t flags,
                                 std::string& errorMsg) {
     // Keep the owner-only staging handle open and hand it to qpdf so the bytes
-    // are written through the exact inode we secured at 0600. Reopening it by
+    // are written through the exact inode secured at 0600. Reopening it by
     // name (setOutputFilename) would let another principal in a writable
     // directory swap the entry before qpdf opens it.
     std::string staging;
@@ -276,7 +276,7 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
             pdf.processFile(inputPath);
 
             QPDFWriter writer(pdf);
-            // qpdf writes to our fd and leaves closure to us (close_file=false).
+            // qpdf writes to the fd and leaves closure to the caller (close_file=false).
             writer.setOutputFile(staging.c_str(), probe, false);
 
             if (flags & JPDFIUM_REPAIR_NORMALIZE_XREF) {

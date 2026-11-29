@@ -34,6 +34,8 @@ public final class PdfFuzzTarget {
             document.metadata();
         } catch (JPDFiumException | IllegalArgumentException expected) {
             // Malformed input and invalid documents take this path.
+        } finally {
+            FuzzResources.assertNoLeak();
         }
     }
 }

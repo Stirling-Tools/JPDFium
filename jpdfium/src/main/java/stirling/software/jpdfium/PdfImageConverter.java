@@ -11,7 +11,6 @@ import stirling.software.jpdfium.panama.JpdfiumLib;
 
 import stirling.software.jpdfium.internal.ImageCodecs;
 
-import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
@@ -547,22 +546,6 @@ public final class PdfImageConverter {
             case BOTTOM_CENTER -> JpdfiumLib.POSITION_BOTTOM_CENTER;
             case BOTTOM_RIGHT -> JpdfiumLib.POSITION_BOTTOM_RIGHT;
         };
-    }
-
-    private static BufferedImage createWhiteBackground(BufferedImage src) {
-        if (src.getColorModel().hasAlpha()) {
-            BufferedImage result = new BufferedImage(src.getWidth(), src.getHeight(), BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = result.createGraphics();
-            try {
-                g.setColor(Color.WHITE);
-                g.fillRect(0, 0, src.getWidth(), src.getHeight());
-                g.drawImage(src, 0, 0, null);
-            } finally {
-                g.dispose();
-            }
-            return result;
-        }
-        return src;
     }
 
     private static BufferedImage resizeToFit(BufferedImage src, int maxWidth, int maxHeight) {

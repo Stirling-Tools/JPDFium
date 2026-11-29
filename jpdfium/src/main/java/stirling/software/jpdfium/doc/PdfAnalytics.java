@@ -92,7 +92,7 @@ public final class PdfAnalytics {
                 totalPathObjects += pcs.pathObjectCount();
 
                 // Image stats
-                ImageStats imgStats = PdfImageExtractor.stats(rawDoc, rawPage);
+                ImageStats imgStats = PdfImageExtractor.stats(rawPage);
                 totalImages += imgStats.totalImages();
                 totalImageBytes += imgStats.totalRawBytes();
                 imgStats.formatBreakdown().forEach(

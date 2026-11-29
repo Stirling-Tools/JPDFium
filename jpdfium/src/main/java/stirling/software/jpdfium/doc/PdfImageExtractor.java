@@ -65,7 +65,7 @@ public final class PdfImageExtractor {
     /**
      * Get image statistics for a page without extracting pixel data.
      */
-    public static ImageStats stats(MemorySegment rawDoc, MemorySegment rawPage) {
+    public static ImageStats stats(MemorySegment rawPage) {
         int objCount;
         try {
             objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);

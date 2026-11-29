@@ -42,6 +42,8 @@ public final class PdfTextFuzzTarget {
             }
         } catch (JPDFiumException | IllegalArgumentException expected) {
             // Malformed input and invalid documents take this path.
+        } finally {
+            FuzzResources.assertNoLeak();
         }
     }
 }

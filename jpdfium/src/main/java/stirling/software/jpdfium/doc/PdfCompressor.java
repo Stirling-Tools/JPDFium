@@ -230,7 +230,7 @@ public final class PdfCompressor {
             } else {
                 // Signed but the original bytes are unavailable (e.g. a stream/owned
                 // document opened before byte retention). Warn and skip every
-                // byte-changing pass so we do not invalidate the signature further.
+                // byte-changing pass so the signature is not invalidated further.
                 warnings.add("Document appears to contain a digital signature, but the original "
                         + "bytes are unavailable so the signature cannot be preserved; "
                         + "byte-changing compression passes are skipped.");

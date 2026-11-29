@@ -95,7 +95,7 @@ class CropPdfBoxVerificationTest {
             PDPage page = doc.getPage(0);
             PDResources res = page.getResources();
 
-            // Map each surviving image XObject to its dominant colour so we can tell them apart.
+            // Map each surviving image XObject to its dominant colour to tell them apart.
             String insideName = null;
             String outsideName = null;
             String straddleName = null;

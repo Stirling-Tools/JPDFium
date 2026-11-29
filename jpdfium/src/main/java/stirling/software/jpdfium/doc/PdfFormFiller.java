@@ -223,7 +223,7 @@ public final class PdfFormFiller {
         try {  // NOPMD - form environment needs ordered native teardown
             Map<String, List<RadioMember>> radioGroupMembers = new LinkedHashMap<>();
 
-            processStandardFields(formEnv, pageCount, filledList, skippedList, pagesToFlatten, radioGroupMembers);
+            processStandardFields(formEnv, pageCount, filledList, pagesToFlatten, radioGroupMembers);
             processRadioGroups(formEnv.formHandle, radioGroupMembers, filledList, pagesToFlatten);
             collectSkipped(filledList, skippedList);
 
@@ -261,7 +261,7 @@ public final class PdfFormFiller {
     }
 
     private void processStandardFields(FormEnv formEnv, int pageCount,
-                                        List<String> filledList, List<String> skippedList,
+                                        List<String> filledList,
                                         Set<Integer> pagesToFlatten,
                                         Map<String, List<RadioMember>> radioGroupMembers) {
         for (int pageIdx = 0; pageIdx < pageCount; pageIdx++) {

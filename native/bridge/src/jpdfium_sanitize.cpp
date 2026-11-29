@@ -272,7 +272,7 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
                 flushBfRange();
                 section = CmapSection::None;
             } else if (w.starts_with("begin")) {
-                // unrelated section: flush what we have and ignore it
+                // unrelated section: flush pending entries and ignore it
                 flushBfChar();
                 flushBfRange();
                 section = CmapSection::None;
@@ -717,7 +717,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                             (c >= 32 && c <= 126) ? (char)c : '?');
             }
 
-            // ToUnicode filtering: only when we have positive evidence of
+            // ToUnicode filtering: only with positive evidence of
             // usage (an empty used set cannot prove the font is unused).
             if (font.hasKey("/ToUnicode") && !usedCodes.empty()) {
                 if (haveMapping) {

@@ -46,15 +46,19 @@ jobs:
           p = pathlib.Path("jpdfium/build/reports/jacoco/test/jacocoTestReport.xml")
           root = ET.parse(p).getroot()
           for c in root.findall("counter"):
-              if c.get("type") == "LINE":
-                  missed = int(c.get("missed")); covered = int(c.get("covered"))
-                  total = missed + covered
-                  pct = 100 * covered / total if total else 0
-                  print(f"Line coverage: {covered}/{total} ({pct:.1f}%)")
-                  # Regression floor: well below the current baseline so it
-                  # catches real coverage drops without flaking on normal PRs.
-                  if pct < 20.0:
-                      raise SystemExit(f"::error::Line coverage dropped to {pct:.1f}% (< 20% floor)")
+              kind = c.get("type")
+              if kind not in ("LINE", "BRANCH"):
+                  continue
+              missed = int(c.get("missed")); covered = int(c.get("covered"))
+              total = missed + covered
+              pct = 100 * covered / total if total else 0
+              print(f"{kind.title()} coverage: {covered}/{total} ({pct:.1f}%)")
+              # Regression floor: below the current baseline so it catches real
+              # coverage drops without flaking on normal PRs.
+              floor = 30.0 if kind == "LINE" else 20.0
+              if pct < floor:
+                  raise SystemExit(
+                      f"::error::{kind.title()} coverage dropped to {pct:.1f}% (< {floor:.0f}% floor)")
           PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

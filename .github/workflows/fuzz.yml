@@ -255,6 +255,7 @@ jobs:
           path: |
             jpdfium-fuzz/build/fuzz/artifacts/
             jpdfium-fuzz/build/fuzz/reproducers/
+            jpdfium-fuzz/build/fuzz/heapdump.hprof
           if-no-files-found: warn
 
       - name: Upload fuzz corpus

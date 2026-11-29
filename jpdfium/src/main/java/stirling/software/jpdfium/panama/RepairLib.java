@@ -349,11 +349,18 @@ public final class RepairLib {
                         expectedComponents, jsonPtrSeg);
 
                 MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
-                return result;
+                return readValidationResult(rc, strPtr);
             }
         });
+    }
+
+    private static String readValidationResult(int rc, MemorySegment strPtr) {
+        if (strPtr.equals(MemorySegment.NULL)) return null;
+        try {
+            return rc == ERR_NATIVE ? null : FfmHelper.readNativeString(strPtr);
+        } finally {
+            JpdfiumH.jpdfium_free_string(strPtr);
+        }
     }
 
     /**
@@ -405,9 +412,7 @@ public final class RepairLib {
                         dataSeg, jpxData.length, jsonPtrSeg);
 
                 MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
-                return result;
+                return readValidationResult(rc, strPtr);
             }
         });
     }

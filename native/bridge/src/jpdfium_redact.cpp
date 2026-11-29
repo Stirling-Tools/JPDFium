@@ -1301,7 +1301,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         marks.reserve(redactAnnots.size());
         for (auto& item : redactAnnots) {
             // Drop Acrobat's pre-baked /RO overlay: EmbedPDF ignores its /Matrix and
-            // repaints it near the origin, while we draw our own cover below.
+            // repaints it near the origin, while JPDFium draws its own cover below.
             EPDFAnnot_RemoveKey(item.annot, "RO");
             marks.push_back(item.annot);
         }

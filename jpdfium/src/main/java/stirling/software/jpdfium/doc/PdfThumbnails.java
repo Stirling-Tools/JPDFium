@@ -64,7 +64,6 @@ public final class PdfThumbnails {
     // FPDFBitmap format constants
     private static final int FMT_GRAY = 1;
     private static final int FMT_BGR  = 2;
-    private static final int FMT_BGRx = 3;
     private static final int FMT_BGRA = 4;
 
     public static Optional<BufferedImage> getAsImage(MemorySegment page) {

@@ -39,7 +39,7 @@ public final class PdfPathDrawer {
         this.rawPage = rawPage;
     }
 
-    public static PdfPathDrawer on(MemorySegment rawDoc, MemorySegment rawPage) {
+    public static PdfPathDrawer on(MemorySegment rawPage) {
         return new PdfPathDrawer(rawPage);
     }
 

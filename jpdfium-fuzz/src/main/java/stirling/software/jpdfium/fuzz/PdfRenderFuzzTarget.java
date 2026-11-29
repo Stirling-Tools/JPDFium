@@ -53,6 +53,8 @@ public final class PdfRenderFuzzTarget {
         } catch (JPDFiumException | IllegalArgumentException | IOException expected) {
             // Malformed input, invalid documents, and unsupported encoders
             // take this path.
+        } finally {
+            FuzzResources.assertNoLeak();
         }
     }
 }

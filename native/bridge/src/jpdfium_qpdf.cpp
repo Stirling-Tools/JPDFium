@@ -1964,6 +1964,14 @@ QPDFObjectHandle newDescriptor(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, 
     return qpdf.makeIndirectObject(d);
 }
 
+/**
+ * Loads a PDF through {@p load}, embeds the requested font programs, and
+ * optionally writes the rewritten document to {@p out}.
+ *
+ * <p>When {@p onlyMissing} is true, fonts whose family is already embedded are
+ * left untouched. The returned result carries the output bytes, a diagnostic
+ * message on failure, and the number of embedded faces.
+ */
 EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                             std::vector<FontSource> const& sources, bool onlyMissing,
                             FILE* out = nullptr) {
@@ -3193,7 +3201,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
         // never has to be written back out.
         //
         // Pre-256-bit encryption imposes single-byte PDFDocEncoding passwords
-        // while our caller hands us UTF-8, and QPDF::processFile performs no
+        // while the caller supplies UTF-8, and QPDF::processFile performs no
         // conversion, so walk the same alternative encodings that QPDFJob tries
         // for the command line. Without this an AES-128 source protected with a
         // password that needs a second encoding would refuse a password that
@@ -3214,6 +3222,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
                 if (iter + 1 == candidates.end()) throw;
             }
         }
+        if (!source) return -1;
         // A plaintext source carries no protection to copy. Refusing here keeps
         // a caller from publishing an unprotected file and believing it is
         // protected.

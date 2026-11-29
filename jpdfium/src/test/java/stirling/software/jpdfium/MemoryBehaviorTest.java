@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -112,62 +113,40 @@ class MemoryBehaviorTest {
     }
 
     @Test
+    @Timeout(60)
+    void closingDocumentClosesItsOpenPages() throws Exception {
+        PdfDocument doc = PdfDocument.open(resource("minimal.pdf"));
+        PdfPage page = doc.page(0);
+        assertTrue(page.size().width() > 0);
+
+        doc.close();
+
+        assertTrue(page.isClosed(), "document close must retire pages it still owns");
+        assertDoesNotThrow(page::close, "a later page close must be a no-op");
+    }
+
+    @Test
     @Timeout(120)
-    void abandonedDocumentsCurrentlyPinNativeHandles() throws Exception {
-        // MEASURED DEFECT, recorded rather than asserted away: opening a
-        // document and dropping it without close() pins the native handle, and
-        // every page opened from it, for the life of the process. Measured
-        // below as a fact so a future fix is visible as a change in the number.
-        // Strong reachability via abandoned/openedPages is intentional here:
-        // this documents that unclosed handles stay pinned (no Cleaner), not
-        // that GC reclaims them. A WeakReference variant would test a
-        // reclamation path that was tried and reverted (see below).
-        //
-        // A document-level Cleaner was tried and reverted: it reclaims the
-        // document handle but cannot decrement the pages opened from that
-        // document, so liveResources().pages() stays elevated, shutdown()
-        // refuses permanently, and the lifecycle tests cascade. Doing this
-        // properly needs per-document page tracking, which is separate work.
-        List<PdfDocument> abandoned = new ArrayList<>();
-        List<PdfPage> openedPages = new ArrayList<>();
-        try {
-            for (int i = 0; i < 20; i++) {
-                PdfDocument doc = PdfDocument.open(resource("minimal.pdf"));
-                abandoned.add(doc);
-                PdfPage page = doc.page(0);
-                openedPages.add(page);
-                assertTrue(page.size().width() > 0);
-            }
-            for (int i = 0; i < 3; i++) {
-                System.gc();
-                Thread.sleep(100);
-            }
-            PdfiumRuntime.LiveResources live = PdfiumRuntime.liveResources();
-            System.out.printf("MEM 20 abandoned documents still pinned: %s%n", live);
-            // Recorded as a measured fact, not asserted away: a caller that
-            // drops a document without close() pins native state until JVM exit.
-            assertTrue(live.documents() > 0,
-                    "expected abandoned documents to remain pinned (measured fact)");
-        } finally {
-            // Must clean up fully: this JVM is shared, and both document AND
-            // page registrations are checked by later lifecycle tests. Closing
-            // only the documents would leave pages=20 and make every later
-            // restoreRunningForTests call fail.
-            for (PdfPage page : openedPages) {
-                try {
-                    page.close();
-                } catch (Exception ignored) {
-                    // best effort during cleanup
-                }
-            }
-            for (PdfDocument doc : abandoned) {
-                try {
-                    doc.close();
-                } catch (Exception ignored) {
-                    // best effort during cleanup
-                }
-            }
+    void abandonedDocumentsAreReclaimedByCleaner() throws Exception {
+        PdfiumRuntime.LiveResources before = PdfiumRuntime.liveResources();
+
+        for (int i = 0; i < 20; i++) {
+            PdfDocument doc = PdfDocument.open(resource("minimal.pdf"));
+            PdfPage page = doc.page(0);
+            assertTrue(page.size().width() > 0);
+            // The loop variables are the only strong references. Dropping them
+            // makes the document/page cycle phantom-reachable together.
         }
+
+        PdfiumRuntime.LiveResources live = PdfiumRuntime.liveResources();
+        for (int i = 0; i < 100 && !before.equals(live); i++) {
+            System.gc();
+            Thread.sleep(50);
+            live = PdfiumRuntime.liveResources();
+        }
+
+        assertEquals(before, live,
+                "Cleaner must release abandoned document and page handles, not pin them until JVM exit");
     }
 
     // Eager loading: file-backed operations must not copy the whole

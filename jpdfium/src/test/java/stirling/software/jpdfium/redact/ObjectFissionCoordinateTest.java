@@ -712,7 +712,7 @@ class ObjectFissionCoordinateTest {
         byte[] redacted = redactSsn(path, 0, 1);
         try (var doc = PdfDocument.open(redacted); var page = doc.page(0)) {
             assertEquals("[]", page.findTextJson(SSN1), "SSN should be gone");
-            // email and phone should survive since we only redacted SSN
+            // email and phone should survive because only the SSN was redacted
             assertNotEquals("[]", page.findTextJson("john@example.com"),
                     "Email should survive SSN-only redaction");
         }

@@ -140,8 +140,8 @@ public final class PdfPrint {
     private static void placePageContent(MemorySegment rawDest, MemorySegment rawSrc,
                                           int srcPageIndex) {
         // Use page import: import the source page, then it becomes the content
-        // For booklet, we use the N-up approach via importNPagesToOne for each pair
-        // But since importNPagesToOne creates a whole doc, we use direct import + transform
+        // Booklet mode uses the N-up approach via importNPagesToOne for each pair
+        // Because importNPagesToOne creates a whole document, use direct import and transform
 
         // Import the source page as a new page at the end
         int beforeCount;

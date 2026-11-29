@@ -45,7 +45,7 @@ public class GettingStartedExample {
     static void main(String[] args) throws Exception {
         Path input = args.length > 0 ? Path.of(args[0]) : Path.of("/tmp/test.pdf");
 
-        // The native library is loaded automatically when you open a document.
+        // The native library is loaded automatically when a document is opened.
         // To verify it's available:
         NativeLoader.ensureLoaded();
         System.out.println("Platform: " + NativeLoader.detectPlatform());

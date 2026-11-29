@@ -105,7 +105,10 @@ fun registerJazzerTask(
             "-Djpdfium.maxRenderPixels=1000000",
             "-Djpdfium.image.max_pixels=1000000",
             "-Djpdfium.image.max_frames=64",
-            "-Xmx2g"
+            "-Xmx2g",
+            "-XX:+HeapDumpOnOutOfMemoryError",
+            "-XX:HeapDumpPath=${fuzzDir.absolutePath}/heapdump.hprof",
+            "-XX:+ExitOnOutOfMemoryError"
         )
 
         doFirst {

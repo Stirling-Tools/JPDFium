@@ -212,8 +212,8 @@ public final class PdfRecolor {
             int sourceSpace = fill
                     ? ColorBindings.fillColorSpace(obj)
                     : ColorBindings.strokeColorSpace(obj);
-            // Without the patched colour-space probe we cannot tell CMYK or
-            // spot colours from RGB, so leave the object untouched.
+            // Without the patched colour-space probe, CMYK and spot colours cannot
+            // be distinguished from RGB, so leave the object untouched.
             if (sourceSpace < 0) return false;
             if (sourceSpace != ColorBindings.COLORSPACE_DEVICEGRAY
                     && sourceSpace != ColorBindings.COLORSPACE_DEVICERGB) {

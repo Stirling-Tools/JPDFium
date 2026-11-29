@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * One-call document audit. Tells you everything about a PDF.
+ * One-call document audit summarizing a PDF.
  */
 public final class DocInfo {
 

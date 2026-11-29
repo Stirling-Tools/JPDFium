@@ -41,7 +41,7 @@ class VisualRedactTest {
     private static final int DPI = 150;
 
     /**
-     * Per-channel pixel difference below which we consider a pixel unchanged.
+     * Per-channel pixel difference below which a pixel is considered unchanged.
      * Anti-aliasing on region boundaries can cause 1-2 LSB differences; allow up to 4
      * to avoid false positives while still catching real corruption.
      */

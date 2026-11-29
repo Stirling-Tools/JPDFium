@@ -423,13 +423,6 @@ public final class JpdfiumCli {
         }
     }
 
-    private static void rejectOutOfRange(String flag, int value, int max, Args a) {
-        if (value < 1 || value > max) {
-            throw new UsageError(a.opName() + ": " + flag + " " + value + " is out of range (1.." + max + ")");
-        }
-    }
-
-
     private static int opRedactRegion(Args a) throws Exception {
         Rect rect = parseRect(a.require("rect"));
         int color = a.colorFlag("color", 0xFFFF0000);

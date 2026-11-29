@@ -14,6 +14,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -80,11 +81,15 @@ class PdfLayersTest {
         Path input = loadResource("/pdfs/general/minimal.pdf");
         try (PdfDocument doc = PdfDocument.open(input)) {
             PdfLayers.createLayer(doc, "TestLayer", true);
+            PdfLayers.createLayer(doc, "HiddenLayer", false);
 
             List<PdfLayers.Layer> layers = PdfLayers.list(doc);
             assertTrue(layers.stream().anyMatch(layer -> "TestLayer".equals(layer.name())));
             Optional<PdfLayers.Layer> found = PdfLayers.find(doc, "TestLayer");
             assertEquals("TestLayer", found.orElseThrow().name());
+            assertTrue(found.orElseThrow().visible(), "default-visible layer must report visible");
+            assertFalse(PdfLayers.find(doc, "HiddenLayer").orElseThrow().visible(),
+                    "default-hidden layer must report hidden");
         } finally {
             Files.deleteIfExists(input);
         }

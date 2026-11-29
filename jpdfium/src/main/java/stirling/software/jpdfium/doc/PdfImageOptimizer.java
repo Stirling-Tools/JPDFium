@@ -61,7 +61,6 @@ public final class PdfImageOptimizer {
     private static final long MAX_PIXELS = 100_000_000L;
 
     // Native unpack formats: 1=gray8, 2=rgb24, 3=cmyk32.
-    private static final int RUST_FMT_GRAY8 = 1;
     private static final int RUST_FMT_RGB24 = 2;
     private static final int RUST_FMT_CMYK32 = 3;
 
@@ -367,7 +366,7 @@ public final class PdfImageOptimizer {
         // their colour space. Only 8-bit DeviceGray/DeviceRGB are re-embedded.
         if (!roundTrippable(meta)) return false;
 
-        ImageSource src = readSource(rawDoc, rawPage, imgObj, meta);
+        ImageSource src = readSource(imgObj, meta);
         if (src == null || src.width() <= 0 || src.height() <= 0) return false;
 
         // A PDFium bitmap is BGRA, so an opaque image built from one (for example
@@ -376,7 +375,7 @@ public final class PdfImageOptimizer {
         // are actually non-opaque make JPEG re-encoding unsafe.
         // PDFium reports an /SMask for every BGRA bitmap, including the fully
         // opaque one it builds from PdfDocument.fromImage(). Such an all-0xFF
-        // mask must not block downsampling or JPEG conversion. Anything we
+        // mask must not block downsampling or JPEG conversion. Anything that
         // cannot prove fully opaque is left byte-for-byte untouched: neither a
         // JPEG (which cannot carry alpha) nor a re-embedded bitmap is worth the
         // risk of losing the mask.
@@ -516,7 +515,7 @@ public final class PdfImageOptimizer {
     }
 
     // `inset` skips a border of that many pixels. A rendered bitmap anti-aliases
-    // its outermost pixels, so only the interior tells us whether the mask is
+    // its outermost pixels, so only the interior indicates whether the mask is
     // genuinely non-opaque.
     private static boolean hasNonOpaqueAlpha(BufferedImage img, int inset) {
         if (img == null || !img.getColorModel().hasAlpha()) return false;
@@ -551,9 +550,8 @@ public final class PdfImageOptimizer {
     }
 
     // Native-resolution pixels, in preference order: PDFium's own bitmap, the
-    // decoded colour data, then a page rasterization as a last resort.
-    private static ImageSource readSource(MemorySegment rawDoc, MemorySegment rawPage,
-                                          MemorySegment imgObj, ImageMeta meta) {
+    // decoded colour data, then the raw JPEG stream.
+    private static ImageSource readSource(MemorySegment imgObj, ImageMeta meta) {
         MemorySegment own = MemorySegment.NULL;
         try {
             own = (MemorySegment) ImageObjBindings.FPDFImageObj_GetBitmap.invokeExact(imgObj);
@@ -1165,6 +1163,9 @@ public final class PdfImageOptimizer {
         }
 
         int getBlock(MemorySegment param, long position, MemorySegment pBuf, long size) {
+            // The FPDF_FILEACCESS m_Param slot is NULL for this callback; reject
+            // a mismatched context rather than reading through an unknown pointer.
+            if (param.address() != 0) return 0;
             if (position < 0 || size < 0 || position > data.length
                     || size > data.length - position) return 0;
             MemorySegment.copy(

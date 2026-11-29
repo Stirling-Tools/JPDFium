@@ -54,6 +54,7 @@ class PdfSplitFallbackTest {
         return enc;
     }
 
+    @SuppressWarnings("PMD.UnusedPrivateMethod") // called by two protected-source split tests
     private static List<byte[]> drain(List<PdfDocument> parts) {
         try {
             List<byte[]> bytes = new ArrayList<>(parts.size());

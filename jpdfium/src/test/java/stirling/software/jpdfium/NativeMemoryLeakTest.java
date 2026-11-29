@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Native-memory leak detector for JPDFium's FFM/Panama layer.
  *
  * <p>JVM heap metrics do not capture native allocations made through FFM
- * {@code Arena} or PDFium's internal allocators. On Linux we read
+ * {@code Arena} or PDFium's internal allocators. On Linux the test reads
  * {@code /proc/self/status} (VmRSS) to track actual resident-set size before
  * and after a large number of open/render/close cycles.
  *

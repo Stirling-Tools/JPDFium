@@ -85,6 +85,11 @@ public final class PdfPage implements AutoCloseable {
         return ownerEpoch != ownerDoc.structureEpoch();
     }
 
+    /** Native handle for owner-side cleanup tracking. */
+    long nativeHandleForTracking() {
+        return handle;
+    }
+
     /**
      * Returns the zero-based index of this page within its parent document.
      */
@@ -784,7 +789,7 @@ public final class PdfPage implements AutoCloseable {
                         if (written > 1) {
                             return FfmHelper.fromWideString(buf, written * 2L);
                         }
-                    } else if (req <= 1) {
+                    } else {
                         return "";
                     }
                 } catch (Throwable t) {
@@ -1171,7 +1176,7 @@ public final class PdfPage implements AutoCloseable {
     /**
      * Get the embedded thumbnail for this page as a {@link BufferedImage}.
      *
-     * <p>Preferred over {@link #thumbnail()} when you need a viewable image -
+     * <p>Preferred over {@link #thumbnail()} when a viewable image is needed -
      * dimensions are resolved via {@code FPDFPage_GetThumbnailAsBitmap} so the
      * result can be written directly to a PNG/JPEG file.
      *
@@ -1588,6 +1593,8 @@ public final class PdfPage implements AutoCloseable {
                     t.addSuppressed(sessionFailure);
                 }
                 throw new JPDFiumException("page close failed", t);
+            } finally {
+                ownerDoc.pageClosed(this);
             }
             if (sessionFailure != null) {
                 NativeRuntime.rethrowFatal(sessionFailure);

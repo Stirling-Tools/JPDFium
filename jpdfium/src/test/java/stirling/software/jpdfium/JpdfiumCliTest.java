@@ -10,13 +10,11 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
-import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 
 /**
@@ -68,12 +66,6 @@ class JpdfiumCliTest {
     private static String pageText(Path pdf, int pageIndex) {
         try (PdfDocument doc = PdfDocument.open(pdf)) {
             return PdfTextExtractor.extractAll(doc).get(pageIndex).plainText();
-        }
-    }
-
-    private static List<PageText> allText(Path pdf) {
-        try (PdfDocument doc = PdfDocument.open(pdf)) {
-            return PdfTextExtractor.extractAll(doc);
         }
     }
 

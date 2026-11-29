@@ -16,8 +16,6 @@
         <exclude name="GuardLogStatement"/>
         <exclude name="ArrayIsStoredDirectly"/>
         <exclude name="MethodReturnsInternalArray"/>
-        <exclude name="UnusedPrivateMethod"/>
-        <exclude name="UnusedPrivateField"/>
         <exclude name="PreserveStackTrace"/>
         <exclude name="UseEnumCollections"/>
         <exclude name="UnitTestContainsTooManyAsserts"/>

@@ -80,7 +80,7 @@ public class S29_RenderOptions {
 
                     // Inverted colors (simulated dark mode via post-processing)
                     // Note: PDFium's color scheme API requires specific PDF structure
-                    // For reliable dark mode, we invert colors in post-processing
+                    // For reliable dark mode, colors are inverted in post-processing
                     RenderOptions normal = RenderOptions.builder()
                             .dpi(100).build();
                     BufferedImage normalImg = normal.render(page.rawHandle(), w, h);

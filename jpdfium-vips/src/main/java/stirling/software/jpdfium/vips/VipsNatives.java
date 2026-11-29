@@ -194,7 +194,7 @@ public final class VipsNatives {
      * loader, mirroring what {@code vips --plugin} does. Opening a module
      * runs its init entry and registers its operations. Needed on Windows
      * where such codecs ship as separate files that libvips never scans for
-     * (it only looks next to its own install dir, which is our temp dir
+     * (it only looks next to its own install dir, which is the temporary directory
      * without the versioned modules subdirectory).
      */
     private static void loadVipsPlugins(Path dir, List<Path> extracted) {

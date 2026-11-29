@@ -237,7 +237,7 @@ inline std::shared_ptr<DocCore> makeDocCore(FPDF_DOCUMENT doc, uint8_t* buf = nu
         uint8_t* buf;
         ~PendingDoc() {
             if (doc) FPDF_CloseDocument(doc);
-            if (buf) free(buf);
+            free(buf);
         }
     } pending{doc, buf};
 

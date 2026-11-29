@@ -51,7 +51,7 @@ public class S31_ImageExtract {
                 int totalImages = 0;
                 for (int p = 0; p < doc.pageCount(); p++) {
                     try (PdfPage page = doc.page(p)) {
-                        ImageStats stats = PdfImageExtractor.stats(doc.rawHandle(), page.rawHandle());
+                        ImageStats stats = PdfImageExtractor.stats(page.rawHandle());
                         if (stats.totalImages() > 0) {
                             System.out.printf("  %s page %d: %d image(s), %d raw bytes, formats: %s%n",
                                     stem, p, stats.totalImages(), stats.totalRawBytes(), stats.formatBreakdown());
