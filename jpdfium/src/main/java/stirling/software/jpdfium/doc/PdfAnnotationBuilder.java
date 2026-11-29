@@ -146,6 +146,17 @@ public final class PdfAnnotationBuilder {
     }
 
     /**
+     * Consumes a native int result without changing the call into a void
+     * {@code invokeExact} descriptor. Signature-polymorphic calls must keep the
+     * exact return type declared by their {@code MethodHandle}.
+     */
+    private static void consume(int value) {
+        if (value == Integer.MIN_VALUE) {
+            throw new IllegalStateException("unexpected native return value");
+        }
+    }
+
+    /**
      * Build and add the annotation to the page.
      *
      * @return the index of the new annotation
@@ -175,30 +186,30 @@ public final class PdfAnnotationBuilder {
                 try {
                     // Non-fatal: markup annotations (highlight/underline/etc.) may derive rect
                     // from quad points in some PDFium builds; annotation still persists.
-                    AnnotationBindings.FPDFAnnot_SetRect.invokeExact(annot, rectSeg);
+                    consume((int) AnnotationBindings.FPDFAnnot_SetRect.invokeExact(annot, rectSeg));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
 
             try {
-                AnnotationBindings.FPDFAnnot_SetColor.invokeExact(annot, 0, r, g, b, a);
+                consume((int) AnnotationBindings.FPDFAnnot_SetColor.invokeExact(annot, 0, r, g, b, a));
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
             if (contents != null) {
                 try (Arena arena = Arena.ofConfined()) {
                     MemorySegment key = arena.allocateFrom(AnnotationKeys.CONTENTS);
                     MemorySegment value = FfmHelper.toWideString(arena, contents);
-                    AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, key, value);
+                    consume((int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, key, value));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
 
             try {
-                AnnotationBindings.FPDFAnnot_SetBorder.invokeExact(annot, 0f, 0f, borderWidth);
+                consume((int) AnnotationBindings.FPDFAnnot_SetBorder.invokeExact(annot, 0f, 0f, borderWidth));
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
             if (uri != null) {
                 try (Arena arena = Arena.ofConfined()) {
                     MemorySegment uriSeg = arena.allocateFrom(uri);
-                    AnnotationBindings.FPDFAnnot_SetURI.invokeExact(annot, uriSeg);
+                    consume((int) AnnotationBindings.FPDFAnnot_SetURI.invokeExact(annot, uriSeg));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
 
@@ -218,7 +229,7 @@ public final class PdfAnnotationBuilder {
                     qp.set(ValueLayout.JAVA_FLOAT, 20, bottom);
                     qp.set(ValueLayout.JAVA_FLOAT, 24, right);
                     qp.set(ValueLayout.JAVA_FLOAT, 28, bottom);
-                    AnnotationBindings.FPDFAnnot_AppendAttachmentPoints.invokeExact(annot, qp);
+                    consume((int) AnnotationBindings.FPDFAnnot_AppendAttachmentPoints.invokeExact(annot, qp));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
 
@@ -232,33 +243,33 @@ public final class PdfAnnotationBuilder {
             }
             if (!Float.isNaN(rotation)) {
                 try {
-                    EmbedPdfAnnotationBindings.EPDFAnnot_SetRotate.invokeExact(annot, rotation);
+                    consume((int) EmbedPdfAnnotationBindings.EPDFAnnot_SetRotate.invokeExact(annot, rotation));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
             if (overlayText != null && type == AnnotationType.REDACT) {
                 try (Arena arena = Arena.ofConfined()) {
                     MemorySegment textSeg = FfmHelper.toWideString(arena, overlayText);
-                    EmbedPdfAnnotationBindings.EPDFAnnot_SetOverlayText.invokeExact(annot, textSeg);
+                    consume((int) EmbedPdfAnnotationBindings.EPDFAnnot_SetOverlayText.invokeExact(annot, textSeg));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
             if (borderStyle >= 0) {
                 try {
-                    EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderStyle.invokeExact(annot, borderStyle, borderWidth);
+                    consume((int) EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderStyle.invokeExact(annot, borderStyle, borderWidth));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
             if (textAlignment >= 0) {
                 try {
-                    EmbedPdfAnnotationBindings.EPDFAnnot_SetTextAlignment.invokeExact(annot, textAlignment);
+                    consume((int) EmbedPdfAnnotationBindings.EPDFAnnot_SetTextAlignment.invokeExact(annot, textAlignment));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
             if (icon >= 0) {
                 try {
-                    EmbedPdfAnnotationBindings.EPDFAnnot_SetIcon.invokeExact(annot, icon);
+                    consume((int) EmbedPdfAnnotationBindings.EPDFAnnot_SetIcon.invokeExact(annot, icon));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
             if (generateAppearance) {
                 try {
-                    EmbedPdfAnnotationBindings.EPDFAnnot_GenerateAppearance.invokeExact(annot);
+                    consume((int) EmbedPdfAnnotationBindings.EPDFAnnot_GenerateAppearance.invokeExact(annot));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
 
