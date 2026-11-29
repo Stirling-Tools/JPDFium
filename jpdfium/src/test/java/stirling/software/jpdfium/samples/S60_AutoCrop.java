@@ -22,10 +22,8 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         Rect bounds;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             bounds = PdfAutoCrop.detectContentBoundsBitmap(
- *                 doc, pageIndex, 72, 240, 10);
- *         }
+ *         bounds = PdfAutoCrop.detectContentBoundsBitmap(
+ *             doc, pageIndex, 72, 240, 10);
  *         // Java-side analysis of bounds in parallel
  *     });
  *

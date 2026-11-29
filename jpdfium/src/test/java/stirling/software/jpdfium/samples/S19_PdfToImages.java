@@ -24,10 +24,8 @@ import java.util.Set;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         RenderResult result;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             try (PdfPage page = doc.page(pageIndex)) {
- *                 result = page.renderAt(dpi);
- *             }
+ *         try (PdfPage page = doc.page(pageIndex)) {
+ *             result = page.renderAt(dpi);
  *         }
  *         // Encode + write in parallel (heavy CPU work)
  *         ImageIO.write(result.toBufferedImage(), format, outFile.toFile());

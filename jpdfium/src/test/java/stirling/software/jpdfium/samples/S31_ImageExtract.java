@@ -24,11 +24,9 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         List<ExtractedImage> images;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             try (PdfPage page = doc.page(pageIndex)) {
- *                 images = PdfImageExtractor.extract(
- *                     doc.rawHandle(), page.rawHandle(), pageIndex);
- *             }
+ *         try (PdfPage page = doc.page(pageIndex)) {
+ *             images = PdfImageExtractor.extract(
+ *                 doc.rawHandle(), page.rawHandle(), pageIndex);
  *         }
  *         // Save images in parallel
  *         for (ExtractedImage img : images) img.save(outPath);

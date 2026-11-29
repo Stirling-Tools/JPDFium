@@ -23,13 +23,11 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         BufferedImage img;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             try (PdfPage page = doc.page(pageIndex)) {
- *                 RenderOptions opts = RenderOptions.builder()
- *                     .dpi(200).grayscale(true).build();
- *                 img = opts.render(page.rawHandle(),
- *                     page.size().width(), page.size().height());
- *             }
+ *         try (PdfPage page = doc.page(pageIndex)) {
+ *             RenderOptions opts = RenderOptions.builder()
+ *                 .dpi(200).grayscale(true).build();
+ *             img = opts.render(page.rawHandle(),
+ *                 page.size().width(), page.size().height());
  *         }
  *         ImageIO.write(img, "PNG", outFile.toFile()); // parallel I/O
  *     });

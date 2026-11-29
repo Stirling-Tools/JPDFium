@@ -105,6 +105,14 @@
     <rule ref="category/java/performance.xml">
         <exclude name="AvoidInstantiatingObjectsInLoops"/>
         <exclude name="TooFewBranchesForSwitch"/>
+        <!-- String-append micro-optimizations: the JIT handles these chains, and JMH
+             owns measured hot paths. Enforcing them would only churn readable builders. -->
+        <exclude name="ConsecutiveAppendsShouldReuse"/>
+        <exclude name="ConsecutiveLiteralAppends"/>
+        <exclude name="AppendCharacterWithChar"/>
+        <exclude name="InsufficientStringBufferDeclaration"/>
+        <exclude name="UseStringBufferForStringAppends"/>
+        <exclude name="InefficientStringBuffering"/>
     </rule>
     <rule ref="category/java/security.xml"/>
 </ruleset>

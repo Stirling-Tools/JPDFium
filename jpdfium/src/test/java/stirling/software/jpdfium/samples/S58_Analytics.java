@@ -22,11 +22,9 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         Map<String, Object> pageStats = new HashMap<>();
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             try (PdfPage page = doc.page(pageIndex)) {
- *                 pageStats.put("annotations", page.annotations().size());
- *                 pageStats.put("size", page.size());
- *             }
+ *         try (PdfPage page = doc.page(pageIndex)) {
+ *             pageStats.put("annotations", page.annotations().size());
+ *             pageStats.put("size", page.size());
  *         }
  *         stats.put(pageIndex, pageStats); // aggregation in parallel
  *     });

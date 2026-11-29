@@ -156,6 +156,9 @@ rate/retention, native loops, and only then instruction-level tuning.
     variable per declaration, import hygiene, and the dash and whitespace bans;
     `./gradlew check` fails on any warning.
   - C++: Enforced via `.clang-format` and verified via `.clang-tidy`.
+- **Static analysis**: Checkstyle is a gate. PMD covers correctness and style;
+  string-append micro-optimizations are not enforced because JMH owns measured
+  hot paths.
 - **Commits**: Use standard, everyday commit messages with only a title and no body
   (e.g. `Add direct stream rasterization`, `Fix empty page boxes`). No `feat:`/`fix:`
   prefixes. Keep one concern per commit and fold import-only churn into the commit

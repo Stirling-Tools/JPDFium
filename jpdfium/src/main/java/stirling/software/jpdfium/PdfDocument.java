@@ -717,7 +717,7 @@ public final class PdfDocument implements AutoCloseable {
         }
         List<PdfDocument> docs = new ArrayList<>(inputs.size());
         try {
-            for (byte[] b : inputs) docs.add(PdfDocument.open(b));
+            for (byte[] b : inputs) docs.add(open(b));
             try (PdfDocument merged = PdfMerge.merge(docs)) {
                 return merged.saveBytes();
             }

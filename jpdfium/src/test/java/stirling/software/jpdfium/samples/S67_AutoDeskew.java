@@ -21,9 +21,7 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         PdfDeskew.DeskewResult result;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             result = PdfDeskew.detectSkew(doc, pageIndex);
- *         }
+ *         result = PdfDeskew.detectSkew(doc, pageIndex);
  *         // Analyze result in parallel
  *     });
  *

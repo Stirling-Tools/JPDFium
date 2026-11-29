@@ -3,38 +3,19 @@ package stirling.software.jpdfium;
 /**
  * Controls how page-level operations are executed across a PDF document.
  *
- * <p>Two orthogonal strategies can be enabled independently or combined:
  * <ul>
- *   <li><b>Streaming</b> - low-memory mode. Processes pages one at a time with
- *       periodic save/reload cycles that release PDFium's internal page caches
- *       and native memory. Keeps heap and RSS pressure low for large documents.</li>
- *   <li><b>Parallel</b> - multi-threaded mode. Splits the document into chunks,
- *       processes each chunk on a separate thread with its own PDFium document
- *       instance, then merges results back. PDFium is not thread-safe within a
- *       single document, so each thread receives an independent copy.</li>
+ *   <li><b>Streaming</b>: low-memory mode with periodic save/reload cycles
+ *       that release PDFium page caches and native memory.</li>
+ *   <li><b>Parallel</b>: splits the document into independent chunks, one per
+ *       worker, then merges the results.</li>
  * </ul>
  *
- * <p>When both are enabled, each parallel chunk is processed in streaming mode
- * internally - combining throughput with low memory pressure.
+ * <p>Combining both runs each parallel chunk in streaming mode.
  *
- * <h2>Usage</h2>
  * <pre>{@code
- * // Low-memory only
- * ProcessingMode mode = ProcessingMode.streaming();
- *
- * // Parallel only (4 threads)
- * ProcessingMode mode = ProcessingMode.parallel(4);
- *
- * // Both combined
- * ProcessingMode mode = ProcessingMode.streamingParallel(4);
- *
- * // Full control via builder
- * ProcessingMode mode = ProcessingMode.builder()
- *     .streaming(true)
- *     .parallel(4)
- *     .chunkSize(25)
- *     .flushInterval(20)
- *     .build();
+ * ProcessingMode.streaming();          // low memory
+ * ProcessingMode.parallel(4);          // four workers
+ * ProcessingMode.streamingParallel(4); // both
  * }</pre>
  *
  * @see PdfPipeline

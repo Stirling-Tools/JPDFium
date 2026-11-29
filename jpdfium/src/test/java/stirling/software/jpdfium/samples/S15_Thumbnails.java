@@ -23,10 +23,8 @@ import java.util.Optional;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         Optional<BufferedImage> thumb;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             try (PdfPage page = doc.page(pageIndex)) {
- *                 thumb = page.thumbnailImage();
- *             }
+ *         try (PdfPage page = doc.page(pageIndex)) {
+ *             thumb = page.thumbnailImage();
  *         }
  *         // I/O in parallel
  *         thumb.ifPresent(img -> ImageIO.write(img, "PNG", outFile.toFile()));

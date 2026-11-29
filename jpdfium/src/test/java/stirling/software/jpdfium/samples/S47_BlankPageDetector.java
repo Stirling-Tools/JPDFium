@@ -22,9 +22,7 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         boolean blank;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             blank = BlankPageDetector.isBlankText(doc, pageIndex);
- *         }
+ *         blank = BlankPageDetector.isBlankText(doc, pageIndex);
  *         if (blank) blankPages.add(pageIndex);
  *     });
  * }</pre>

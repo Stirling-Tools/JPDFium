@@ -22,9 +22,7 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         List<SearchMatch> matches;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             matches = PdfTextSearcher.searchPage(doc, pageIndex, query);
- *         }
+ *         matches = PdfTextSearcher.searchPage(doc, pageIndex, query);
  *         allMatches.addAll(matches); // thread-safe aggregation
  *     });
  * }</pre>
