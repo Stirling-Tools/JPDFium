@@ -2082,6 +2082,23 @@ bool cidGlyphOrderMatches(FT_Face face, std::map<uint32_t, uint32_t> const& unic
     return true;
 }
 
+bool sharedCidDescendant(std::vector<QPDFObjectHandle> const& fonts,
+                         QPDFObjectHandle const& target) {
+    if (!target.isIndirect()) return false;
+    QPDFObjGen targetObj = target.getObjGen();
+    std::set<QPDFObjGen> parents;
+    for (auto const& font : fonts) {
+        if (font.isIndirect() && !parents.insert(font.getObjGen()).second) continue;
+        auto descendants = font.getKey("/DescendantFonts");
+        if (!descendants.isArray() || descendants.getArrayNItems() == 0) continue;
+        auto candidate = descendants.getArrayItem(0);
+        if (candidate.isIndirect() && candidate.getObjGen() == targetObj && parents.size() > 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool symbolic) {
     auto enc = parseEncoding(font);
     auto unicodeOf = unicodeByGlyph(face, symbolic);
@@ -2273,6 +2290,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             bool cidRemap = false;
             bool explicitCidMapping = false;
             if (cid && !hasProgram && mode == 1) {
+                if (sharedCidDescendant(fonts, target)) continue;
                 if (!identityCidMap) continue;
                 cidUnicode = parseToUnicode(font);
                 if (cidUnicode.empty()) continue;
