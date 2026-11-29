@@ -468,6 +468,8 @@ public final class PdfFontEmbedder {
             INDEXES.put(dirs, new CachedIndex(bundled, index));
         }
         if (fontDirs.length == 0) return index;
+        boolean hasLocalFace = index.values().stream().anyMatch(face -> face.resource() == null);
+        if (!hasLocalFace) return index;
         // Caller-supplied directories are authoritative; the bundled pack is only
         // a fallback when no directories were given.
         Map<String, Face> isolated = new HashMap<>(index);
@@ -705,16 +707,8 @@ public final class PdfFontEmbedder {
         return false;
     }
 
-    private static Face resolve(Map<String, Face> index, String name) {
-        return lookup(index, name, true, true);
-    }
-
     private static Face resolve(Map<String, Face> index, String name, boolean allowCjkHints) {
         return lookup(index, name, true, allowCjkHints);
-    }
-
-    private static Face restricted(Map<String, Face> index, String name) {
-        return restricted(index, name, true);
     }
 
     private static Face restricted(Map<String, Face> index, String name, boolean allowCjkHints) {
