@@ -9,7 +9,7 @@ jmh-plugin = "0.7.4"
 xz = "1.12"
 
 [libraries]
-vips-ffm       = { module = "app.photofox.vips-ffm:vips-ffm-core",            version = "1.11.1" }
+vips-ffm       = { module = "com.lopcode.vips-ffm:vips-ffm-core",              version = "1.11.1" }
 junit-bom      = { module = "org.junit:junit-bom",                              version.ref = "junit" }
 junit-jupiter  = { module = "org.junit.jupiter:junit-jupiter",                  version.ref = "junit" }
 pdfbox         = { module = "org.apache.pdfbox:pdfbox",                          version.ref = "pdfbox" }

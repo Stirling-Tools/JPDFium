@@ -42,6 +42,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install native deps
         run: |
@@ -189,3 +191,152 @@ jobs:
             native/build-fuzz/artifacts/
             native/build-fuzz/corpus/
           if-no-files-found: warn
+
+  # Jazzer coverage for the Java surface: PDF open/render/metadata and the
+  # ImageIO image decode/encode path. The stub bridge keeps the Java loading
+  # path under test without requiring a full PDFium build; the native libFuzzer
+  # job above remains the real PDFium parser gate.
+  java-fuzz:
+    name: Java Jazzer (PDF + images, stub bridge)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@1cff18a4cfab5cd8d4c49a8ccf11c1ad18bb30b9 # v6.3.0
+
+      - name: Restore Jazzer corpus
+        uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
+        with:
+          path: jpdfium-fuzz/build/fuzz/corpus
+          key: jazzer-java-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            jazzer-java-${{ runner.os }}-
+
+      - name: Install jextract
+        run: |
+          JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/openjdk-25-jextract+2-4_linux-x64_bin.tar.gz"
+          mkdir -p "$HOME/jextract-install"
+          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
+          tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
+          echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
+
+      - name: Build stub bridge
+        run: bash native/build-stub.sh
+
+      - name: Run Jazzer targets
+        env:
+          INPUT_DURATION: ${{ inputs.duration_secs }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            DURATION=60s
+          else
+            DURATION="${INPUT_DURATION:-600}s"
+          fi
+          ./gradlew :jpdfium-fuzz:fuzzPdf :jpdfium-fuzz:fuzzPdfText \
+            :jpdfium-fuzz:fuzzPdfRender :jpdfium-fuzz:fuzzImage \
+            :jpdfium-fuzz:fuzzImageEncode :jpdfium-fuzz:fuzzImageFrames \
+            -Pjpdfium.fuzz.duration="$DURATION" --no-daemon --stacktrace
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: java-fuzz-artifacts-${{ github.run_id }}
+          path: |
+            jpdfium-fuzz/build/fuzz/artifacts/
+            jpdfium-fuzz/build/fuzz/reproducers/
+          if-no-files-found: warn
+
+      - name: Upload fuzz corpus
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: java-fuzz-corpus-${{ github.run_id }}
+          path: jpdfium-fuzz/build/fuzz/corpus/
+          if-no-files-found: ignore
+
+  # libvips decode path. The system libvips package provides the native library
+  # and common codecs; the target fails if the availability probe fails in CI.
+  # The system library is not built with -fsanitize=fuzzer-no-link, so this job
+  # exercises the JVM/native boundary and catches crashes but cannot provide
+  # native branch coverage; that needs a separately instrumented libvips build.
+  vips-fuzz:
+    name: libvips Jazzer (image decode)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@1cff18a4cfab5cd8d4c49a8ccf11c1ad18bb30b9 # v6.3.0
+
+      - name: Restore Jazzer corpus
+        uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
+        with:
+          path: jpdfium-vips/build/fuzz/corpus
+          key: jazzer-vips-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            jazzer-vips-${{ runner.os }}-
+
+      - name: Install jextract
+        run: |
+          JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/openjdk-25-jextract+2-4_linux-x64_bin.tar.gz"
+          mkdir -p "$HOME/jextract-install"
+          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
+          tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
+          echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
+
+      - name: Install system libvips
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvips-dev libvips42 libheif-dev libwebp-dev
+
+      - name: Run Jazzer target
+        env:
+          INPUT_DURATION: ${{ inputs.duration_secs }}
+          JPDFIUM_REQUIRE_VIPS: "true"
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            DURATION=60s
+          else
+            DURATION="${INPUT_DURATION:-600}s"
+          fi
+          ./gradlew :jpdfium-vips:fuzzVips \
+            -Pjpdfium.fuzz.duration="$DURATION" --no-daemon --stacktrace
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vips-fuzz-artifacts-${{ github.run_id }}
+          path: |
+            jpdfium-vips/build/fuzz/artifacts/
+            jpdfium-vips/build/fuzz/reproducers/
+          if-no-files-found: warn
+
+      - name: Upload fuzz corpus
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vips-fuzz-corpus-${{ github.run_id }}
+          path: jpdfium-vips/build/fuzz/corpus/
+          if-no-files-found: ignore

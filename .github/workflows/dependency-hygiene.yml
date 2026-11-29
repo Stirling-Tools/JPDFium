@@ -11,6 +11,10 @@ on:
       - 'buildSrc/**'
       - 'native/pdfium.version'
       - '.github/workflows/**'
+      - '**/build.gradle.kts'
+      - '**/settings*.gradle.kts'
+      - '**/gradle.lockfile'
+      - 'settings-gradle.lockfile'
 
 permissions:
   contents: read
@@ -61,13 +65,17 @@ jobs:
           distribution: temurin
           java-version: '25'
       - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
-      - name: Verify lockfiles (if enabled)
+      - name: Verify lockfiles
         run: |
-          if grep -q "dependencyLocking" buildSrc/src/main/kotlin/*.gradle.kts gradle/libs.versions.toml 2>/dev/null; then
-            ./gradlew dependencies --write-locks --no-daemon || true
-            git diff --exit-code -- gradle.lockfile 2>/dev/null || echo "Lockfile drift detected — run ./gradlew dependencies --write-locks"
-          else
-            echo "Dependency locking not enabled — consider enabling gradle/dependency-locking for reproducible builds"
+          ./gradlew resolveAndLockAll :buildSrc:resolveAndLockAll --write-locks --no-daemon
+          if ! git diff --exit-code -- '**/gradle.lockfile' 'gradle.lockfile' 'settings-gradle.lockfile'; then
+            echo "::error::Lockfile drift detected — run ./gradlew resolveAndLockAll :buildSrc:resolveAndLockAll --write-locks"
+            exit 1
+          fi
+          untracked=$(git ls-files --others --exclude-standard | grep -E '(^|/)(gradle\.lockfile|settings-gradle\.lockfile)$' || true)
+          if [ -n "$untracked" ]; then
+            echo "::error::Untracked lockfiles generated: $untracked"
+            exit 1
           fi
 
   update-pr:
