@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -390,8 +391,9 @@ public final class PdfFormFiller {
      */
     private boolean handleCheckbox(MemorySegment formHandle, MemorySegment rawPage,
                                     MemorySegment annot, String fieldName) {
-        Boolean wantChecked = resolveCheckboxValue(fieldName);
-        if (wantChecked == null) return false;
+        Optional<Boolean> wanted = resolveCheckboxValue(fieldName);
+        if (wanted.isEmpty()) return false;
+        boolean wantChecked = wanted.get();
         try {
             // Read the export value for this checkbox (the "on" value)
             String exportValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot);
@@ -549,12 +551,14 @@ public final class PdfFormFiller {
         return null;
     }
 
-    private Boolean resolveCheckboxValue(String fieldName) {
-        if (checkboxValues.containsKey(fieldName)) return checkboxValues.get(fieldName);
-        if (mapValues.containsKey(fieldName)) {
-            return BooleanString.parse(mapValues.get(fieldName));
+    private Optional<Boolean> resolveCheckboxValue(String fieldName) {
+        if (checkboxValues.containsKey(fieldName)) {
+            return Optional.of(checkboxValues.get(fieldName));
         }
-        return null;
+        if (mapValues.containsKey(fieldName)) {
+            return Optional.ofNullable(BooleanString.parse(mapValues.get(fieldName)));
+        }
+        return Optional.empty();
     }
 
     private boolean hasRadioOp(String fieldName) {

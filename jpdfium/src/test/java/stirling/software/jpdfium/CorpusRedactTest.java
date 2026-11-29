@@ -169,7 +169,7 @@ class CorpusRedactTest {
         assertFalse(corpusPdfs.isEmpty(), "Corpus is empty -- no PDFs to test");
 
         return corpusPdfs.stream()
-                .filter(pdf -> !SKIP_PDFS.contains(pdf.getFileName().toString()))
+                .filter(pdf -> !SKIP_PDFS.contains(TestResources.fileName(pdf)))
                 .map(pdf -> DynamicTest.dynamicTest(
                 "redact-preserves: " + pdf.getFileName(),
                 () -> {
@@ -181,7 +181,7 @@ class CorpusRedactTest {
 
 
     private void testSinglePdf(Path pdf) throws Exception {
-        String stem = pdf.getFileName().toString().replace(".pdf", "");
+        String stem = TestResources.fileName(pdf).replace(".pdf", "");
         Path pdfOutDir = REPORT_DIR.resolve(stem);
         Files.createDirectories(pdfOutDir);
 

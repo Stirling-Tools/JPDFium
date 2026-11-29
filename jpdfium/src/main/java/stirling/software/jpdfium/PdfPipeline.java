@@ -333,7 +333,7 @@ public final class PdfPipeline {
                 probe.close();
             }
 
-            ExecutorService executor = Executors.newFixedThreadPool(
+            ExecutorService executor = Executors.newFixedThreadPool(  // NOPMD - shut down on every path
                     Math.min(parallelism, chunks.size()));
             List<Future<?>> futures = new ArrayList<>();
             // Visible to the failure path: if shutdown throws after the merge
@@ -438,7 +438,7 @@ public final class PdfPipeline {
 
         record ChunkResult(int order, byte[] bytes) {}
 
-        ExecutorService executor = Executors.newFixedThreadPool(
+        ExecutorService executor = Executors.newFixedThreadPool(  // NOPMD - shut down on every path
                 Math.min(parallelism, chunks.size()));
         List<Future<ChunkResult>> futures = new ArrayList<>();
         // Visible to the failure path: if shutdown throws after the merge
@@ -529,7 +529,7 @@ public final class PdfPipeline {
 
         int parallelism = Math.min(mode.parallelism(), totalPages);
 
-        ExecutorService executor = Executors.newFixedThreadPool(parallelism);
+        ExecutorService executor = Executors.newFixedThreadPool(parallelism);  // NOPMD - shut down on every path
         List<Future<?>> futures = new ArrayList<>();
         try {
             // Submit one task per page for maximum pipeline overlap:

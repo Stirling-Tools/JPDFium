@@ -120,9 +120,10 @@ public final class RepairLib {
             if (bytes != null) {
                 // Publish atomically: stage a sibling temp file, then move it over the
                 // destination, so a partial write never truncates an existing output.
-                Path tmp =
-                        Files.createTempFile(
-                                output.toAbsolutePath().getParent(), ".jpdfium-repair-", ".tmp");
+                Path parent = Objects.requireNonNull(
+                        output.toAbsolutePath().getParent(),
+                        "output must not be a filesystem root");
+                Path tmp = Files.createTempFile(parent, ".jpdfium-repair-", ".tmp");
                 try {
                     Files.write(tmp, bytes);
                     // createTempFile is 0600; when replacing an existing file keep its

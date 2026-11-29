@@ -2,6 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import stirling.software.jpdfium.TestResources;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -37,8 +38,7 @@ class FastLinkFallbackTest {
     }
 
     private static byte[] pdf() throws Exception {
-        return Objects.requireNonNull(FastLinkFallbackTest.class.getResourceAsStream(
-                "/pdfs/general/minimal.pdf")).readAllBytes();
+        return TestResources.read(FastLinkFallbackTest.class, "/pdfs/general/minimal.pdf");
     }
 
     @Test

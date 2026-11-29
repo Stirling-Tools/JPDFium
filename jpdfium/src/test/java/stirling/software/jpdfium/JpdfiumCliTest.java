@@ -40,7 +40,7 @@ class JpdfiumCliTest {
     Path tmp;
 
     private Path fixture(String resource) throws Exception {
-        Path out = tmp.resolve(Path.of(resource).getFileName().toString());
+        Path out = tmp.resolve(TestResources.fileName(Path.of(resource)));
         try (InputStream in = getClass().getResourceAsStream(resource)) {
             assertNotNull(in, "fixture missing: " + resource);
             Files.copy(in, out);

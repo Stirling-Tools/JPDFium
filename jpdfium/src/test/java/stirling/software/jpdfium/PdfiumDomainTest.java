@@ -10,7 +10,6 @@ import stirling.software.jpdfium.panama.PdfiumBuffers;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
 
 import java.io.IOException;
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 import java.lang.foreign.ValueLayout;
@@ -41,8 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PdfiumDomainTest {
 
     private static byte[] pdfBytes() throws IOException {
-        return Objects.requireNonNull(PdfiumDomainTest.class.getResourceAsStream(
-                "/pdfs/general/minimal.pdf")).readAllBytes();
+        return TestResources.read(PdfiumDomainTest.class, "/pdfs/general/minimal.pdf");
     }
 
     @Test

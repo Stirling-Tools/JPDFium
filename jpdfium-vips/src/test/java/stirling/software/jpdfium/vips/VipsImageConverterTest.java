@@ -186,7 +186,7 @@ class VipsImageConverterTest {
         assumeTrue(VipsAvailability.isFormatAvailable(VipsFormat.TIFF), "tiffsave unavailable");
 
         AtomicBoolean failed = new AtomicBoolean();
-        OutputStream flaky = new OutputStream() {
+        OutputStream flaky = new OutputStream() {  // NOPMD - in-memory test stream
             private void failOnce() {
                 if (failed.compareAndSet(false, true)) {
                     throw new RuntimeException("simulated stream failure");
@@ -220,7 +220,7 @@ class VipsImageConverterTest {
 
         AtomicInteger bulkWrites = new AtomicInteger();
         AtomicInteger singleByteWrites = new AtomicInteger();
-        OutputStream counting = new OutputStream() {
+        OutputStream counting = new OutputStream() {  // NOPMD - in-memory test stream
             @Override
             public void write(int b) {
                 singleByteWrites.incrementAndGet();

@@ -353,7 +353,7 @@ public final class PdfImageConverter {
             throw new IllegalArgumentException("At least one stream is required");
         }
         List<byte[]> frames = new ArrayList<>(streams.size());
-        for (InputStream in : streams) {
+        for (InputStream in : streams) {  // NOPMD - caller owns the input streams
             frames.addAll(ImageCodecs.decodeFrames(in));
         }
         return embedRgbaImages(frames, options);

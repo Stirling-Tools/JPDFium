@@ -722,7 +722,7 @@ public final class PdfDocument implements AutoCloseable {
                 return merged.saveBytes();
             }
         } finally {
-            for (PdfDocument d : docs) {
+            for (PdfDocument d : docs) {  // NOPMD - each document is closed in this loop
                 try { d.close(); } catch (Exception _) {}
             }
         }

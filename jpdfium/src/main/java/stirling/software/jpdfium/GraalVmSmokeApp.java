@@ -133,12 +133,12 @@ public class GraalVmSmokeApp {
     }
 
     private static byte[] readResourceBytes(String resourcePath) throws Exception {
-        InputStream is = GraalVmSmokeApp.class.getClassLoader().getResourceAsStream(resourcePath);
-        if (is == null) {
-            return createSamplePdfBytes();
-        }
-        try (is) {
-            return is.readAllBytes();
+        try (InputStream in = GraalVmSmokeApp.class.getClassLoader()
+                .getResourceAsStream(resourcePath)) {
+            if (in == null) {
+                return createSamplePdfBytes();
+            }
+            return in.readAllBytes();
         }
     }
 

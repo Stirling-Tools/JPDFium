@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.corpus;
 
+import stirling.software.jpdfium.TestResources;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
@@ -93,7 +94,7 @@ class CorpusGeneratedTest {
             }
         }
         try (var walk = Files.walk(GENERATED_DIR, 1)) {
-            generatedPdfs = walk.filter(p -> p.getFileName().toString().endsWith(".pdf"))
+            generatedPdfs = walk.filter(p -> TestResources.fileName(p).endsWith(".pdf"))
                     .sorted()
                     .toList();
         }
@@ -109,12 +110,12 @@ class CorpusGeneratedTest {
             return Stream.empty();
         }
         return generatedPdfs.stream().map(pdf -> DynamicTest.dynamicTest(
-                pdf.getFileName().toString(),
+                TestResources.fileName(pdf),
                 () -> assertTimeoutPreemptively(PER_PDF_TIMEOUT, () -> checkGeneratedPdf(pdf))));
     }
 
     private static void checkGeneratedPdf(Path pdf) throws Exception {
-        String name = pdf.getFileName().toString();
+        String name = TestResources.fileName(pdf);
         ManifestEntry entry = manifest.get(name);
 
         // 1) Open + page count (against generator ground truth).

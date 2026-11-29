@@ -105,7 +105,7 @@ final class FileWriteSink {
         if (pThis == null || pThis.equals(MemorySegment.NULL)) {
             return 0;
         }
-        OutputStream out = SINK.get();
+        OutputStream out = SINK.get();  // NOPMD - sink is owned by the save caller
         byte[] buf = CHUNK.get();
         if (out == null || buf == null || pData == null || size <= 0) {
             return 0;

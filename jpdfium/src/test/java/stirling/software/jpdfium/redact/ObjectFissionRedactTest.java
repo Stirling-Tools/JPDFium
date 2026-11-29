@@ -1,11 +1,11 @@
 package stirling.software.jpdfium.redact;
 
 import org.junit.jupiter.api.Test;
+import stirling.software.jpdfium.TestResources;
 import stirling.software.jpdfium.PdfDocument;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,7 +40,7 @@ class ObjectFissionRedactTest {
     }
 
     private static byte[] pdfBytes() throws IOException {
-        return Objects.requireNonNull(ObjectFissionRedactTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
+        return TestResources.read(ObjectFissionRedactTest.class, "/pdfs/general/minimal.pdf");
     }
 
 

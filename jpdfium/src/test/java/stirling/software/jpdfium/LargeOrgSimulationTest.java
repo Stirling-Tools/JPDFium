@@ -106,7 +106,7 @@ final class LargeOrgSimulationTest {
             String label, int users, int seconds, List<Path> docs, List<Integer> ops, Path work)
             throws Exception {
         ThreadMXBean bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
-        ExecutorService pool = Executors.newFixedThreadPool(users);
+        ExecutorService pool = Executors.newFixedThreadPool(users);  // NOPMD - shut down in finally
         CountDownLatch start = new CountDownLatch(1);
         AtomicReference<Throwable> firstError = new AtomicReference<>();
         LongAdder opCount = new LongAdder();

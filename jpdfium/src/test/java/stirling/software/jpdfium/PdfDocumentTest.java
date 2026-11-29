@@ -14,7 +14,6 @@ import stirling.software.jpdfium.panama.PdfiumRuntime;
 import java.io.IOException;
 import java.net.URL;
 import java.nio.file.Path;
-import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,7 +34,7 @@ class PdfDocumentTest {
     }
 
     private static byte[] pdfBytes() throws IOException {
-        return Objects.requireNonNull(PdfDocumentTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
+        return TestResources.read(PdfDocumentTest.class, "/pdfs/general/minimal.pdf");
     }
 
     @Test

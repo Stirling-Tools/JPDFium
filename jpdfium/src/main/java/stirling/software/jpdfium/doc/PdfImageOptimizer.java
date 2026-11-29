@@ -404,8 +404,7 @@ public final class PdfImageOptimizer {
         byte[] pixels = image.getType() == BufferedImage.TYPE_BYTE_GRAY
                 ? grayBytes(image) : rgbBytes(image);
         if (pixels == null || pixels.length == 0) return false;
-        Deflater deflater = new Deflater(6);
-        try {
+        try (Deflater deflater = new Deflater(6)) {
             deflater.setInput(pixels);
             deflater.finish();
             byte[] buffer = new byte[8192];
@@ -415,8 +414,6 @@ public final class PdfImageOptimizer {
                 if (total >= rawLength) return false;
             }
             return total < rawLength;
-        } finally {
-            deflater.end();
         }
     }
 

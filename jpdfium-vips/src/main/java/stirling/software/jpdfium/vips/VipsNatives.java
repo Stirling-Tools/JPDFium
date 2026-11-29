@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
+import java.util.Objects;
 import org.tukaani.xz.XZInputStream;
 import stirling.software.jpdfium.panama.NativeLoader;
 
@@ -66,7 +67,8 @@ public final class VipsNatives {
                     continue;
                 }
                 extracted.add(out);
-                String n = out.getFileName().toString();
+                String n = Objects.requireNonNull(out.getFileName(), "extracted library has no name")
+                        .toString();
                 if (vips == null && isVipsLib(n)) {
                     vips = out.toString();
                 } else if (glib == null && isGlibLib(n)) {
@@ -198,7 +200,8 @@ public final class VipsNatives {
     private static void loadVipsPlugins(Path dir, List<Path> extracted) {
         List<Path> plugins = new ArrayList<>();
         for (Path lib : extracted) {
-            String n = lib.getFileName().toString();
+            String n = Objects.requireNonNull(lib.getFileName(), "extracted library has no name")
+                    .toString();
             if (isVipsLib(n) || isGlibLib(n) || isGobjectLib(n)) {
                 continue;
             }

@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
@@ -736,8 +737,7 @@ public final class PdfCompressor {
 
     // Inflates a FlateDecode stream; null on malformed data.
     private static byte[] inflate(byte[] data) {
-        Inflater inflater = new Inflater();
-        try {
+        try (Inflater inflater = new Inflater()) {
             inflater.setInput(data);
             ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, data.length));
             byte[] buf = new byte[8192];
@@ -755,8 +755,6 @@ public final class PdfCompressor {
             return out.toByteArray();
         } catch (DataFormatException e) {
             return null;
-        } finally {
-            inflater.end();
         }
     }
 
@@ -842,24 +840,24 @@ public final class PdfCompressor {
         if (pdf == null) {
             return true;
         }
-        Boolean claim = pdfxVersionAllowsJbig2(pdf);
-        if (claim != null) {
-            return claim;
+        Optional<Boolean> claim = pdfxVersionAllowsJbig2(pdf);
+        if (claim.isPresent()) {
+            return claim.get();
         }
         byte[] xmp = catalogMetadata(pdf, scanMarkers(pdf));
         if (xmp == null) {
             return true;
         }
-        Boolean xmpClaim = pdfxVersionAllowsJbig2(xmp);
-        return xmpClaim == null || xmpClaim;
+        Optional<Boolean> xmpClaim = pdfxVersionAllowsJbig2(xmp);
+        return xmpClaim.isEmpty() || xmpClaim.get();
     }
 
     // Reads the version token that follows the first GTS_PDFXVersion marker.
-    // Returns null when the buffer carries no claim.
-    private static Boolean pdfxVersionAllowsJbig2(byte[] buf) {
+    // Empty when the buffer carries no claim.
+    private static Optional<Boolean> pdfxVersionAllowsJbig2(byte[] buf) {
         int at = indexOf(buf, PDFX_VERSION_MARKER);
         if (at < 0) {
-            return null;
+            return Optional.empty();
         }
         int start = at + PDFX_VERSION_MARKER.length;
         int end = Math.min(buf.length, start + 64);
@@ -882,7 +880,8 @@ public final class PdfCompressor {
             version.append(c);
         }
         String v = version.toString();
-        return v.contains("PDF/X-4") || v.contains("PDF/X-5") || v.contains("PDF/X-6");
+        return Optional.of(
+                v.contains("PDF/X-4") || v.contains("PDF/X-5") || v.contains("PDF/X-6"));
     }
 
     private static boolean containsAny(byte[] haystack, byte[][] needles) {

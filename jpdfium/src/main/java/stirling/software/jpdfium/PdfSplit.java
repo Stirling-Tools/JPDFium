@@ -129,12 +129,10 @@ public final class PdfSplit {
                     COUNTERS.sourceSerializations.incrementAndGet();
                 }
             } catch (RuntimeException e) {
-                if (ownsReusable) deleteQuietly(reusable);
+                if (reusable != null) deleteQuietly(reusable);
                 throw e;
             } catch (Exception e) {
-                if (ownsReusable) deleteQuietly(reusable);
-                reusable = null;
-                ownsReusable = false;
+                // Snapshot unavailable: fall through to the per-range path.
             }
             if (reusable == null) {
                 List<PdfDocument> fallback = new ArrayList<>(ranges.size());

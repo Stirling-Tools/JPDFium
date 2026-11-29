@@ -18,9 +18,9 @@ public final class JpdfiumWorker {
     public static void main(String[] args) throws Exception {
         // Keep the real stdout for the control protocol; send everything an
         // operation prints to stderr instead.
-        PrintStream control = System.out;
+        PrintStream control = System.out;  // NOPMD - process stdout is the control channel
         System.setOut(System.err);
-        BufferedReader in =
+        BufferedReader in =  // NOPMD - stdin is the worker's command stream
                 new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         control.println("READY");
         control.flush();

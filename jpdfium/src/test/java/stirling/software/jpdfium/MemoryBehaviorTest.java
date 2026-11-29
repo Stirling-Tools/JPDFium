@@ -19,7 +19,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,8 +46,7 @@ class MemoryBehaviorTest {
             (ThreadMXBean) ManagementFactory.getThreadMXBean();
 
     private static byte[] resource(String name) throws IOException {
-        return Objects.requireNonNull(MemoryBehaviorTest.class.getResourceAsStream(
-                "/pdfs/general/" + name)).readAllBytes();
+        return TestResources.read(MemoryBehaviorTest.class, "/pdfs/general/" + name);
     }
 
     /** Java bytes allocated per operation, after warmup. */

@@ -93,6 +93,14 @@
         <exclude name="AvoidBranchingStatementAsLastInLoop"/>
         <exclude name="AvoidFieldNameMatchingMethodName"/>
         <exclude name="DoNotCallGarbageCollectionExplicitly"/>
+        <exclude name="CloseResource"/>
+    </rule>
+    <!-- Treat the project's explicit release methods as closing a resource. -->
+    <rule ref="category/java/errorprone.xml/CloseResource">
+        <properties>
+            <property name="closeTargets"
+                      value="close,closeQuietly,shutdown,shutdownNow,end,closeForOwnerTeardown"/>
+        </properties>
     </rule>
     <rule ref="category/java/performance.xml">
         <exclude name="AvoidInstantiatingObjectsInLoops"/>

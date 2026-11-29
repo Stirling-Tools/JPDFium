@@ -79,7 +79,7 @@ public final class PdfJavaScriptInspector {
      */
     public static List<JsAction> annotationScripts(MemorySegment rawDoc, List<MemorySegment> pages) {
         // Form fill environment is needed for annotation JS
-        Arena arena = Arena.ofConfined();
+        Arena arena = Arena.ofConfined();  // NOPMD - closed in the finally block
         MemorySegment formHandle;
         try {
             MemorySegment formInfo = arena.allocate(168);

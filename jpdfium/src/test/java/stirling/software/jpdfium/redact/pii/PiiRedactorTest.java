@@ -1,6 +1,7 @@
 package stirling.software.jpdfium.redact.pii;
 
 import org.junit.jupiter.api.Test;
+import stirling.software.jpdfium.TestResources;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.redact.PdfRedactor;
 import stirling.software.jpdfium.redact.RedactOptions;
@@ -8,7 +9,6 @@ import stirling.software.jpdfium.redact.RedactResult;
 
 import java.net.URL;
 import java.nio.file.Path;
-import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -72,8 +72,7 @@ class PiiRedactorTest {
 
     @Test
     void fromBytesWorks() throws Exception {
-        byte[] bytes = Objects.requireNonNull(PiiRedactorTest.class
-                .getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
+        byte[] bytes = TestResources.read(PiiRedactorTest.class, "/pdfs/general/minimal.pdf");
 
         RedactOptions opts = RedactOptions.builder()
                 .addWord("test")

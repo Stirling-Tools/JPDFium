@@ -803,43 +803,46 @@ public final class PdfCorpus {
                 .connectTimeout(TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .build();
+        try {
+            List<Path> result = new ArrayList<>();
+            List<String> failures = new ArrayList<>();
 
-        List<Path> result = new ArrayList<>();
-        List<String> failures = new ArrayList<>();
+            for (Entry entry : ENTRIES) {
+                Path dest = CACHE_DIR.resolve(entry.name());
 
-        for (Entry entry : ENTRIES) {
-            Path dest = CACHE_DIR.resolve(entry.name());
-
-            if (Files.exists(dest) && Files.size(dest) > 0) {
-                result.add(dest);
-                continue;
-            }
-
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(entry.url()))
-                    .timeout(TIMEOUT)
-                    .build();
-
-            try {
-                HttpResponse<Path> resp = client.send(req, HttpResponse.BodyHandlers.ofFile(dest));
-                if (resp.statusCode() != 200) {
-                    Files.deleteIfExists(dest);
-                    failures.add(entry.name() + " (HTTP " + resp.statusCode() + ")");
+                if (Files.exists(dest) && Files.size(dest) > 0) {
+                    result.add(dest);
                     continue;
                 }
-                result.add(dest);
-            } catch (IOException e) {
-                Files.deleteIfExists(dest);
-                failures.add(entry.name() + " (" + e.getMessage() + ")");
+
+                HttpRequest req = HttpRequest.newBuilder()
+                        .uri(URI.create(entry.url()))
+                        .timeout(TIMEOUT)
+                        .build();
+
+                try {
+                    HttpResponse<Path> resp = client.send(req, HttpResponse.BodyHandlers.ofFile(dest));
+                    if (resp.statusCode() != 200) {
+                        Files.deleteIfExists(dest);
+                        failures.add(entry.name() + " (HTTP " + resp.statusCode() + ")");
+                        continue;
+                    }
+                    result.add(dest);
+                } catch (IOException e) {
+                    Files.deleteIfExists(dest);
+                    failures.add(entry.name() + " (" + e.getMessage() + ")");
+                }
             }
-        }
 
-        if (!failures.isEmpty()) {
-            System.err.println("[PdfCorpus] WARNING: failed to download " + failures.size()
-                    + " PDFs: " + failures);
-        }
+            if (!failures.isEmpty()) {
+                System.err.println("[PdfCorpus] WARNING: failed to download " + failures.size()
+                        + " PDFs: " + failures);
+            }
 
-        return result;
+            return result;
+        } finally {
+            client.close();
+        }
     }
 
     /**

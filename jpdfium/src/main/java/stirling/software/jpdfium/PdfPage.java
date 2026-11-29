@@ -1562,7 +1562,7 @@ public final class PdfPage implements AutoCloseable {
             // depending on the abandon backstop. A session failure is
             // aggregated, never silently dropped, but native page retirement
             // still proceeds.
-            ProgressiveSession session = activeSession.getAndSet(null);
+            ProgressiveSession session = activeSession.getAndSet(null);  // NOPMD - closed by closeForOwnerTeardown below
             Throwable sessionFailure = null;
             if (session != null) {
                 try {

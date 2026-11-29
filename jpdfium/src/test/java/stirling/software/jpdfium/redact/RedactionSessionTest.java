@@ -2,6 +2,7 @@ package stirling.software.jpdfium.redact;
 
 import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
 import org.junit.jupiter.api.Test;
+import stirling.software.jpdfium.TestResources;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.exception.RedactedSaveException;
 import stirling.software.jpdfium.exception.UncommittedMarksException;
@@ -10,7 +11,6 @@ import stirling.software.jpdfium.model.Rect;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.Objects;
 
 import stirling.software.jpdfium.redact.RedactTestPages.Line;
 
@@ -42,7 +42,7 @@ class RedactionSessionTest {
     }
 
     private static byte[] pdfBytes() throws Exception {
-        return Objects.requireNonNull(RedactionSessionTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
+        return TestResources.read(RedactionSessionTest.class, "/pdfs/general/minimal.pdf");
     }
 
     @Test

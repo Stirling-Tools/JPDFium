@@ -21,7 +21,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.concurrent.Callable;
@@ -43,8 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SaveTransportTest {
 
     private static byte[] pdfBytes() throws IOException {
-        return Objects.requireNonNull(SaveTransportTest.class.getResourceAsStream(
-                "/pdfs/general/minimal.pdf")).readAllBytes();
+        return TestResources.read(SaveTransportTest.class, "/pdfs/general/minimal.pdf");
     }
 
     @Test
@@ -124,7 +122,7 @@ class SaveTransportTest {
         Path tmpdir = Path.of(System.getProperty("java.io.tmpdir"));
         Set<String> before = stagingNames(tmpdir);
         long liveBefore = BridgeAlloc.liveBytes(BridgeAlloc.Tag.SAVE_OUTPUT);
-        WritableByteChannel failing = new WritableByteChannel() {
+        WritableByteChannel failing = new WritableByteChannel() {  // NOPMD - failing test channel is in-memory
             private boolean open = true;
 
             @Override

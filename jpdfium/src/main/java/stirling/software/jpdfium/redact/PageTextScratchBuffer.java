@@ -62,7 +62,7 @@ final class PageTextScratchBuffer implements AutoCloseable {
                 // Grow in a fresh arena and release the previous one: a
                 // confined arena frees only on close, so re-allocating inside
                 // it would retain every superseded buffer until close().
-                Arena grown = Arena.ofConfined();
+                Arena grown = Arena.ofConfined();  // NOPMD - stored in the field and closed by close()
                 MemorySegment replacement = grown.allocate(nativeBufCapacity);
                 arena.close();
                 arena = grown;

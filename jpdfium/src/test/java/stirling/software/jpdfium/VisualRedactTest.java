@@ -214,7 +214,7 @@ class VisualRedactTest {
         int skipped = 0;
 
         for (Path pdf : corpus) {
-            String name = pdf.getFileName().toString().replace(".pdf", "");
+            String name = TestResources.fileName(pdf).replace(".pdf", "");
 
             // Exercises the full in-memory round-trip via open, save bytes, and reopen.
             byte[] roundTripped;

@@ -309,7 +309,10 @@ public final class PdfFontEmbedder {
                             @Override
                             public FileVisitResult visitFile(
                                     Path file, BasicFileAttributes attrs) {
-                                String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                                String name = Objects.requireNonNull(
+                                                file.getFileName(), "font file has no name")
+                                        .toString()
+                                        .toLowerCase(Locale.ROOT);
                                 if ((attrs.isRegularFile()
                                                 || (attrs.isSymbolicLink()
                                                     && Files.isRegularFile(file)))

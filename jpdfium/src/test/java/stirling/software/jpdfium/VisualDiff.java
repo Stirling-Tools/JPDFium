@@ -8,6 +8,7 @@ import java.awt.image.DataBufferInt;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 
 /**
  * Pixel-level image comparison for before/after redaction visual validation.
@@ -224,7 +225,9 @@ public final class VisualDiff {
 
     /** Write a {@link BufferedImage} as PNG, creating parent directories as needed. */
     public static void save(BufferedImage image, Path path) throws IOException {
-        Files.createDirectories(path.getParent());
+        Path parent = Objects.requireNonNull(
+                path.toAbsolutePath().getParent(), "image path has no parent directory");
+        Files.createDirectories(parent);
         ImageIO.write(image, "PNG", path.toFile());
     }
 }
