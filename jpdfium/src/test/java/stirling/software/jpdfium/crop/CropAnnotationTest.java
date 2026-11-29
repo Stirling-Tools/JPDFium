@@ -363,7 +363,7 @@ class CropAnnotationTest {
         assumeTrue(isOnPath("qpdf"), "qpdf not installed - skipping structural gate");
         Process p = new ProcessBuilder("qpdf", "--check", pdf.toString())
                 .redirectErrorStream(true).start();
-        String out = new String(p.getInputStream().readAllBytes());
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(0, p.waitFor(), "qpdf --check failed:\n" + out);
         assertTrue(out.contains("No syntax or stream encoding errors found"), out);
         assertFalse(Pattern.compile("(?m)^(WARNING|ERROR):").matcher(out).find(), out);
@@ -373,7 +373,7 @@ class CropAnnotationTest {
         assumeTrue(isOnPath("gs"), "ghostscript not installed - skipping render gate");
         Process p = new ProcessBuilder("gs", "-q", "-dNOPAUSE", "-dBATCH",
                 "-sDEVICE=nullpage", pdf.toString()).redirectErrorStream(true).start();
-        String out = new String(p.getInputStream().readAllBytes());
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(0, p.waitFor(), "gs -sDEVICE=nullpage failed:\n" + out);
     }
 

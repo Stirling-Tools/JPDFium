@@ -102,7 +102,7 @@ class FileBackedOptimizeTest {
                 try {
                     PdfOptimizer.optimize(in, out, 0, 0, 1, 1, 0);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 2, 6);
 

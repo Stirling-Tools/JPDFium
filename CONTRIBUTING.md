@@ -159,6 +159,9 @@ rate/retention, native loops, and only then instruction-level tuning.
 - **Static analysis**: Checkstyle is a gate. PMD covers correctness and style;
   string-append micro-optimizations are not enforced because JMH owns measured
   hot paths.
+- **Returned arrays and lists**: result records expose their backing arrays,
+  lists, and native segments for zero-copy access. Treat them as read-only; the
+  library does not copy them.
 - **Commits**: Use standard, everyday commit messages with only a title and no body
   (e.g. `Add direct stream rasterization`, `Fix empty page boxes`). No `feat:`/`fix:`
   prefixes. Keep one concern per commit and fold import-only churn into the commit

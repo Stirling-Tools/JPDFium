@@ -95,7 +95,7 @@ public final class PdfJavaScriptInspector {
             return Collections.emptyList();
         }
 
-        try {
+        try {  // NOPMD - form environment needs ordered native teardown
             List<JsAction> scripts = new ArrayList<>();
             // Action event types: 0=KeyStroke, 1=Format, 2=Validate, 3=Calculate
             String[] triggers = {"KeyStroke", "Format", "Validate", "Calculate"};

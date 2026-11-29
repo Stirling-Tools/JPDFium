@@ -181,7 +181,7 @@ public final class PdfCompressor {
             originalBytesKnown = true;
             sourceBytes = retained;
         } else if (sourcePath != null) {
-            byte[] read = null;
+            byte[] read;
             try {
                 read = Files.readAllBytes(sourcePath);
             } catch (IOException _) {
@@ -314,7 +314,7 @@ public final class PdfCompressor {
             // a rejected pass can never leave the caller's live document holding
             // images the result reports as rolled back.
             byte[] preImage = baseBytes;
-            int n = 0;
+            int n;
             try (PdfDocument working = PdfDocument.open(preImage)) {
                 // A DPI/edge threshold alone must not degrade an image that is
                 // already below it: existing callers of a preset or of

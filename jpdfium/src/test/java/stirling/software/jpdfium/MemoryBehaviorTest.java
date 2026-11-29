@@ -187,7 +187,7 @@ class MemoryBehaviorTest {
                 try (PdfDocument doc = PdfDocument.open(big)) {
                     assertTrue(doc.pageCount() > 0);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 20, 40);
 
@@ -220,7 +220,7 @@ class MemoryBehaviorTest {
                         StorageOptions.defaults())) {
                     assertTrue(merged != null && merged.pageCount() > 0);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 3, 8);
             System.out.printf("MEM mergeFiles(paths) %.1f MB input -> %.1f KB/op Java heap%n",
@@ -238,7 +238,7 @@ class MemoryBehaviorTest {
                              StorageOptions.builder().memory().build())) {
                     assertTrue(merged != null && merged.pageCount() > 0);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 3, 8);
             System.out.printf("MEM merge(memory) %.1f MB input -> %.1f KB/op Java heap%n",
@@ -340,7 +340,7 @@ class MemoryBehaviorTest {
                 try {
                     PdfMerger.merge(List.of(a, b), out);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 3, 8);
             System.out.printf("MEM PdfMerger.merge(paths) %.1f MB input -> %.1f KB/op Java heap%n",

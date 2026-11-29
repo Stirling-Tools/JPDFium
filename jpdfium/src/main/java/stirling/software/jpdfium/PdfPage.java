@@ -715,7 +715,7 @@ public final class PdfPage implements AutoCloseable {
          *                      the native abandon backstop
          */
         private void retireAll(Retirement retirement, boolean ownerClosing) {
-            try {
+            try {  // NOPMD - custom native teardown order
                 // A stale owner already had its native page freed by the
                 // structural operation that invalidated it, so there is
                 // nothing left to close; every other case (session open,
@@ -727,10 +727,10 @@ public final class PdfPage implements AutoCloseable {
                     JpdfiumLib.renderPageProgressiveClose(rawPage);
                 }
             } finally {
-                try {
+                try {  // NOPMD - custom native teardown order
                     JpdfiumLib.releaseProgressiveSession();
                 } finally {
-                    try {
+                    try {  // NOPMD - lease release order matters
                         if (bufferLease != null) {
                             bufferLease.close();
                         }

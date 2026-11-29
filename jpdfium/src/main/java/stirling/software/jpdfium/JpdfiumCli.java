@@ -267,11 +267,11 @@ public final class JpdfiumCli {
             return 2;
         }
         String opName = args[0];
-        if (opName.equals("help") || opName.equals("--help") || opName.equals("-h")) {
+        if ("help".equals(opName) || "--help".equals(opName) || "-h".equals(opName)) {
             printHelp();
             return 0;
         }
-        if (opName.equals("version") || opName.equals("--version") || opName.equals("-v")) {
+        if ("version".equals(opName) || "--version".equals(opName) || "-v".equals(opName)) {
             return opVersion(new Args(List.of(), Map.of(), "version"));
         }
         Operation op = OPS.get(opName);

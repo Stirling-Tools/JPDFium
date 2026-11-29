@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -44,7 +45,7 @@ class DensePageRedactTest {
 
         List<Glyph> before = survivors(pdf);
         List<Glyph> after = survivors(out);
-        assertFalse(text(out).toLowerCase().contains("secret"));
+        assertFalse(text(out).toLowerCase(Locale.ROOT).contains("secret"));
         assertEquals(before.size(), after.size());
         for (int i = 0; i < before.size(); i++) {
             assertEquals(before.get(i).ch(), after.get(i).ch());
@@ -96,7 +97,7 @@ class DensePageRedactTest {
         List<Glyph> kept = new ArrayList<>();
         StringBuilder line = new StringBuilder();
         for (Glyph g : glyphs) line.append(g.ch());
-        String all = line.toString().toLowerCase();
+        String all = line.toString().toLowerCase(Locale.ROOT);
         boolean[] inSecret = new boolean[glyphs.size()];
         for (int at = all.indexOf("secret"); at >= 0; at = all.indexOf("secret", at + 1)) {
             for (int k = at; k < at + 6; k++) inSecret[k] = true;

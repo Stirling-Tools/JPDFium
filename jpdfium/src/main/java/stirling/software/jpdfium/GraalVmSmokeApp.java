@@ -16,7 +16,7 @@ import java.util.List;
  * page geometry, merging, splitting, repair, and document serialization)
  * execute natively and produce valid, verified PDF outputs.
  */
-public class GraalVmSmokeApp {
+public final class GraalVmSmokeApp {
 
     private GraalVmSmokeApp() {}
 

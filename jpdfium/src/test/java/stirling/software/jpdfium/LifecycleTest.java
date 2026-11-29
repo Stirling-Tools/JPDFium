@@ -486,7 +486,7 @@ class LifecycleTest {
                 try {
                     JpdfiumLib.docSaveTo(doc.nativeHandle(), slow);
                 } catch (IOException e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             });
             saver.start();

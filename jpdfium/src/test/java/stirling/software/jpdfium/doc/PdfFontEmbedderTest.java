@@ -286,7 +286,7 @@ class PdfFontEmbedderTest {
                 font.setItem(COSName.SUBTYPE, COSName.TYPE1);
                 font.setName(COSName.BASE_FONT, "Helvetica");
                 font.setItem(COSName.FONT_DESC, descriptor);
-                if (key.equals("F2")) {
+                if ("F2".equals(key)) {
                     COSDictionary encoding = new COSDictionary();
                     COSArray differences = new COSArray();
                     differences.add(COSInteger.get(65));
@@ -454,16 +454,16 @@ class PdfFontEmbedderTest {
         try (PdfDocument doc = PdfDocument.open(input)) {
             List<PdfFontAuditor.FontResource> resources = PdfFontAuditor.inventory(doc);
             assertTrue(resources.stream().anyMatch(resource ->
-                            resource.baseName().equals("Helvetica")
+                            "Helvetica".equals(resource.baseName())
                                     && resource.resourceOnly() && !resource.embedded()),
                     "unused Helvetica resource must be inventoried");
             assertTrue(resources.stream().anyMatch(resource ->
-                            resource.baseName().equals("ZapfDingbats") && !resource.embedded()),
+                            "ZapfDingbats".equals(resource.baseName()) && !resource.embedded()),
                     "ZapfDingbats must be inventoried even when only an appearance uses it");
 
             PdfFontAuditor.AuditReport report = PdfFontAuditor.auditAll(doc);
             assertTrue(report.nonEmbeddedFonts().stream().anyMatch(font ->
-                            font.baseName().equals("Helvetica") && font.pages().isEmpty()),
+                            "Helvetica".equals(font.baseName()) && font.pages().isEmpty()),
                     "auditAll must report the resource-only font as non-embedded");
         }
     }
@@ -498,12 +498,12 @@ class PdfFontEmbedderTest {
 
         try (PdfDocument doc = PdfDocument.open(input)) {
             PdfFontAuditor.FontResource unused = PdfFontAuditor.inventory(doc).stream()
-                    .filter(resource -> resource.baseName().equals("Times-Roman"))
+                    .filter(resource -> "Times-Roman".equals(resource.baseName()))
                     .findFirst().orElseThrow();
             assertTrue(unused.resourceOnly(), "Times-Roman must only exist in AcroForm /DR");
             assertFalse(unused.embedded(), "the unused resource starts without a program");
             assertTrue(PdfFontAuditor.auditAll(doc).nonEmbeddedFonts().stream()
-                            .anyMatch(font -> font.baseName().equals("Times-Roman")),
+                            .anyMatch(font -> "Times-Roman".equals(font.baseName())),
                     "the unused resource must be audited even though no page draws with it");
         }
 

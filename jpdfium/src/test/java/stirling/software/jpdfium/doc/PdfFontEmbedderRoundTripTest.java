@@ -57,7 +57,7 @@ class PdfFontEmbedderRoundTripTest {
         String corpus = System.getProperty("jpdfium.test.fontCorpus");
         Path root = corpus != null ? Path.of(corpus)
                 : Path.of(PdfFontEmbedderRoundTripTest.class.getResource("/pdfs").toURI());
-        return Files.walk(root).filter(p -> p.toString().toLowerCase().endsWith(".pdf")).sorted();
+        return Files.walk(root).filter(p -> p.toString().toLowerCase(Locale.ROOT).endsWith(".pdf")).sorted();
     }
 
     @ParameterizedTest

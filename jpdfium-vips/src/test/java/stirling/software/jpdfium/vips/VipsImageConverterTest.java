@@ -189,7 +189,7 @@ class VipsImageConverterTest {
         OutputStream flaky = new OutputStream() {  // NOPMD - in-memory test stream
             private void failOnce() {
                 if (failed.compareAndSet(false, true)) {
-                    throw new RuntimeException("simulated stream failure");
+                    throw new IllegalStateException("simulated stream failure");
                 }
             }
 

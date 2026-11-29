@@ -142,7 +142,7 @@ class FlattenVisualCorpusTest {
                     doc.save(output);
                 }
                 assertRenderPreserved(input, output,
-                        name.equals("all_form_fields.pdf") ? FORM_RASTER_MAE : RASTER_MAE,
+                        "all_form_fields.pdf".equals(name) ? FORM_RASTER_MAE : RASTER_MAE,
                         name, false);
             } finally {
                 Files.deleteIfExists(output);

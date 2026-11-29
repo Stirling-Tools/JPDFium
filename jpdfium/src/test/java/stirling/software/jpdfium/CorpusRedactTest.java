@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -343,7 +344,7 @@ class CorpusRedactTest {
         pa.sampledNonTargetWords = nonTargetWords.size();
 
         for (String word : nonTargetWords) {
-            if (!plainAfter.toLowerCase().contains(word.toLowerCase())) {
+            if (!plainAfter.toLowerCase(Locale.ROOT).contains(word.toLowerCase(Locale.ROOT))) {
                 pa.missingNonTargetWords.add(word);
             }
         }
@@ -399,7 +400,7 @@ class CorpusRedactTest {
         for (String w : allWords) {
             // Only consider words with 4+ alphabetic chars to avoid noise
             if (w.length() >= 4 && w.chars().allMatch(Character::isLetter)
-                    && !targetSet.contains(w.toLowerCase())) {
+                    && !targetSet.contains(w.toLowerCase(Locale.ROOT))) {
                 candidates.add(w);
             }
         }
@@ -474,7 +475,7 @@ class CorpusRedactTest {
             sorted.sort(Comparator.comparingInt(a -> a.severity.ordinal()));
 
             for (PdfReport r : sorted) {
-                String sevClass = r.severity.name().toLowerCase();
+                String sevClass = r.severity.name().toLowerCase(Locale.ROOT);
                 String badge = switch (r.severity) {
                     case FAIL -> "<span class='badge fail'>FAIL</span>";
                     case WARN -> "<span class='badge warn'>WARN</span>";

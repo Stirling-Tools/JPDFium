@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -207,8 +208,8 @@ class OutlineLessGlyphRedactTest {
             assertTrue(unverified.isEmpty(), "pages failing the post-redaction audit: " + unverified);
             redacted = doc.saveBytes();
         }
-        String after = RedactTestPages.text(redacted).toLowerCase();
-        assertFalse(after.contains(word.toLowerCase()), "no page still holds the word");
+        String after = RedactTestPages.text(redacted).toLowerCase(Locale.ROOT);
+        assertFalse(after.contains(word.toLowerCase(Locale.ROOT)), "no page still holds the word");
     }
 
     private static byte[] truncatedFontPage(boolean flipped) throws Exception {
@@ -250,7 +251,7 @@ class OutlineLessGlyphRedactTest {
         boolean patched = false;
         for (int i = 0; i < tables; i++) {
             int record = 12 + 16 * i;
-            if (new String(ttf, record, 4, StandardCharsets.US_ASCII).equals("maxp")) {
+            if ("maxp".equals(new String(ttf, record, 4, StandardCharsets.US_ASCII))) {
                 buf.putShort(buf.getInt(record + 8) + 4, (short) kept);
                 patched = true;
             }

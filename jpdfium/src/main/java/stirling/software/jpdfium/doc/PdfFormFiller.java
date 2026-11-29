@@ -220,7 +220,7 @@ public final class PdfFormFiller {
         Set<Integer> pagesToFlatten = new LinkedHashSet<>();
 
         FormEnv formEnv = initFormEnvironment(rawDoc);
-        try {
+        try {  // NOPMD - form environment needs ordered native teardown
             Map<String, List<RadioMember>> radioGroupMembers = new LinkedHashMap<>();
 
             processStandardFields(formEnv, pageCount, filledList, skippedList, pagesToFlatten, radioGroupMembers);
@@ -402,7 +402,7 @@ public final class PdfFormFiller {
             // Read current value
             String currentValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
             boolean currentlyChecked = !currentValue.isEmpty()
-                    && !currentValue.equalsIgnoreCase("Off");
+                    && !"Off".equalsIgnoreCase(currentValue);
             if (currentlyChecked == wantChecked) return true; // already correct
 
             // Attempt 1: simulated mouse click at annotation centre
@@ -414,7 +414,7 @@ public final class PdfFormFiller {
                 // Verify click took effect
                 String afterValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
                 boolean nowChecked = !afterValue.isEmpty()
-                        && !afterValue.equalsIgnoreCase("Off");
+                        && !"Off".equalsIgnoreCase(afterValue);
                 if (nowChecked == wantChecked) return true;
             }
 

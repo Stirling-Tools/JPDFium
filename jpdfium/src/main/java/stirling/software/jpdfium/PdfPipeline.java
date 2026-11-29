@@ -352,7 +352,6 @@ public final class PdfPipeline {
                     throw shutdownFailure;
                 }
                 PdfDocument result = merged;
-                merged = null;
                 return result;
             } catch (Throwable t) {
                 for (Future<?> f : futures) f.cancel(true);
@@ -446,7 +445,6 @@ public final class PdfPipeline {
                 throw shutdownFailure;
             }
             PdfDocument result = merged;
-            merged = null;
             return result;
         } catch (Throwable t) {
             for (Future<ChunkResult> f : futures) f.cancel(true);

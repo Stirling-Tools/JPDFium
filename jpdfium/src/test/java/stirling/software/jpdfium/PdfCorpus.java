@@ -799,11 +799,10 @@ public final class PdfCorpus {
     public static List<Path> download() throws IOException, InterruptedException {
         Files.createDirectories(CACHE_DIR);
 
-        HttpClient client = HttpClient.newBuilder()
+        try (HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NORMAL)
-                .build();
-        try {
+                .build()) {
             List<Path> result = new ArrayList<>();
             List<String> failures = new ArrayList<>();
 
@@ -840,8 +839,6 @@ public final class PdfCorpus {
             }
 
             return result;
-        } finally {
-            client.close();
         }
     }
 

@@ -10,6 +10,15 @@
         <Class name="~stirling\.software\.jpdfium\..*\.jmh_generated\..*"/>
     </Match>
 
+    <!-- Result records and native handles are zero-copy views by contract; callers
+         must treat returned arrays, lists, and segments as read-only. -->
+    <Match>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
     <!-- Best-effort cleanup on a failure path: the primary exception is already propagating. -->
     <Match>
         <Class name="stirling.software.jpdfium.PdfDocument"/>

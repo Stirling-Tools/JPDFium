@@ -260,7 +260,7 @@ public final class DocInfo {
         return sb;
     }
 
-    private static class Builder {
+    private static final class Builder {
         String pdfVersion = PdfVersion.V1_7.toString();
         boolean tagged;
         boolean encrypted;

@@ -106,7 +106,7 @@ public final class VipsImageConverter {
         // Hold on to the semaphore that granted the slot: the bound can be
         // swapped while this encode runs, and releasing to the new semaphore
         // would inflate its limit while waiters stayed parked on the old one.
-        Semaphore held = null;
+        Semaphore held;
         try {
             held = IMAGE_PERMITS;
             if (held != null) held.acquire();

@@ -357,7 +357,7 @@ class PdfDocumentTest {
             try (var doc = PdfDocument.open(pdfPath())) {
                 return doc.pageCount();
             } catch (Exception e) {
-                throw new RuntimeException(e);
+                throw new IllegalStateException(e);
             }
         });
         assertEquals(3, pages);

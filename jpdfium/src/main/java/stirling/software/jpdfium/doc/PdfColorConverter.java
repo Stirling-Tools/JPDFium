@@ -478,7 +478,7 @@ public final class PdfColorConverter {
                                         int[] cmyk, boolean fill) {
         try {
             ColorSpace target = options.targetColorSpace();
-            int sourceSpace = -1;
+            int sourceSpace;
             if (target == ColorSpace.CMYK) {
                 sourceSpace = fill
                         ? ColorBindings.fillColorSpace(obj)

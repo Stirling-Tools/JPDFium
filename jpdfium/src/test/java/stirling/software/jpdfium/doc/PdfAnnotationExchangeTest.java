@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Set;
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -82,7 +83,7 @@ class PdfAnnotationExchangeTest {
             assertNotNull(fdf);
             assertTrue(fdf.length > 0, "FDF output should not be empty");
             // FDF files start with %FDF header
-            String header = new String(fdf, 0, Math.min(fdf.length, 20));
+            String header = new String(fdf, 0, Math.min(fdf.length, 20), StandardCharsets.ISO_8859_1);
             assertTrue(header.contains("FDF"), "FDF output should contain FDF header");
         } finally {
             Files.deleteIfExists(input);
