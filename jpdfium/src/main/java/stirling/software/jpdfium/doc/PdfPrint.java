@@ -147,7 +147,10 @@ public final class PdfPrint {
         int beforeCount;
         try {
             beforeCount = (int) DocBindings.FPDF_GetPageCount.invokeExact(rawDest);
-        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return;
+        }
 
         PdfPageImporter.importPagesByIndex(rawDest, rawSrc, new int[]{srcPageIndex}, beforeCount);
     }
@@ -216,9 +219,18 @@ public final class PdfPrint {
 
             private Builder() {}
 
-            public Builder sheetSize(PageSize size) { this.sheetSizeValue = size; return this; }
-            public Builder binding(Binding binding) { this.bindingMode = binding; return this; }
-            public Builder creepCompensation(boolean v) { this.isCreepCompensated = v; return this; }
+            public Builder sheetSize(PageSize size) {
+                this.sheetSizeValue = size;
+                return this;
+            }
+            public Builder binding(Binding binding) {
+                this.bindingMode = binding;
+                return this;
+            }
+            public Builder creepCompensation(boolean v) {
+                this.isCreepCompensated = v;
+                return this;
+            }
 
             public BookletOptions build() { return new BookletOptions(this); }
         }

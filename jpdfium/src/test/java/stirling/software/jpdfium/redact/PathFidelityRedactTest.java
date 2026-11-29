@@ -57,7 +57,8 @@ class PathFidelityRedactTest {
 
     /** Count dark pixels along a horizontal scanline between x0..x1 (page pts). */
     private static int[] scanDark(BufferedImage img, double pageH, double x0, double x1, double y) {
-        int dark = 0, total = 0;
+        int dark = 0;
+        int total = 0;
         int py = (int) ((pageH - y) * SCALE);
         for (int px = (int) (x0 * SCALE); px <= (int) (x1 * SCALE); px++) {
             if (px < 0 || px >= img.getWidth() || py < 0 || py >= img.getHeight()) continue;

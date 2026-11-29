@@ -82,24 +82,39 @@ public final class PdfDeskew {
             MemorySegment bitmap;
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(bmpW, bmpH, 0);
-            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return new DeskewResult(0, 0, false); }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return new DeskewResult(0, 0, false);
+            }
             if (bitmap.equals(MemorySegment.NULL)) return new DeskewResult(0, 0, false);
 
             try {
                 try { RenderBindings.FPDFBitmap_FillRect.invokeExact(bitmap, 0, 0, bmpW, bmpH, 0xFFFFFFFFL); }
-                catch (Throwable t) { NativeRuntime.rethrowFatal(t); return new DeskewResult(0, 0, false); }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return new DeskewResult(0, 0, false);
+                }
 
                 try { RenderBindings.FPDF_RenderPageBitmap.invokeExact(
                         bitmap, rawPage, 0, 0, bmpW, bmpH, 0, RenderBindings.FPDF_PRINTING); }
-                catch (Throwable t) { NativeRuntime.rethrowFatal(t); return new DeskewResult(0, 0, false); }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return new DeskewResult(0, 0, false);
+                }
 
                 MemorySegment bufferPtr;
                 try { bufferPtr = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap); }
-                catch (Throwable t) { NativeRuntime.rethrowFatal(t); return new DeskewResult(0, 0, false); }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return new DeskewResult(0, 0, false);
+                }
 
                 int stride;
                 try { stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap); }
-                catch (Throwable t) { NativeRuntime.rethrowFatal(t); return new DeskewResult(0, 0, false); }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return new DeskewResult(0, 0, false);
+                }
 
                 MemorySegment buffer = bufferPtr.reinterpret((long) stride * bmpH);
 
@@ -270,13 +285,19 @@ public final class PdfDeskew {
             int objCount;
             try {
                 objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return;
+            }
 
             for (int i = 0; i < objCount; i++) {
                 MemorySegment obj;
                 try {
                     obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-                } catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
                 if (obj.equals(MemorySegment.NULL)) continue;
 
                 try {

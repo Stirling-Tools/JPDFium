@@ -423,8 +423,14 @@ final class QrEncoder {
     private static void placeTimingPatterns(boolean[][] m, boolean[][] r, int size) {
         for (int i = 8; i < size - 8; i++) {
             boolean dark = (i % 2 == 0);
-            if (!r[6][i]) { m[6][i] = dark; r[6][i] = true; }
-            if (!r[i][6]) { m[i][6] = dark; r[i][6] = true; }
+            if (!r[6][i]) {
+                m[6][i] = dark;
+                r[6][i] = true;
+            }
+            if (!r[i][6]) {
+                m[i][6] = dark;
+                r[i][6] = true;
+            }
         }
     }
 

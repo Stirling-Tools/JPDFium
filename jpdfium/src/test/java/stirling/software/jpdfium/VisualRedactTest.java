@@ -91,8 +91,10 @@ class VisualRedactTest {
         int ssnStart = findSubsequence(charsBefore, ssnCodepoints);
         assertTrue(ssnStart >= 0, "SSN not found in minimal.pdf char list");
 
-        double minL = Double.MAX_VALUE, maxR = Double.MIN_VALUE;
-        double minB = Double.MAX_VALUE, maxT = Double.MIN_VALUE;
+        double minL = Double.MAX_VALUE;
+        double maxR = Double.MIN_VALUE;
+        double minB = Double.MAX_VALUE;
+        double maxT = Double.MIN_VALUE;
 
         for (int i = ssnStart; i < ssnStart + ssnCodepoints.size(); i++) {
             CharPositionFidelityTest.CharPos cp = charsBefore.get(i);

@@ -36,7 +36,8 @@ public final class PdfFlattenRotation {
 
         int degrees = rotation * 90;
 
-        float width, height;
+        float width;
+        float height;
         try (Arena arena = Arena.ofConfined()) {
             var l = arena.allocate(ValueLayout.JAVA_FLOAT);
             var b = arena.allocate(ValueLayout.JAVA_FLOAT);
@@ -56,16 +57,36 @@ public final class PdfFlattenRotation {
         } catch (Throwable t) { return degrees; }
 
         // Compute rotation matrix (a,b,c,d,e,f) based on rotation
-        double a, b, c, d, e, f;
+        double a;
+        double b;
+        double c;
+        double d;
+        double e;
+        double f;
         switch (rotation) {
             case 1: // 90 degrees CCW
-                a = 0; b = -1; c = 1; d = 0; e = 0; f = width;
+                a = 0;
+                b = -1;
+                c = 1;
+                d = 0;
+                e = 0;
+                f = width;
                 break;
             case 2: // 180 degrees
-                a = -1; b = 0; c = 0; d = -1; e = width; f = height;
+                a = -1;
+                b = 0;
+                c = 0;
+                d = -1;
+                e = width;
+                f = height;
                 break;
             case 3: // 270 degrees CCW
-                a = 0; b = 1; c = -1; d = 0; e = height; f = 0;
+                a = 0;
+                b = 1;
+                c = -1;
+                d = 0;
+                e = height;
+                f = 0;
                 break;
             default:
                 return 0;

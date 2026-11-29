@@ -128,17 +128,45 @@ public final class PdfBarcode {
     private static float[] calculatePosition(Position pos, float margin,
                                               float objW, float objH,
                                               float pageW, float pageH) {
-        float x, y;
+        float x;
+        float y;
         switch (pos) {
-            case TOP_LEFT      -> { x = margin; y = pageH - margin - objH; }
-            case TOP_CENTER    -> { x = (pageW - objW) / 2; y = pageH - margin - objH; }
-            case TOP_RIGHT     -> { x = pageW - margin - objW; y = pageH - margin - objH; }
-            case MIDDLE_LEFT   -> { x = margin; y = (pageH - objH) / 2; }
-            case CENTER        -> { x = (pageW - objW) / 2; y = (pageH - objH) / 2; }
-            case MIDDLE_RIGHT  -> { x = pageW - margin - objW; y = (pageH - objH) / 2; }
-            case BOTTOM_CENTER -> { x = (pageW - objW) / 2; y = margin; }
-            case BOTTOM_RIGHT  -> { x = pageW - margin - objW; y = margin; }
-            default            -> { x = margin; y = margin; }
+            case TOP_LEFT      -> {
+                x = margin;
+                y = pageH - margin - objH;
+            }
+            case TOP_CENTER    -> {
+                x = (pageW - objW) / 2;
+                y = pageH - margin - objH;
+            }
+            case TOP_RIGHT     -> {
+                x = pageW - margin - objW;
+                y = pageH - margin - objH;
+            }
+            case MIDDLE_LEFT   -> {
+                x = margin;
+                y = (pageH - objH) / 2;
+            }
+            case CENTER        -> {
+                x = (pageW - objW) / 2;
+                y = (pageH - objH) / 2;
+            }
+            case MIDDLE_RIGHT  -> {
+                x = pageW - margin - objW;
+                y = (pageH - objH) / 2;
+            }
+            case BOTTOM_CENTER -> {
+                x = (pageW - objW) / 2;
+                y = margin;
+            }
+            case BOTTOM_RIGHT  -> {
+                x = pageW - margin - objW;
+                y = margin;
+            }
+            default            -> {
+                x = margin;
+                y = margin;
+            }
         }
         return new float[]{x, y};
     }
@@ -187,19 +215,40 @@ public final class PdfBarcode {
             private Builder() {}
 
             /** The content to encode in the QR code. */
-            public Builder content(String content) { this.content = content; return this; }
+            public Builder content(String content) {
+                this.content = content;
+                return this;
+            }
             /** Size of the QR code in PDF points. */
-            public Builder size(float size) { this.size = size; return this; }
+            public Builder size(float size) {
+                this.size = size;
+                return this;
+            }
             /** Position on the page. */
-            public Builder position(Position pos) { this.position = pos; return this; }
+            public Builder position(Position pos) {
+                this.position = pos;
+                return this;
+            }
             /** Margin from page edge in PDF points. */
-            public Builder margin(float margin) { this.margin = margin; return this; }
+            public Builder margin(float margin) {
+                this.margin = margin;
+                return this;
+            }
             /** Foreground (module) color as ARGB. */
-            public Builder fgColor(int argb) { this.fgColor = argb; return this; }
+            public Builder fgColor(int argb) {
+                this.fgColor = argb;
+                return this;
+            }
             /** Background color as ARGB. */
-            public Builder bgColor(int argb) { this.bgColor = argb; return this; }
+            public Builder bgColor(int argb) {
+                this.bgColor = argb;
+                return this;
+            }
             /** Error correction level. */
-            public Builder eccLevel(EccLevel level) { this.eccLevel = level; return this; }
+            public Builder eccLevel(EccLevel level) {
+                this.eccLevel = level;
+                return this;
+            }
 
             public QrOptions build() {
                 if (content == null || content.isEmpty()) {

@@ -149,7 +149,8 @@ class PdfFontEmbedderRoundTripTest {
             assertEquals(before.pageCount(), after.pageCount());
             assertEquals(result.unresolved(), PdfFontAuditor.auditAll(after).nonEmbeddedFonts().stream()
                     .map(PdfFontAuditor.FontInfo::baseName).distinct().toList());
-            long changed = 0, total = 0;
+            long changed = 0;
+            long total = 0;
             for (int i = 0; i < Math.min(before.pageCount(), 8); i++) {
                 PdfPage a;
                 try {
@@ -304,7 +305,8 @@ class PdfFontEmbedderRoundTripTest {
     }
 
         private static void assertSameOrResolvedText(String before, String after, String where) {
-        String a = before.replaceAll("\\s", ""), b = after.replaceAll("\\s", "");
+        String a = before.replaceAll("\\s", "");
+        String b = after.replaceAll("\\s", "");
         boolean same = a.length() == b.length();
         for (int i = 0; same && i < a.length(); i++) {
             char c = a.charAt(i);

@@ -863,7 +863,8 @@ public final class PdfCorpus {
      *
      * @param pdfs list of PDF paths to analyze
      */
-    public static void analyze(List<Path> pdfs) {        System.out.printf("%n=== PdfCorpus Analysis: %d PDFs ===%n", pdfs.size());
+    public static void analyze(List<Path> pdfs) {
+        System.out.printf("%n=== PdfCorpus Analysis: %d PDFs ===%n", pdfs.size());
         long totalBytes = 0;
         int totalPages = 0;
 

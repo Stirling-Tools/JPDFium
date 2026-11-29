@@ -346,7 +346,8 @@ class VipsImageConverterTest {
 
     /** A synthetic opaque RGBA view, identical to the one NativeProbeTest builds. */
     private static RenderedPageView createTestView() {
-        int w = 64, h = 64;
+        int w = 64;
+        int h = 64;
         byte[] rgba = new byte[w * h * 4];
         for (int i = 0; i < rgba.length; i += 4) {
             rgba[i] = (byte) 200;

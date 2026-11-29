@@ -47,7 +47,8 @@ public class S94_CropPerf {
         Path csv = outDir.resolve("perf.csv");
 
         byte[] pdf = CropTestPdfGenerator.textGridPdf();
-        float w, h;
+        float w;
+        float h;
         try (PdfDocument doc = PdfDocument.open(pdf); PdfPage page = doc.page(0)) {
             w = page.size().width();
             h = page.size().height();
@@ -97,15 +98,24 @@ public class S94_CropPerf {
 
         void run(String label, Op op) {
             for (int i = 0; i < WARMUP; i++) {
-                try { op.run(pdf); } catch (Exception e) { throw new RuntimeException(e); }
+                try {
+                    op.run(pdf);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                }
             }
             double[] samples = new double[ITERATIONS];
             for (int i = 0; i < ITERATIONS; i++) {
                 long t0 = System.nanoTime();
-                try { op.run(pdf); } catch (Exception e) { throw new RuntimeException(e); }
+                try {
+                    op.run(pdf);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                }
                 samples[i] = (System.nanoTime() - t0) / 1000.0;  // µs
             }
-            if ("baseline".equals(label)) baseline = samples; else totals.put(label, samples);
+            if ("baseline".equals(label)) baseline = samples;
+            else totals.put(label, samples);
         }
 
         void writeTo(StringBuilder sb) {

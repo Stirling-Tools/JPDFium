@@ -45,11 +45,13 @@ class NativeMemoryLeakTest {
 
         // Warm up JIT and any lazy-init paths before taking baseline.
         warmUp(src, 20);
-        System.gc(); Thread.sleep(200);
+        System.gc();
+        Thread.sleep(200);
 
         long baselineKb = readLinuxVmRSS();
         doOpenRenderCloseCycles(src, CYCLES);
-        System.gc(); Thread.sleep(200);
+        System.gc();
+        Thread.sleep(200);
         long afterKb = readLinuxVmRSS();
 
         long growthMb = (afterKb - baselineKb) / 1024;

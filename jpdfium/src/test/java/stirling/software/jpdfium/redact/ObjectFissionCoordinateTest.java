@@ -383,7 +383,8 @@ class ObjectFissionCoordinateTest {
     void multiSsnSameLine_intermediateAndSuffixPreserved() throws Exception {
         // Page 2 of helvetica: "Records: SSN 123-45-6789 and 987-65-4321 filed today."
         Path path = testPdf("redact-test-helvetica.pdf");
-        List<CharPos> preAnd, preFiled;
+        List<CharPos> preAnd;
+        List<CharPos> preFiled;
         try (var doc = PdfDocument.open(path); var page = doc.page(1)) {
             var all = positions(page);
             preAnd = find(all, "and");
@@ -949,7 +950,8 @@ class ObjectFissionCoordinateTest {
 
         // Render original
         int[] origPx;
-        int w, h;
+        int w;
+        int h;
         try (var doc = PdfDocument.open(path); var page = doc.page(0)) {
             var img = page.renderAt(dpi).toBufferedImage();
             w = img.getWidth();

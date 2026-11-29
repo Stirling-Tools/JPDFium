@@ -118,16 +118,28 @@ public final class ProcessingMode {
         private Builder() {}
 
         /** Enable/disable streaming (low-memory) mode. */
-        public Builder streaming(boolean s) { this.streaming = s; return this; }
+        public Builder streaming(boolean s) {
+            this.streaming = s;
+            return this;
+        }
 
         /** Set the number of parallel threads (1 = sequential). */
-        public Builder parallel(int threads) { this.parallelism = threads; return this; }
+        public Builder parallel(int threads) {
+            this.parallelism = threads;
+            return this;
+        }
 
         /** Pages per parallel chunk (0 = auto). */
-        public Builder chunkSize(int size) { this.chunkSize = size; return this; }
+        public Builder chunkSize(int size) {
+            this.chunkSize = size;
+            return this;
+        }
 
         /** Pages between streaming flush cycles (default: 50). */
-        public Builder flushInterval(int interval) { this.flushInterval = interval; return this; }
+        public Builder flushInterval(int interval) {
+            this.flushInterval = interval;
+            return this;
+        }
 
         public ProcessingMode build() {
             return new ProcessingMode(streaming, parallelism, chunkSize, flushInterval);

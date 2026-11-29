@@ -67,7 +67,9 @@ public final class PdfNamedDestinations {
                     pageIndex = -1;
                 }
 
-                float x = 0, y = 0, zoom = 0;
+                float x = 0;
+                float y = 0;
+                float zoom = 0;
                 ViewType viewType = ViewType.UNKNOWN;
 
                 try {
@@ -110,7 +112,9 @@ public final class PdfNamedDestinations {
                 pageIndex = -1;
             }
 
-            float x = 0, y = 0, zoom = 0;
+            float x = 0;
+            float y = 0;
+            float zoom = 0;
             ViewType viewType = ViewType.UNKNOWN;
             try {
                 MemorySegment numParams = arena.allocate(ValueLayout.JAVA_LONG);

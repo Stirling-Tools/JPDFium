@@ -706,7 +706,8 @@ public final class CropTestPdfGenerator {
 
             if (page.getResources() == null) page.setResources(new PDResources());
             page.getResources().add(outer, "Fm0");
-            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {                cs.saveGraphicsState();
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.saveGraphicsState();
                 cs.transform(new Matrix(1, 0, 0, 1, 50, 50));
                 cs.drawForm(outer);
                 cs.restoreGraphicsState();

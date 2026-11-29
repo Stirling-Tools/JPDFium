@@ -194,7 +194,12 @@ class CropImageContentTest {
 
         // Matrix from the fixture: unit square -> x in [120,320], y in [100,300],
         // bitmap row 0 along x = 120 (page-space mapping replicated here).
-        final double a = 0, b = 200, c = -200, d = 0, e = 320, f = 100;
+        final double a = 0;
+        final double b = 200;
+        final double c = -200;
+        final double d = 0;
+        final double e = 320;
+        final double f = 100;
         int mismatches = 0;
         int kept = 0;
         int erased = 0;

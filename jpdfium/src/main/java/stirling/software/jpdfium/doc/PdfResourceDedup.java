@@ -102,7 +102,8 @@ public final class PdfResourceDedup {
                     if (type == FPDF_PAGEOBJ_IMAGE) {
                         totalImages++;
                         String fp = fingerprint(obj);
-                        int w = 0, h = 0;
+                        int w = 0;
+                        int h = 0;
                         try (var arena = Arena.ofConfined()) {
                             var wBuf = arena.allocate(ValueLayout.JAVA_INT);
                             var hBuf = arena.allocate(ValueLayout.JAVA_INT);

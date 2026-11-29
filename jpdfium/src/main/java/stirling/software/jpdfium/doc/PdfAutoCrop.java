@@ -200,7 +200,10 @@ public final class PdfAutoCrop {
 
                 // Scan for content bounds (non-white pixels)
                 int whiteVal = (int) (whiteThreshold * 255);
-                int minX = bmpW, minY = bmpH, maxX = -1, maxY = -1;
+                int minX = bmpW;
+                int minY = bmpH;
+                int maxX = -1;
+                int maxY = -1;
 
                 // BGRx read as one 32-bit word; little-endian, since the masks assume the low byte is B.
                 ValueLayout.OfInt pixelLayout =

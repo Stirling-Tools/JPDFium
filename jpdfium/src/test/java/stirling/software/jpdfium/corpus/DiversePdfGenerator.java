@@ -417,9 +417,18 @@ public final class DiversePdfGenerator {
         }
 
         switch (rng.nextInt(3)) {
-            case 0 -> { cs.fill(); f.note("filled-shape"); }
-            case 1 -> { cs.stroke(); f.note("stroked-shape"); }
-            default -> { cs.fillAndStroke(); f.note("filled-shape"); }
+            case 0 -> {
+                cs.fill();
+                f.note("filled-shape");
+            }
+            case 1 -> {
+                cs.stroke();
+                f.note("stroked-shape");
+            }
+            default -> {
+                cs.fillAndStroke();
+                f.note("filled-shape");
+            }
         }
     }
 
@@ -466,7 +475,8 @@ public final class DiversePdfGenerator {
             double a = start + i * 2 * Math.PI / sides;
             float px = cx + (float) (r * Math.cos(a));
             float py = cy + (float) (r * Math.sin(a));
-            if (i == 0) cs.moveTo(px, py); else cs.lineTo(px, py);
+            if (i == 0) cs.moveTo(px, py);
+            else cs.lineTo(px, py);
         }
         cs.closePath();
     }
@@ -480,7 +490,8 @@ public final class DiversePdfGenerator {
             float rr = (i % 2 == 0) ? r : inner;
             float px = cx + (float) (rr * Math.cos(a));
             float py = cy + (float) (rr * Math.sin(a));
-            if (i == 0) cs.moveTo(px, py); else cs.lineTo(px, py);
+            if (i == 0) cs.moveTo(px, py);
+            else cs.lineTo(px, py);
         }
         cs.closePath();
     }

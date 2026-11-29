@@ -43,17 +43,19 @@ java {
     withSourcesJar()
 }
 
+// Checkstyle is a gate: the tree has no warnings, so any new one fails `check`.
 checkstyle {
     toolVersion = "13.10.0"
     configFile = rootProject.file("config/checkstyle/checkstyle.xml")
-    isIgnoreFailures = true
-    maxWarnings = Int.MAX_VALUE
+    isIgnoreFailures = false
+    maxErrors = 0
+    maxWarnings = 0
 }
 
 tasks.withType<Checkstyle>().configureEach {
-    isIgnoreFailures = true
-    maxErrors = Int.MAX_VALUE
-    maxWarnings = Int.MAX_VALUE
+    isIgnoreFailures = false
+    maxErrors = 0
+    maxWarnings = 0
     exclude("**/stirling/software/jpdfium/panama/**")
     exclude("**/module-info.java")
 }

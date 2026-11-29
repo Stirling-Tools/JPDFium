@@ -334,7 +334,8 @@ public final class PdfFontEmbedder {
     private static void indexFile(Path path, Map<String, Face> index) {
         try (FileChannel channel = FileChannel.open(path)) {
             BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
-            long size = attrs.size(), mtime = attrs.lastModifiedTime().toMillis();
+            long size = attrs.size();
+            long mtime = attrs.lastModifiedTime().toMillis();
             ByteBuffer b = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
             if (b.getShort(0) == (short) 0x8001 || b.get(0) == '%') {
                 byte[] head = new byte[Math.min(b.capacity(), 8192)];
@@ -374,9 +375,12 @@ public final class PdfFontEmbedder {
         for (int i = 0, n = b.getShort(face + 4) & 0xFFFF; i < n; i++) {
             int record = face + 12 + 16 * i;
             if (b.getInt(record) != 0x6E616D65) continue;
-            int table = b.getInt(record + 8), strings = table + (b.getShort(table + 4) & 0xFFFF);
+            int table = b.getInt(record + 8);
+            int strings = table + (b.getShort(table + 4) & 0xFFFF);
             for (int j = 0, count = b.getShort(table + 2) & 0xFFFF; j < count; j++) {
-                int q = table + 6 + 12 * j, platform = b.getShort(q) & 0xFFFF, id = b.getShort(q + 6);
+                int q = table + 6 + 12 * j;
+                int platform = b.getShort(q) & 0xFFFF;
+                int id = b.getShort(q + 6);
                 int language = b.getShort(q + 4) & 0xFFFF;
                 boolean english = platform == 3 ? language == 0x409 : platform == 1 && language == 0;
                 if (id != 6 && !(id == 4 && english)) continue;

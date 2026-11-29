@@ -110,13 +110,29 @@ public final class PdfThumbnails {
                     int b;
                     int a;
                     switch (fmt) {
-                        case FMT_GRAY -> { r = g = b = raw[off] & 0xFF; a = 255; }
-                        case FMT_BGR  -> { b = raw[off] & 0xFF; g = raw[off+1] & 0xFF;
-                                           r = raw[off+2] & 0xFF; a = 255; }
-                        case FMT_BGRA -> { b = raw[off] & 0xFF; g = raw[off+1] & 0xFF;
-                                           r = raw[off+2] & 0xFF; a = raw[off+3] & 0xFF; }
-                        default       -> { b = raw[off] & 0xFF; g = raw[off+1] & 0xFF;
-                                           r = raw[off+2] & 0xFF; a = 255; } // BGRx: ignore padding byte
+                        case FMT_GRAY -> {
+                            r = g = b = raw[off] & 0xFF;
+                            a = 255;
+                        }
+                        case FMT_BGR -> {
+                            b = raw[off] & 0xFF;
+                            g = raw[off + 1] & 0xFF;
+                            r = raw[off + 2] & 0xFF;
+                            a = 255;
+                        }
+                        case FMT_BGRA -> {
+                            b = raw[off] & 0xFF;
+                            g = raw[off + 1] & 0xFF;
+                            r = raw[off + 2] & 0xFF;
+                            a = raw[off + 3] & 0xFF;
+                        }
+                        default -> {
+                            // BGRx: ignore the padding byte.
+                            b = raw[off] & 0xFF;
+                            g = raw[off + 1] & 0xFF;
+                            r = raw[off + 2] & 0xFF;
+                            a = 255;
+                        }
                     }
                     img.setRGB(x, y, (a << 24) | (r << 16) | (g << 8) | b);
                 }

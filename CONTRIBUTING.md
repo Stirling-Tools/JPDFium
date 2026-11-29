@@ -152,7 +152,9 @@ rate/retention, native loops, and only then instruction-level tuning.
     in shape (`./gradlew spotlessApply` rewrites, `spotlessCheck` reports, and CI
     runs the check). It does not reflow code, so keep the surrounding style by hand.
     The whole `panama` package is excluded from it. `javac -Werror` and the Javadoc
-    doclint gate cover the rest.
+    doclint gate cover the rest. Checkstyle enforces one statement per line, one
+    variable per declaration, import hygiene, and the dash and whitespace bans;
+    `./gradlew check` fails on any warning.
   - C++: Enforced via `.clang-format` and verified via `.clang-tidy`.
 - **Commits**: Use standard, everyday commit messages with only a title and no body
   (e.g. `Add direct stream rasterization`, `Fix empty page boxes`). No `feat:`/`fix:`

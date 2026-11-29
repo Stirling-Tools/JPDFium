@@ -270,7 +270,8 @@ class OutlineLessGlyphRedactTest {
 
     /** Left and right page x of the first occurrence of {@code word}. */
     private static float[] wordCell(byte[] pdf, String word) {
-        double left = Double.MAX_VALUE, right = -Double.MAX_VALUE;
+        double left = Double.MAX_VALUE;
+        double right = -Double.MAX_VALUE;
         for (double[] box : RedactTestPages.wordBoxes(pdf, word)) {
             left = Math.min(left, box[0]);
             right = Math.max(right, box[1]);

@@ -285,8 +285,10 @@ class FormXObjectRedactTest {
 
         // Union bbox of every redacted character (the word may appear in
         // multiple places - page level and inside a form).
-        double minL = Double.MAX_VALUE, maxR = -Double.MAX_VALUE;
-        double minB = Double.MAX_VALUE, maxT = -Double.MAX_VALUE;
+        double minL = Double.MAX_VALUE;
+        double maxR = -Double.MAX_VALUE;
+        double minB = Double.MAX_VALUE;
+        double maxT = -Double.MAX_VALUE;
         int redactedChars = 0;
         for (var cp : charsBefore) {
             if (word.indexOf(cp.ch().charAt(0)) < 0) continue;
@@ -372,8 +374,10 @@ class FormXObjectRedactTest {
             after = page.renderAt(DPI).toBufferedImage();
         }
         double scale = DPI / 72.0;
-        int leftX = (int) ((60.0) * scale), leftY = (int) ((pageH - 650.0) * scale);
-        int rightX = (int) ((200.0) * scale), rightY = leftY;
+        int leftX = (int) ((60.0) * scale);
+        int leftY = (int) ((pageH - 650.0) * scale);
+        int rightX = (int) ((200.0) * scale);
+        int rightY = leftY;
         int pl = after.getRGB(leftX, leftY) & 0xFFFFFF;
         int pr = after.getRGB(rightX, rightY) & 0xFFFFFF;
         assertTrue(pl < 0x202020,
