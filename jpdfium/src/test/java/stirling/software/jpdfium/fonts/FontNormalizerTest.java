@@ -1731,8 +1731,8 @@ class FontNormalizerTest {
         byte[] pdf = cidVerticalTrueTypePdf(null, null);
 
         try (PdfDocument doc = PdfDocument.open(pdf)) {
-            assertEquals(1, FontNormalizer.repairWidths(doc, 0),
-                    "vertical CID font without /DW2 must be repaired");
+            assertEquals(2, FontNormalizer.repairWidths(doc, 0),
+                    "vertical CID font without /DW2 and /W2 must be repaired");
             byte[] repaired = doc.saveBytes();
             try (PDDocument loaded = Loader.loadPDF(repaired)) {
                 COSDictionary descendant = cidDescendant(loaded);
@@ -1746,7 +1746,7 @@ class FontNormalizerTest {
         // With explicit non-default /DW2 [880 -500] and no /W2, /W2 entries must be emitted.
         byte[] pdfCustomDw2 = cidVerticalTrueTypePdf(new int[] {880, -500}, null);
         try (PdfDocument doc = PdfDocument.open(pdfCustomDw2)) {
-            assertEquals(1, FontNormalizer.repairWidths(doc, 0));
+            assertEquals(2, FontNormalizer.repairWidths(doc, 0));
             byte[] repaired = doc.saveBytes();
             try (PDDocument loaded = Loader.loadPDF(repaired)) {
                 COSDictionary descendant = cidDescendant(loaded);
