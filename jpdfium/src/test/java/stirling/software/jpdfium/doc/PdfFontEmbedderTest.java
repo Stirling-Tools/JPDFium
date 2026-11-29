@@ -192,6 +192,18 @@ class PdfFontEmbedderTest {
     }
 
     @Test
+    void widthAndWeightVariantsAreNotMetricAliases(@TempDir Path empty) {
+        for (String name : List.of("ArialNarrow", "Arial-Black", "Helvetica-Condensed",
+                "HelveticaNeue-Light", "HeiseiMin-W3")) {
+            PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose(name, empty);
+            assertFalse(status.resolved(), status.toString());
+        }
+        assertTrue(PdfFontEmbedder.diagnose("NimbusRomNo9L-MediItal", empty).source()
+                .endsWith("LiberationSerif-BoldItalic.ttf.xz"));
+        assertTrue(PdfFontEmbedder.diagnose("ArialUnicodeMS", empty).resolved());
+    }
+
+    @Test
     void replacesAnExistingEmbeddedFontStreamWithExactMatching() throws Exception {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
         Path source = Path.of(PdfFontEmbedderTest.class.getResource("/pdfs/general/basic-text.pdf")

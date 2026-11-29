@@ -109,6 +109,18 @@ public final class PdfFontEmbedder {
 
     private static final int TTCF = 0x74746366;
     private static final Pattern TYPE1_NAME = Pattern.compile("/FontName\\s*/(\\S+)");
+    // Suffixes a metric-compatible face covers; Narrow, Black, Light or Neue change the metrics.
+    private static final Map<String, String> STYLES = Map.ofEntries(
+            Map.entry("", ""), Map.entry("italic", "italic"),
+            Map.entry("bold", "bold"), Map.entry("bolditalic", "bolditalic"),
+            Map.entry("semibold", "bold"), Map.entry("semibolditalic", "bolditalic"),
+            Map.entry("demibold", "bold"), Map.entry("demibolditalic", "bolditalic"),
+            Map.entry("demi", "bold"), Map.entry("demiitalic", "bolditalic"),
+            Map.entry("medium", "bold"), Map.entry("mediumitalic", "bolditalic"),
+            // URW short forms, e.g. NimbusRomNo9L-ReguItal and NimbusSanL-MediItal.
+            Map.entry("regu", ""), Map.entry("ital", "italic"), Map.entry("reguital", "italic"),
+            Map.entry("medi", "bold"), Map.entry("mediital", "bolditalic"),
+            Map.entry("boldital", "bolditalic"));
     private static final List<List<String>> METRIC_COMPATIBLE = List.of(
             List.of("liberationsans", "helvetica", "arial", "nimbussans", "nimbussanl", "arimo", "freesans"),
             List.of("liberationserif", "times", "timesnewroman", "nimbusroman", "nimbusromno9l", "tinos",
@@ -124,10 +136,9 @@ public final class PdfFontEmbedder {
             List.of("liberationserif", "minionpro"),
             List.of("notosanssc", "simsun", "stsong", "stsongtiscblack", "pmingliu",
                     "msungstdlightacro", "simsunextb", "songti"),
-            List.of("notosanssc", "heiseiminw3", "ryuminlight", "kozminpr6n", "dejimamincho"),
             List.of("notosanssc", "xiaobiaosong"),
             List.of("notosanssc", "ºúìå", "ëîìå", "âëîgb2312", "âëî"),
-            List.of("notosanssc", "arialunicode"),
+            List.of("notosanssc", "arialunicode", "arialunicodems"),
             List.of("notosansarabic", "traditionalarabic"),
             List.of("liberationsans", "swiss742"),
             List.of("notosanssc", "gonotocurrent"));
@@ -500,7 +511,8 @@ public final class PdfFontEmbedder {
         if (face != null && (!embeddableOnly || face.embeddable())) return face;
         for (List<String> group : bestGroups(key)) {
             String family = matchingFamily(key, group);
-            String style = styleOf(key.substring(family.length()));
+            String style = STYLES.get(key.substring(family.length()));
+            if (style == null) continue;
             for (String member : group) {
                 Face candidate = index.get(member + style);
                 if (candidate != null && (!embeddableOnly || candidate.embeddable())) {
@@ -535,14 +547,6 @@ public final class PdfFontEmbedder {
             }
         }
         return best;
-    }
-
-    private static String styleOf(String suffix) {
-        boolean bold = suffix.contains("bold") || suffix.contains("medi") || suffix.contains("black")
-                || suffix.contains("demi");
-        boolean italic = suffix.contains("italic") || suffix.contains("ital")
-                || suffix.contains("obli");
-        return bold ? (italic ? "bolditalic" : "bold") : (italic ? "italic" : "");
     }
 
     private static Map<String, Face> index(List<Path> dirs) {
@@ -628,7 +632,8 @@ public final class PdfFontEmbedder {
                 Face face = faces.get(i);
                 for (List<String> group : bestGroups(faceKey)) {
                     String family = matchingFamily(faceKey, group);
-                    String style = styleOf(faceKey.substring(family.length()));
+                    String style = STYLES.get(faceKey.substring(family.length()));
+                    if (style == null) continue;
                     for (String member : group) index.putIfAbsent(member + style, face);
                 }
             }
@@ -708,8 +713,8 @@ public final class PdfFontEmbedder {
         return names;
     }
 
-    /** XZ dictionary cap in KiB: 96 MiB, matching the loader's memory bound. */
-    private static final int XZ_DICT_LIMIT_KIB = 96 * 1024;
+    /** XZ dictionary cap in KiB: NotoSansSC uses 16 MiB, every other bundled face 1 MiB. */
+    private static final int XZ_DICT_LIMIT_KIB = 17 * 1024;
 
     private static byte[] program(Face face) throws IOException {
         synchronized (PROGRAMS) {

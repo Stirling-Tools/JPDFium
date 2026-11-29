@@ -78,7 +78,8 @@ publishing workflows, not library releases, so they are not listed here.
   fonts and reports unresolved names from the same inventory. CID fonts stay
   unresolved when their original program is absent because their codes depend
   on the original glyph order. A styled name without a matching style is also
-  reported unresolved rather than silently using the regular face.
+  reported unresolved rather than silently using the regular face, and so are
+  width or weight variants such as Narrow, Condensed, Black or Light.
 - Deterministic fallback fonts. The jpdfium jar now ships Liberation, Carlito,
   Caladea, DejaVu, Noto Sans Arabic and Noto Sans SC under `fonts/` and uses
   them before host fonts for metric-compatible substitution. Family/style
