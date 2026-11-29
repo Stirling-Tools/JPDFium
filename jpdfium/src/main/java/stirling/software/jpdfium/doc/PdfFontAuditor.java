@@ -100,6 +100,7 @@ public final class PdfFontAuditor {
      *                      program
      * @param hasDescriptor the font or its CID descendant has a {@code /FontDescriptor}
      * @param cid           the font is a Type 0 font with a CID descendant
+     * @param cidKnown      the native inventory established the CID status
      * @param hasToUnicode  the font has a readable {@code /ToUnicode} stream
      * @param cidToGidMap   {@code Identity}, {@code stream}, or empty
      * @param pages         page indices whose resource dictionaries reach this font; empty for
@@ -113,6 +114,7 @@ public final class PdfFontAuditor {
             boolean embedded,
             boolean hasDescriptor,
             boolean cid,
+            boolean cidKnown,
             boolean hasToUnicode,
             String cidToGidMap,
             Set<Integer> pages,
@@ -322,21 +324,35 @@ public final class PdfFontAuditor {
      * AcroForm {@code /DR}. Falls back to the page audit when resource inventory is unavailable.
      */
     static List<String> unembeddedNames(byte[] pdf) {
+        Set<String> names = new LinkedHashSet<>();
+        for (FontResource resource : unembeddedResources(pdf)) names.add(resource.baseName());
+        return List.copyOf(names);
+    }
+
+    /** Non-embedded resources, or synthetic page-font entries without native inventory. */
+    static List<FontResource> unembeddedResources(byte[] pdf) {
         if (QpdfLib.isFontInventorySupported()) {
             String json = QpdfLib.inspectFonts(pdf);
             if (json != null) {
-                Set<String> names = new LinkedHashSet<>();
-                for (FontResource resource : parseInventory(json)) {
-                    if (resource.baseName().isEmpty() || resource.embedded()
-                            || "Type3".equals(resource.subtype())) continue;
-                    names.add(resource.baseName());
+                List<FontResource> all = parseInventory(json);
+                if (!all.isEmpty()) {
+                    List<FontResource> resources = new ArrayList<>();
+                    for (FontResource resource : all) {
+                        if (resource.baseName().isEmpty() || resource.embedded()
+                                || "Type3".equals(resource.subtype())) continue;
+                        resources.add(resource);
+                    }
+                    return resources;
                 }
-                return List.copyOf(names);
             }
         }
         try (PdfDocument doc = PdfDocument.open(pdf)) {
-            return audit(doc).nonEmbeddedFonts().stream()
-                    .map(FontInfo::baseName).distinct().toList();
+            List<FontResource> resources = new ArrayList<>();
+            for (FontInfo font : audit(doc).nonEmbeddedFonts()) {
+                resources.add(new FontResource(
+                        font.baseName(), "", "", false, false, false, false, false, "", Set.of(), ""));
+            }
+            return resources;
         } catch (Exception e) {
             throw e instanceof JPDFiumException jpe ? jpe : new JPDFiumException(e);
         }
@@ -361,6 +377,7 @@ public final class PdfFontAuditor {
                     "true".equals(field.get("program")),
                     "true".equals(field.get("descriptor")),
                     "true".equals(field.get("cid")),
+                    true,
                     "true".equals(field.get("toUnicode")),
                     field.getOrDefault("cidToGid", ""),
                     parsePages(field.get("pages")),
