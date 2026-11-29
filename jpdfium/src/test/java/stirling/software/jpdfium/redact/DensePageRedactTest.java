@@ -2,7 +2,6 @@ package stirling.software.jpdfium.redact;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -38,7 +37,6 @@ class DensePageRedactTest {
         byte[] out;
         try {
             assertEquals(2 * LINES, result.totalMatches());
-            assertTrue(result.pageResults().stream().allMatch(p -> p.matchesFound() >= 0));
             out = result.saveBytes();
         } finally {
             result.document().close();

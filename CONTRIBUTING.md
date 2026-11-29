@@ -181,7 +181,7 @@ Review technical accuracy before style. Prose edits never substitute for verific
 - Treat redaction, signing, and save behavior as security-relevant. Describe the exact
   operation and what it does not change.
 - Distinguish three separate claims: a published coordinate, a nonempty payload, and
-  an executed platform. Publishing a coordinate proves neither of the others — an
+  an executed platform. Publishing a coordinate proves neither of the others: an
   experimental module can publish an empty jar (see the musl note in
   [compatibility.md](docs/compatibility.md)), and no published artifact proves the
   platform was ever run.

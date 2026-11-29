@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -58,7 +59,7 @@ class EntityRedactorTest {
                 .addEntity("test", "TEST")
                 .build();
         redactor.close();
-        redactor.close(); // second close should not throw
+        assertDoesNotThrow(redactor::close, "second close should be a no-op");
     }
 
     @Test

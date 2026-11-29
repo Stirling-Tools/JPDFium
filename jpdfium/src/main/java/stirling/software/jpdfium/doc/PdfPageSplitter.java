@@ -90,8 +90,7 @@ public final class PdfPageSplitter {
                 splitX = pageWidth / 2.0f;
             }
 
-            // Import the original page twice (we'll crop each differently)
-            // Use page import to duplicate
+            // Import the original page twice so each copy can use a different crop.
             MemorySegment rawDoc = doc.rawHandle();
             boolean ok1 = PdfPageImporter.importPagesByIndex(rawDoc, rawDoc,
                     new int[]{currentIdx}, currentIdx + 1);
@@ -101,8 +100,8 @@ public final class PdfPageSplitter {
                     new int[]{currentIdx}, currentIdx + 2);
             if (!ok2) continue;
 
-            // Now we have 3 copies at currentIdx, currentIdx+1, currentIdx+2
-            // We'll crop copies 1 & 2 and delete the original
+            // Three page objects now occupy currentIdx through currentIdx + 2.
+            // Crop both copies and delete the original.
 
             int leftIdx = currentIdx + 1;
             int rightIdx = currentIdx + 2;

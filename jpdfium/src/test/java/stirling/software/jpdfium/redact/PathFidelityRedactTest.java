@@ -1,5 +1,9 @@
 package stirling.software.jpdfium.redact;
 
+import org.apache.pdfbox.cos.COSBase;
+import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.cos.COSName;
+
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.junit.jupiter.api.Test;
@@ -161,15 +165,15 @@ class PathFidelityRedactTest {
         try (PDDocument doc = Loader.loadPDF(saved)) {
             int images = 0;
             for (var key : doc.getDocument().getXrefTable().keySet()) {
-                org.apache.pdfbox.cos.COSBase base;
+                COSBase base;
                 try {
                     base = doc.getDocument().getObjectFromPool(key).getObject();
                 } catch (Exception _) {
                     continue;
                 }
-                if (base instanceof org.apache.pdfbox.cos.COSStream stream
-                        && org.apache.pdfbox.cos.COSName.IMAGE.equals(stream
-                                .getCOSName(org.apache.pdfbox.cos.COSName.SUBTYPE))) {
+                if (base instanceof COSStream stream
+                        && COSName.IMAGE.equals(stream
+                                .getCOSName(COSName.SUBTYPE))) {
                     images++;
                 }
             }

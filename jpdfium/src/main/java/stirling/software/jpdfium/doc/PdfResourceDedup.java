@@ -177,8 +177,7 @@ public final class PdfResourceDedup {
                 MessageDigest md = MessageDigest.getInstance("SHA-256");
                 md.update(intBytes(w));
                 md.update(intBytes(h));
-                // Note: for true dedup, you'd want to hash the raw image data.
-                // As a heuristic, images with identical pixel dimensions are candidates.
+                // Dimensions are a heuristic; full deduplication would hash the raw image data.
                 byte[] hash = md.digest(intBytes(w * 31 + h));
                 return hex(hash).substring(0, 16);
             } catch (Throwable t) {

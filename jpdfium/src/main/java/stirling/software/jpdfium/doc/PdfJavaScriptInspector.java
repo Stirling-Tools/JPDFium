@@ -25,7 +25,7 @@ public final class PdfJavaScriptInspector {
     private PdfJavaScriptInspector() {}
 
     /**
-     * Generate a comprehensive JavaScript report for the document.
+     * Generate a JavaScript report for the document.
      *
      * @param rawDoc raw FPDF_DOCUMENT
      * @param pages  list of raw FPDF_PAGE segments (one per page)

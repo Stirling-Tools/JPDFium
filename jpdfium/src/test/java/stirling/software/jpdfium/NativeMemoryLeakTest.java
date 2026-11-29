@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -67,8 +68,8 @@ class NativeMemoryLeakTest {
     void noExceptionLeakOnRepeatedOpenRenderClose() throws Exception {
         byte[] src = pdfBytes();
         warmUp(src, 10);
-        // Just assert no unexpected exceptions; RSS check is Linux-only.
-        doOpenRenderCloseCycles(src, CYCLES);
+        // The RSS assertion is Linux-only; this exercises the same cycles on every OS.
+        assertDoesNotThrow(() -> doOpenRenderCloseCycles(src, CYCLES));
     }
 
     @Test

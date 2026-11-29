@@ -19,6 +19,7 @@ import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.EmbedPdfFontBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -92,9 +93,12 @@ class EmbedPdfFontsTest {
         byte[] bytes = Files.readAllBytes(ttf.toPath());
 
         int id = EmbedPdfFonts.registerMemFont(null, 0, -1, bytes);
+        assertTrue(id != 0, "registration must return a font id");
         try {
-            EmbedPdfFonts.addFallbackFont(id);
-            EmbedPdfFonts.clearFallbackFonts();
+            assertDoesNotThrow(() -> {
+                EmbedPdfFonts.addFallbackFont(id);
+                EmbedPdfFonts.clearFallbackFonts();
+            });
         } finally {
             EmbedPdfFonts.clearRegisteredFonts();
         }

@@ -89,7 +89,7 @@ class PdfDocumentMergeSplitTest {
         assumeTrue(NativeRuntime.isStub(), "Stub mode specific verification");
         byte[] pdf = SyntheticPdfFactory.singlePageWithText("Stub test");
         try (PdfDocument doc = PdfDocument.open(pdf)) {
-            assertNotNull(doc);
+            assertEquals(3, doc.pageCount());
         }
     }
 }

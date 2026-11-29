@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
- * SAMPLE 88 - Streaming &amp; Parallel Processing: Comprehensive Showcase.
+ * SAMPLE 88 - Streaming &amp; Parallel Processing: Showcase.
  *
  * <p>This sample demonstrates how <b>every parallelizable operation</b> in JPDFium
  * (S01-S87) can be accelerated with {@link PdfPipeline} and {@link ProcessingMode}.

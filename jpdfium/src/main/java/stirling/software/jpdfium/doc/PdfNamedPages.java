@@ -108,7 +108,7 @@ public final class PdfNamedPages {
                     long req = (long) EmbedPdfNamedPageBindings.EPDFDoc_GetNamedPageAt.invokeExact(
                             rawDoc, tree.nativeVal, i, MemorySegment.NULL, 0L, MemorySegment.NULL, MemorySegment.NULL);
                     // req <= 2 means the native side returned only the null terminator (or
-                    // nothing) for this slot; the entry is corrupt or reserved – skip it.
+                    // nothing) for this slot; the entry is corrupt or reserved; skip it.
                     // The caller receives a shorter list than count(); that is documented.
                     if (req <= 2) continue;
 

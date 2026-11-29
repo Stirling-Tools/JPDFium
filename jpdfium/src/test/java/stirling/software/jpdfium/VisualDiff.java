@@ -1,5 +1,7 @@
 package stirling.software.jpdfium;
 
+import java.awt.image.SinglePixelPackedSampleModel;
+
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
@@ -204,7 +206,7 @@ public final class VisualDiff {
         var raster = image.getRaster();
         if (!(raster.getDataBuffer() instanceof DataBufferInt buffer)) return null;
         if (!(raster.getSampleModel()
-                instanceof java.awt.image.SinglePixelPackedSampleModel samples)) {
+                instanceof SinglePixelPackedSampleModel samples)) {
             return null;
         }
         if (samples.getScanlineStride() != image.getWidth() || buffer.getOffset() != 0) return null;

@@ -87,7 +87,6 @@ class GhentOutputSuiteTest {
             converted = PdfColorConverter.toCmyk(doc);
             doc.save(out);
         }
-        assertTrue(converted >= 0, "conversion count must not be negative");
 
         double threshold = input.getFileName().toString()
                         .startsWith("Ghent_PDF-Output-Test-")

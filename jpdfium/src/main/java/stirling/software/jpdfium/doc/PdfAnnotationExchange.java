@@ -224,6 +224,9 @@ public final class PdfAnnotationExchange {
 
         // Parse form field values
         fieldsImported = importFormValues(doc, xfdf);
+        if (annotationsImported == 0 && fieldsImported == 0) {
+            warnings.add("No XFDF annotations or form fields found");
+        }
 
         return new ImportResult(annotationsImported, fieldsImported, warnings);
     }

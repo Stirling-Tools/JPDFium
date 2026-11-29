@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.panama.NativeLoader;
+import stirling.software.jpdfium.panama.NativeRuntime;
 
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -14,6 +15,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Tests for XFDF/FDF annotation export and import round-trips.
@@ -89,6 +91,7 @@ class PdfAnnotationExchangeTest {
 
     @Test
     void importXfdfRoundTrip() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "XFDF import requires full PDFium");
         Path input = loadResource("/pdfs/general/pdfjs_annotation-highlight.pdf");
         try (PdfDocument doc = PdfDocument.open(input)) {
             // Export annotations
@@ -101,8 +104,8 @@ class PdfAnnotationExchangeTest {
                         PdfAnnotationExchange.importXfdf(blankDoc, xfdf);
 
                 assertNotNull(result);
-                assertTrue(result.annotationsImported() >= 0,
-                        "Import count should be non-negative");
+                assertTrue(result.annotationsImported() > 0,
+                        "highlight annotation should import, got " + result.annotationsImported());
                 assertNotNull(result.warnings(), "Warnings list should not be null");
             } finally {
                 Files.deleteIfExists(blankPath);
@@ -121,8 +124,8 @@ class PdfAnnotationExchangeTest {
                     PdfAnnotationExchange.importXfdf(doc, badXfdf);
 
             assertNotNull(result);
-            // Should handle gracefully without throwing
             assertEquals(0, result.annotationsImported());
+            assertTrue(result.hasWarnings(), "invalid XFDF must report a warning");
         } finally {
             Files.deleteIfExists(input);
         }

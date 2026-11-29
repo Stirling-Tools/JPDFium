@@ -1557,7 +1557,7 @@ public class RedactTestPdfGenerator {
                 // NOTE: Td is relative to the last text position, so this
                 // offset is (120+60, 150+680-150) - place it explicitly.
                 // Absolute text matrix (Tm): PDFBox Td offsets are relative
-                // to the persisted line matrix; Tm is explicit and robust.
+                // to the persisted line matrix; Tm is explicit.
                 appendRaw(cs, "BT /F2 12 Tf 1 0 0 1 60 680 Tm "
                         + "(SECRET REDACT ME) Tj ET\n");
             }

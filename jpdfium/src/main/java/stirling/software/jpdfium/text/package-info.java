@@ -1,12 +1,10 @@
 /**
  * Text extraction and search.
  *
- * <p>{@link stirling.software.jpdfium.text.PdfTextExtractor} returns a page as
- * {@link stirling.software.jpdfium.text.PageText}: lines, words, and
- * characters, each with its position and typography. {@link
- * stirling.software.jpdfium.text.PdfTextSearcher} finds text across a
- * document, {@link stirling.software.jpdfium.text.PdfBoundedText} reads a
- * rectangle, and {@link stirling.software.jpdfium.text.PdfTableExtractor}
+ * <p>{@link PdfTextExtractor} returns a page as {@link PageText}: lines, words,
+ * and characters, each with its position and typography.
+ * {@link PdfTextSearcher} finds text across a document,
+ * {@link PdfBoundedText} reads a rectangle, and {@link PdfTableExtractor}
  * recovers tables from text positions.
  *
  * <pre>{@code
@@ -16,7 +14,7 @@
  * }
  * }</pre>
  *
- * @see stirling.software.jpdfium.text.PdfTextExtractor
- * @see stirling.software.jpdfium.text.PageText
+ * @see PdfTextExtractor
+ * @see PageText
  */
 package stirling.software.jpdfium.text;

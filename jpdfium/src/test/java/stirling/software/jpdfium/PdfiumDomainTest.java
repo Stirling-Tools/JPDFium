@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -363,11 +364,11 @@ class PdfiumDomainTest {
 
     @Test
     void sharedBufferRejectsBadDimensions() {
-        try {
-            PdfiumBuffers.SharedRenderBuffer bad = PdfiumBuffers.allocateRenderBuffer(0, 10);
-            bad.close();
-            throw new AssertionError("zero width must be rejected");
-        } catch (IllegalArgumentException expected) {
-        }
+        assertThrows(IllegalArgumentException.class, () -> {
+            try (PdfiumBuffers.SharedRenderBuffer buffer =
+                         PdfiumBuffers.allocateRenderBuffer(0, 10)) {
+                assertNotNull(buffer);
+            }
+        });
     }
 }

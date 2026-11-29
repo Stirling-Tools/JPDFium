@@ -32,7 +32,7 @@ module stirling.software.jpdfium {
     uses ImageCodec;
 
     // Standard library requirements
-    requires transitive java.desktop;      // java.awt.image.BufferedImage surfaces in the public API
-    requires java.net.http;     // java.net.http.HttpClient for link validation
+    requires transitive java.desktop;      // BufferedImage surfaces in the public API
+    requires java.net.http;     // HttpClient for link validation
     requires org.tukaani.xz;     // xz-compressed native payloads in the per-platform jars
 }

@@ -11,7 +11,7 @@ import java.util.List;
 /**
  * SAMPLE 58 - Document Analytics.
  *
- * <p>Demonstrates comprehensive document statistics including text metrics,
+ * <p>Demonstrates document statistics including text metrics,
  * image counts, font usage, annotations, and more.
  *
  * <h3>Streaming &amp; Parallel Guidance (HIGH benefit)</h3>

@@ -5,6 +5,6 @@
  * left to the application: the module ships no auto-configuration yet, so the
  * values are read by your code rather than injected by Spring.
  *
- * @see stirling.software.jpdfium.spring.JPDFiumProperties
+ * @see JPDFiumProperties
  */
 package stirling.software.jpdfium.spring;

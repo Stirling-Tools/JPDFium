@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.doc;
 
+import java.nio.file.Files;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
@@ -12,6 +14,7 @@ import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfRenderer;
 import stirling.software.jpdfium.VisualDiff;
 import stirling.software.jpdfium.fonts.FontNormalizer;
+import stirling.software.jpdfium.text.PdfTextExtractor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -46,11 +49,11 @@ class Type3StructureFixtureTest {
     @Test
     void textExtractionKeepsType3OpaqueAndStandardTextReadable() throws Exception {
         try (PdfDocument doc = PdfDocument.open(fixture())) {
-            String type3Text = stirling.software.jpdfium.text.PdfTextExtractor
+            String type3Text = PdfTextExtractor
                     .extractPage(doc, 0).plainText();
             assertTrue(type3Text.chars().anyMatch(c -> c < 0x20 && c != '\n' && c != '\r'),
                     "custom Type3 codes without ToUnicode extract as control characters");
-            String standardText = stirling.software.jpdfium.text.PdfTextExtractor
+            String standardText = PdfTextExtractor
                     .extractPage(doc, 1).plainText();
             assertTrue(standardText.contains("The Structure of Matter"), standardText);
         }
@@ -58,7 +61,7 @@ class Type3StructureFixtureTest {
 
     @Test
     void normalizationDoesNotCorruptType3OrStandardFontPages() throws Exception {
-        byte[] input = java.nio.file.Files.readAllBytes(fixture());
+        byte[] input = Files.readAllBytes(fixture());
         try (PdfDocument doc = PdfDocument.open(input)) {
             BufferedImage before = new PdfRenderer(doc).renderImageWithDPI(0, 96);
             FontNormalizer.Result result = FontNormalizer.normalizeAll(doc);
@@ -78,7 +81,7 @@ class Type3StructureFixtureTest {
 
     @Test
     void embeddingMissingStandardFontsPreservesPageCountAndRendering() throws Exception {
-        byte[] input = java.nio.file.Files.readAllBytes(fixture());
+        byte[] input = Files.readAllBytes(fixture());
         try (PdfDocument doc = PdfDocument.open(input)) {
             BufferedImage before = new PdfRenderer(doc).renderImageWithDPI(1, 96);
             PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input);

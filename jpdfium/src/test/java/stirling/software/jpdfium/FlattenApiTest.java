@@ -1,5 +1,7 @@
 package stirling.software.jpdfium;
 
+import java.io.UncheckedIOException;
+
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -402,7 +404,7 @@ class FlattenApiTest {
                 content.addRect(0, 0, 200, 300);
                 content.fill();
             } catch (IOException e) {
-                throw new java.io.UncheckedIOException(e);
+                throw new UncheckedIOException(e);
             }
             pdf.addPage(new PDPage(new PDRectangle(200, 300)));
         });

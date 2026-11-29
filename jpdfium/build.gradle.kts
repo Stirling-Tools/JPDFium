@@ -418,7 +418,7 @@ val patchBindingsForCrossPlatform = tasks.register("patchBindingsForCrossPlatfor
                      * {@link JpdfiumLib} wrappers (e.g. a raw-created document given to
                      * {@code JpdfiumLib.docClose} would consume another document's live count and
                      * let shutdown destroy PDFium early). Normal callers use
-                     * {@link stirling.software.jpdfium.PdfDocument} and friends, which keep both
+                     * {@code PdfDocument} and friends, which keep both
                      * sides consistent.
                      */
                     """.trimIndent() + "\n"

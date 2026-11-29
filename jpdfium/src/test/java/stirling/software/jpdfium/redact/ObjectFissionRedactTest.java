@@ -45,14 +45,14 @@ class ObjectFissionRedactTest {
 
 
     @Test
-    void redactWordsExReturnsNonNegativeMatchCount() throws Exception {
+    void redactWordsExReturnsPositiveMatchCount() throws Exception {
         try (var doc  = PdfDocument.open(pdfPath());
              var page = doc.page(0)) {
             int count = page.redactWordsEx(
                     new String[]{"Hello"},
                     0xFF000000, 0.0f,
                     false, false, true, false);
-            assertTrue(count >= 0, "Match count must be >= 0, got " + count);
+            assertTrue(count > 0, "expected at least one match, got " + count);
         }
     }
 
@@ -132,11 +132,11 @@ class ObjectFissionRedactTest {
     void redactWordsExCaseSensitiveMode() throws Exception {
         try (var doc  = PdfDocument.open(pdfPath());
              var page = doc.page(0)) {
-            // Case-sensitive match should not throw
-            assertDoesNotThrow(() -> page.redactWordsEx(
+            int count = page.redactWordsEx(
                     new String[]{"Hello"},
                     0xFF000000, 0.0f,
-                    false, false, true, true));
+                    false, false, true, true);
+            assertTrue(count > 0, "case-sensitive match should find Hello");
         }
     }
 
@@ -153,12 +153,9 @@ class ObjectFissionRedactTest {
             assertNotNull(result.document());
             assertEquals(3, result.pagesProcessed());
             assertTrue(result.durationMs() >= 0);
-
-            for (var pr : result.pageResults()) {
-                assertTrue(pr.matchesFound() >= 0,
-                        "Page " + pr.pageIndex() + ": matchesFound must be >= 0");
-                assertEquals(1, pr.wordsSearched());
-            }
+            int matches = result.pageResults().stream().mapToInt(pr -> pr.matchesFound()).sum();
+            assertTrue(matches > 0, "expected Hello matches, got " + matches);
+            assertTrue(result.pageResults().stream().allMatch(pr -> pr.wordsSearched() == 1));
         } finally {
             result.document().close();
         }

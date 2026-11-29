@@ -28,7 +28,7 @@ import java.util.List;
  *         allMatches.addAll(matches); // thread-safe aggregation
  *     });
  * }</pre>
- * <p>See {@link S88_StreamingParallel} for comprehensive benchmarks.
+ * <p>See {@link S88_StreamingParallel} for benchmarks.
  *
  * <p><strong>VM Options required in IntelliJ:</strong>
  * {@code --enable-native-access=ALL-UNNAMED}

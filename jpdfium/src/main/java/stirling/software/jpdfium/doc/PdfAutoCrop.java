@@ -23,7 +23,7 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  * to remove excess whitespace/margins. Supports two detection methods:
  * <ul>
  *   <li><b>Text-based</b> (fast): scans character bounding boxes via {@code FPDFText_GetCharBox}</li>
- *   <li><b>Bitmap-based</b> (comprehensive): renders at low DPI and scans for non-white pixels,
+ *   <li><b>Bitmap-based</b> (content scan): renders at low DPI and scans for non-white pixels,
  *       catching images, vectors, and text alike</li>
  * </ul>
  *

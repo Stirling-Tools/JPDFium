@@ -11,7 +11,7 @@ import java.util.List;
  * SAMPLE 47 - Blank Page Detector.
  *
  * <p>Demonstrates BlankPageDetector: detecting blank pages using fast text check
- * and comprehensive visual analysis.
+ * and visual analysis.
  *
  * <h3>Streaming &amp; Parallel Guidance (HIGH benefit)</h3>
  * <p>Blank detection is per-page and read-only - ideal for parallel mode.

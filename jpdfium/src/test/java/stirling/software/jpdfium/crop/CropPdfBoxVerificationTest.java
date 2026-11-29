@@ -1,5 +1,8 @@
 package stirling.software.jpdfium.crop;
 
+import org.apache.pdfbox.cos.COSStream;
+import java.nio.charset.StandardCharsets;
+
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.contentstream.PDFStreamEngine;
 import org.apache.pdfbox.contentstream.operator.Operator;
@@ -153,7 +156,7 @@ class CropPdfBoxVerificationTest {
                 } catch (Exception _) {
                     continue;
                 }
-                if (!(base instanceof org.apache.pdfbox.cos.COSStream stream)) continue;
+                if (!(base instanceof COSStream stream)) continue;
                 byte[] decoded;
                 try (var in = stream.createInputStream()) {
                     decoded = in.readAllBytes();
@@ -163,7 +166,7 @@ class CropPdfBoxVerificationTest {
                     }
                 }
                 inspected++;
-                String body = new String(decoded, java.nio.charset.StandardCharsets.ISO_8859_1);
+                String body = new String(decoded, StandardCharsets.ISO_8859_1);
                 assertFalse(body.contains("SECRET"),
                         "stream " + key + " still contains removed text");
             }

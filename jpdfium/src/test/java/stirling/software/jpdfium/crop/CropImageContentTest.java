@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.crop;
 
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.contentstream.PDFStreamEngine;
 import org.apache.pdfbox.contentstream.operator.Operator;
@@ -119,7 +121,7 @@ class CropImageContentTest {
 
     private static byte[] solidFullPageImagePdf(Color color) throws IOException {
         try (PDDocument doc = new PDDocument()) {
-            PDPage page = new PDPage(org.apache.pdfbox.pdmodel.common.PDRectangle.LETTER);
+            PDPage page = new PDPage(PDRectangle.LETTER);
             doc.addPage(page);
             BufferedImage bi = new BufferedImage(600, 800, BufferedImage.TYPE_INT_RGB);
             Graphics2D g = bi.createGraphics();

@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Comprehensive regression-test suite for the Object Fission redaction algorithm.
+ * Regression-test suite for the Object Fission redaction algorithm.
  *
  * <h2>Testing strategies</h2>
  * <ol>
@@ -985,7 +985,6 @@ class ObjectFissionCoordinateTest {
         // Two BT/ET blocks at same Y - should not corrupt
         byte[] redacted = redactSsnAllPages(testPdf("redact-test-overlapping.pdf"));
         try (var doc = PdfDocument.open(redacted); var page = doc.page(0)) {
-            // Just verify no crash and some text survives
             var pos = positions(page);
             assertFalse(pos.isEmpty(), "Some text should survive");
         }

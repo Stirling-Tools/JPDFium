@@ -11,7 +11,7 @@ import java.util.List;
 /**
  * SAMPLE 85 - Annotation Statistics.
  *
- * <p>Tests PdfAnnotationStats: generate comprehensive annotation stats for all PDFs.
+ * <p>Tests PdfAnnotationStats: generate annotation stats for all PDFs.
  * Outputs both summary text and JSON.
  */
 public class S85_AnnotStats {

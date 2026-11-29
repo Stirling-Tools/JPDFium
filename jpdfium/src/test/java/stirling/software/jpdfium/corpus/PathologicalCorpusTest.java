@@ -51,7 +51,6 @@ class PathologicalCorpusTest {
 
         try (PdfDocument doc = openDoc) {
             int pageCount = doc.pageCount();
-            assertTrue(pageCount >= 0);
 
             for (int i = 0; i < pageCount; i++) {
                 try (PdfPage page = doc.page(i)) {
@@ -66,8 +65,8 @@ class PathologicalCorpusTest {
                         RenderResult render = page.renderAt(72);
                         assertNotNull(render);
                     }
-                } catch (Throwable _) {
-                    // Corrupted page degraded gracefully
+                } catch (RuntimeException ignored) {
+                    // The API rejected a corrupt page.
                 }
             }
 
@@ -76,26 +75,30 @@ class PathologicalCorpusTest {
             byte[] saved = null;
             try {
                 saved = doc.saveBytes();
-            } catch (Throwable _) {
+            } catch (RuntimeException ignored) {
+                // Save failure is expected for some pathological documents.
             }
 
             if (pageCount > 0) {
                 try (PdfDocument splitDoc = PdfSplit.extractPages(doc, Set.of(0))) {
                     assertNotNull(splitDoc);
-                } catch (Throwable _) {
+                } catch (RuntimeException ignored) {
+                    // Split failure is expected for some pathological documents.
                 }
             }
 
             if (pageCount > 0 && saved != null && saved.length > 0) {
                 try (PdfDocument merged = PdfMerge.merge(List.of(doc))) {
                     assertNotNull(merged);
-                } catch (Throwable _) {
+                } catch (RuntimeException ignored) {
+                    // Merge failure is expected for some pathological documents.
                 }
             }
 
             try {
                 PdfRepair.builder().input(bytes).all().build().execute();
-            } catch (Throwable _) {
+            } catch (RuntimeException ignored) {
+                // Repair failure is expected for some pathological documents.
             }
         }
     }

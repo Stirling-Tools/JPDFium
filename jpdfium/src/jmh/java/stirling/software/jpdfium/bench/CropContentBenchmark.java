@@ -13,6 +13,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Warmup;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.doc.PdfPageEditor;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.transform.PdfPageBoxes;
@@ -83,7 +84,7 @@ public class CropContentBenchmark {
                 try (PdfPage page = doc.page(i)) {
                     JpdfiumLib.cropRemoveContent(page.nativeHandle(), 0, 0, 200f, 300f, 0f);
                     var raw = page.rawHandle();
-                    stirling.software.jpdfium.doc.PdfPageEditor.generateContent(raw);
+                    PdfPageEditor.generateContent(raw);
                     var box = new Rect(0, 0, 200f, 300f);
                     PdfPageBoxes.setMediaBox(raw, box);
                     PdfPageBoxes.setCropBox(raw, box);

@@ -158,30 +158,17 @@ class FormXObjectRedactTest {
     }
 
     /**
-     * KNOWN DEFECT (pre-existing on main, not introduced by the ownership/lifetime
-     * work): survivors of text nested two Form XObject levels deep are displaced
-     * when the outer form is placed with a content-stream {@code cm} rather than
-     * a {@code /Matrix}.
-     *
-     * <p>Root cause: {@code ObjRef::toPage} in {@code jpdfium_redact.cpp} is
-     * accumulated from {@code FPDFPageObj_GetMatrix}, which returns only the
-     * form's own {@code /Matrix}. A form placed by a content-stream {@code cm}
-     * operator (what PDFBox emits) contributes nothing to it, while
-     * {@code FPDFText_GetMatrix} does include it. Mixing the two applies the
-     * inner transform a second time: for this fixture the survivor 'S' is
-     * expected at (121.03, 118.33) and lands at (91.01, 168.35), which is
-     * exactly the inner matrix applied twice on top of the correct chain.
-     *
-     * <p>Kept disabled rather than deleted or loosened so the gap stays visible.
-     * Fix: derive every emission matrix from {@code FPDFText_GetMatrix}
-     * (already page-space, complete chain) and use {@code toPage} only for
-     * objects whose own {@code /Matrix} chain is complete - or fold the
-     * content-stream CTM into {@code toPage} at collection time.
+     * KNOWN DEFECT: nested-form survivors are displaced when the outer form is
+     * placed with a content-stream {@code cm}. {@code ObjRef::toPage} only
+     * accumulates the form's own {@code /Matrix}, so the inner transform is
+     * applied twice. Derive emission matrices from {@code FPDFText_GetMatrix},
+     * or fold the CTM into {@code toPage} at collection time. Disabled so the
+     * gap stays visible.
      */
     @Test
     @Disabled("KNOWN DEFECT: nested-form survivors displaced when the outer form is "
             + "placed with a content-stream cm; ObjRef::toPage omits that CTM. "
-            + "See the Javadoc for the measured displacement and the fix direction.")
+            + "See the Javadoc for the root cause and fix direction.")
     void redactingWordInNestedFormPreservesRotatedScaledSurvivors() throws Exception {
         List<CharPos> before;
         try (var doc = PdfDocument.open(testPdf("redact-test-form-nested.pdf"));
