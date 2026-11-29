@@ -848,7 +848,7 @@ public final class JpdfiumCli {
 
                 // 3. Serialization
                 long tSave0 = System.nanoTime();
-                byte[] saved = doc.saveBytes();
+                doc.saveBytes();
                 long tSave1 = System.nanoTime();
                 tSaveTotal += (tSave1 - tSave0);
             }

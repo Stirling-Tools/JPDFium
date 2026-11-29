@@ -84,8 +84,10 @@ public final class PdfBarcode {
             }
 
             // Commit the changes
-            try { int gcOk = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage); }
+            int gcOk;
+            try { gcOk = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage); }
             catch (Throwable t) { throw new JPDFiumException("FPDFPage_GenerateContent failed", t); }
+            if (gcOk == 0) throw new JPDFiumException("FPDFPage_GenerateContent failed");
         }
     }
 
@@ -114,10 +116,12 @@ public final class PdfBarcode {
             int g = (argbColor >> 8) & 0xFF;
             int b = argbColor & 0xFF;
 
-            int ignored1 = (int) PageEditBindings.FPDFPageObj_SetFillColor.invokeExact(rect, r, g, b, a);
+            int fillOk = (int) PageEditBindings.FPDFPageObj_SetFillColor.invokeExact(rect, r, g, b, a);
+            if (fillOk == 0) throw new JPDFiumException("FPDFPageObj_SetFillColor failed");
 
             // Draw mode: 1 = FPDF_FILLMODE_ALTERNATE with fill, no stroke
-            int ignored2 = (int) PageEditBindings.FPDFPath_SetDrawMode.invokeExact(rect, 1, 0);
+            int modeOk = (int) PageEditBindings.FPDFPath_SetDrawMode.invokeExact(rect, 1, 0);
+            if (modeOk == 0) throw new JPDFiumException("FPDFPath_SetDrawMode failed");
 
             PageEditBindings.FPDFPage_InsertObject.invokeExact(rawPage, rect);
         } catch (Throwable t) {

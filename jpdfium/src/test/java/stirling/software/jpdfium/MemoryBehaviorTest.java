@@ -276,6 +276,8 @@ class MemoryBehaviorTest {
 
             assertEquals(baseline, PdfiumRuntime.liveResources(),
                     "a large document must not leave live resources behind");
+            assertEquals(buffersBaseline, PdfiumBuffers.liveSharedBytes(),
+                    "a large document must not leave shared render buffers behind");
 
             // Same small operation afterwards: latency must not have regressed
             // materially, which would indicate retained pools or caches.

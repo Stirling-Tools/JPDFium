@@ -1708,7 +1708,6 @@ public class RedactTestPdfGenerator {
 
             PDAcroForm form = new PDAcroForm(doc);
             doc.getDocumentCatalog().setAcroForm(form);
-            PDType1Font helv = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
             var dr = new COSDictionary();
             var fontDict = new COSDictionary();
             var f1Dict = new COSDictionary();

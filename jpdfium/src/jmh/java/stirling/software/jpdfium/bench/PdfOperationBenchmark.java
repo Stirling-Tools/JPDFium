@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit;
  * Whole-operation cost for the operations that dominate real workloads:
  * open, save, split, optimize, redact, metadata, render.
  *
- * <p>Harness contract (fixed after the 188%-error episode):
+ * <p>Harness contract:
  * <ul>
  *   <li>One logical operation per invocation. No manual {@code BATCH} loop:
  *       JMH controls sample count via iterations/forks, so the reported

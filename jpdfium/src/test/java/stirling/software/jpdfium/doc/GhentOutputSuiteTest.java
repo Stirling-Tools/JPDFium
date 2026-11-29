@@ -87,6 +87,8 @@ class GhentOutputSuiteTest {
             converted = PdfColorConverter.toCmyk(doc);
             doc.save(out);
         }
+        assertTrue(converted > 0,
+                input.getFileName() + " produced no CMYK-converted page objects");
 
         double threshold = input.getFileName().toString()
                         .startsWith("Ghent_PDF-Output-Test-")

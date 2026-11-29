@@ -52,7 +52,6 @@ class RepairCorpusIntegrationTest {
 
     @Test
     void validPdfReportsCleanOrFixed() {
-        byte[] valid = corpus.values().iterator().next(); // first is damaged, use fresh
         try {
             byte[] freshValid = RepairCorpus.validMultiPage();
             RepairResult result = PdfRepair.builder()

@@ -1,7 +1,34 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <FindBugsFilter>
-    <!-- Exclude auto-generated jextract FFM bindings -->
+    <!-- Exclude the jextract-generated FFM bindings; hand-written panama code is checked. -->
     <Match>
-        <Package name="~stirling\.software\.jpdfium\.panama.*"/>
+        <Class name="~stirling\.software\.jpdfium\.panama\.JpdfiumH.*"/>
+    </Match>
+
+    <!-- Exclude JMH's generated harness classes. -->
+    <Match>
+        <Class name="~stirling\.software\.jpdfium\..*\.jmh_generated\..*"/>
+    </Match>
+
+    <!-- Best-effort cleanup on a failure path: the primary exception is already propagating. -->
+    <Match>
+        <Class name="stirling.software.jpdfium.PdfDocument"/>
+        <Method name="mergeBytes"/>
+        <Bug pattern="DE_MIGHT_IGNORE"/>
+    </Match>
+    <Match>
+        <Class name="stirling.software.jpdfium.PdfSplit"/>
+        <Method name="closeAll"/>
+        <Bug pattern="DE_MIGHT_IGNORE"/>
+    </Match>
+    <Match>
+        <Class name="stirling.software.jpdfium.panama.QpdfLib"/>
+        <Method name="extractRangesToFiles"/>
+        <Bug pattern="DE_MIGHT_IGNORE"/>
+    </Match>
+    <Match>
+        <Class name="stirling.software.jpdfium.samples.RunAllSamples"/>
+        <Method name="~.*deleteRecursively.*"/>
+        <Bug pattern="DE_MIGHT_IGNORE"/>
     </Match>
 </FindBugsFilter>

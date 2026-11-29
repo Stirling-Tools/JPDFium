@@ -145,6 +145,33 @@ class PdfAnnotationExchangeTest {
     }
 
     @Test
+    void importFormXfdfFillsTextFields() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "XFDF form import requires full PDFium");
+        Path target = loadResource("/pdfs/general/all_form_fields.pdf");
+        try (PdfDocument doc = PdfDocument.open(target)) {
+            String xfdf = """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <xfdf xmlns="http://ns.adobe.com/xfdf/" xml:space="preserve">
+                      <fields>
+                        <field name="firstName"><value>Ada</value></field>
+                        <field name="lastName"><value>Lovelace</value></field>
+                      </fields>
+                    </xfdf>
+                    """;
+            PdfAnnotationExchange.ImportResult result =
+                    PdfAnnotationExchange.importFormXfdf(doc, xfdf);
+
+            assertEquals(2, result.fieldsImported(),
+                    "both text fields should fill: " + result.warnings());
+            String after = PdfAnnotationExchange.exportFormXfdf(doc);
+            assertTrue(after.contains("<value>Ada</value>"), after);
+            assertTrue(after.contains("<value>Lovelace</value>"), after);
+        } finally {
+            Files.deleteIfExists(target);
+        }
+    }
+
+    @Test
     void addAnnotationThenExport() throws Exception {
         Path input = loadResource("/pdfs/general/minimal.pdf");
         try (PdfDocument doc = PdfDocument.open(input)) {

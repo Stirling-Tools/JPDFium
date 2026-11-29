@@ -100,7 +100,6 @@ class CorpusMergeSplitTest {
         assertFalse(extractables.isEmpty(), "corpus must contain at least one openable PDF");
 
         int extracted = 0;
-        long splitMs = 0;
         for (Path p : extractables) {
             PdfDocument part;
             try (PdfDocument doc = PdfDocument.open(p)) {

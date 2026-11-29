@@ -24,6 +24,7 @@ spotbugs {
                                // baseline is cleaned up (see static-analysis.yml)
     effort.set(Effort.MAX)
     reportLevel.set(Confidence.MEDIUM)
+    excludeFilter.set(rootProject.file("config/spotbugs/excludes.xml"))
 }
 tasks.withType<SpotBugsTask>().configureEach {
     reports {

@@ -157,7 +157,7 @@ public final class PdfResourceDedup {
             int w = wBuf.get(ValueLayout.JAVA_INT, 0);
             int h = hBuf.get(ValueLayout.JAVA_INT, 0);
 
-            // Use dimensions + bounds as a quick fingerprint
+            // Use dimensions as a quick fingerprint
             // (Full pixel comparison would require rendering, which is expensive)
             try {
                 var lb = arena.allocate(ValueLayout.JAVA_FLOAT);
@@ -165,16 +165,11 @@ public final class PdfResourceDedup {
                 var rb = arena.allocate(ValueLayout.JAVA_FLOAT);
                 var tb = arena.allocate(ValueLayout.JAVA_FLOAT);
                 int ok = (int) PageEditBindings.FPDFPageObj_GetBounds.invokeExact(imgObj, lb, bb, rb, tb);
-            if (ok == 0) {
-                throw new JPDFiumException("FPDFPageObj_GetBounds failed");
-            }
+                if (ok == 0) {
+                    throw new JPDFiumException("FPDFPageObj_GetBounds failed");
+                }
 
-                float left = lb.get(ValueLayout.JAVA_FLOAT, 0);
-                float bottom = bb.get(ValueLayout.JAVA_FLOAT, 0);
-                float right = rb.get(ValueLayout.JAVA_FLOAT, 0);
-                float top = tb.get(ValueLayout.JAVA_FLOAT, 0);
-
-                // Hash dimensions + display bounds
+                // Hash dimensions
                 MessageDigest md = MessageDigest.getInstance("SHA-256");
                 md.update(intBytes(w));
                 md.update(intBytes(h));

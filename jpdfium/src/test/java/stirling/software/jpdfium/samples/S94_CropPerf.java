@@ -13,7 +13,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 
 /**
- * SAMPLE 94 - Crop-remove-content performance harness (hard numbers, not vibes).
+ * SAMPLE 94 - Crop-remove-content performance harness.
  *
  * <p>Each operation runs on a <em>fresh</em> document per iteration (open - op - close)
  * so every iteration performs the real operation instead of the fast path after the first

@@ -629,9 +629,9 @@ public final class PdfFormFiller {
             long needed = (long) mh.invokeExact(arg1, arg2, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
             MemorySegment buf = arena.allocate(needed);
-            @SuppressWarnings("unused")
             long written = (long) mh.invokeExact(arg1, arg2, buf, needed);
-            return FfmHelper.fromWideString(buf, needed);
+            if (written <= 2) return "";
+            return FfmHelper.fromWideString(buf, written);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return "";
@@ -644,9 +644,9 @@ public final class PdfFormFiller {
                     .invokeExact(formHandle, annot, index, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
             MemorySegment buf = arena.allocate(needed);
-            @SuppressWarnings("unused")
             long written = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(formHandle, annot, index, buf, needed);
-            return FfmHelper.fromWideString(buf, needed);
+            if (written <= 2) return "";
+            return FfmHelper.fromWideString(buf, written);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return "";
@@ -654,16 +654,20 @@ public final class PdfFormFiller {
     }
 
     static void setAnnotString(Arena arena, MemorySegment annot, String key, String value) {
+        int ok;
         try {
             byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
             MemorySegment keyBuf = arena.allocate(keyBytes.length + 1L);
             MemorySegment.copy(keyBytes, 0, keyBuf, ValueLayout.JAVA_BYTE, 0, keyBytes.length);
             keyBuf.set(ValueLayout.JAVA_BYTE, keyBytes.length, (byte) 0);
             MemorySegment valueSeg = FfmHelper.toWideString(arena, value);
-            @SuppressWarnings("unused")
-            int ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keyBuf, valueSeg);
+            ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keyBuf, valueSeg);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
+            return;
+        }
+        if (ok == 0) {
+            throw new FormFillException("FPDFAnnot_SetStringValue failed for key " + key);
         }
     }
 
@@ -683,7 +687,6 @@ public final class PdfFormFiller {
     }
 
     /** Invoke void(ADDRESS, ADDRESS) silently. */
-    @SuppressWarnings("unused")
     private static void safeSilent0b(MethodHandle mh, MemorySegment a, MemorySegment b) {
         try { mh.invokeExact(a, b); } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);

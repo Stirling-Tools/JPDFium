@@ -495,10 +495,14 @@ class FormXObjectRedactTest {
             float pageH = page.size().height();
             double scale = DPI / 72.0;
             int px = (int) (150 * scale);
-            int py = (int) ((pageH - 200) * scale);
+            int py = (int) ((pageH - 175) * scale);
             int beforeRgb = imgBefore.getRGB(px, py) & 0xFFFFFF;
             int afterRgb = img.getRGB(px, py) & 0xFFFFFF;
-            assertTrue(afterRgb > 0xF0F0F0, "Bezier path was not removed: rgb=" + Integer.toHexString(afterRgb));
+            assertTrue(beforeRgb < 0x808080,
+                    "Bezier apex was not rendered before redaction: rgb="
+                            + Integer.toHexString(beforeRgb));
+            assertTrue(afterRgb > 0xF0F0F0,
+                    "Bezier path was not removed: rgb=" + Integer.toHexString(afterRgb));
         }
     }
 }

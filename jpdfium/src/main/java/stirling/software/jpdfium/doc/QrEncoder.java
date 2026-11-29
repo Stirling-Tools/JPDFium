@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
- * Production-grade QR Code encoder (versions 1-40, all modes).
+ * QR Code encoder (versions 1-40, all modes).
  *
  * <p>Generates a boolean matrix where {@code true} = dark module.
  * Implements the QR Code specification (ISO 18004):

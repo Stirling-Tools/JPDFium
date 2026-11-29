@@ -62,6 +62,7 @@ class MultiPageBookRedactionBenchmarkTest {
         RedactionPipelineProfiler profiler = new RedactionPipelineProfiler();
         RedactResult result;
         try (PdfDocument doc = PdfDocument.open(book50Pages)) {
+            assertEquals(pageCount, doc.pageCount(), "fixture page count");
             result = PdfRedactor.redact(doc, options, profiler);
         }
 
@@ -87,6 +88,7 @@ class MultiPageBookRedactionBenchmarkTest {
         RedactionPipelineProfiler profiler = new RedactionPipelineProfiler();
         RedactResult result;
         try (PdfDocument doc = PdfDocument.open(book100Pages)) {
+            assertEquals(pageCount, doc.pageCount(), "fixture page count");
             result = PdfRedactor.redact(doc, options, profiler);
         }
 
@@ -100,7 +102,6 @@ class MultiPageBookRedactionBenchmarkTest {
     @Test
     void testRedactionSessionWith5000WordsAcross50Pages() throws Exception {
         assumeTrue(NativeRuntime.isFull(), "Book redaction requires real PDFium native library");
-        int pageCount = 50;
         String[] dictionary = new String[5000];
         for (int i = 0; i < 4998; i++) {
             dictionary[i] = "UnusedWord" + i;

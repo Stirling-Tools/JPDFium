@@ -100,8 +100,6 @@ public final class PdfDuplicateDetector {
         int thumbSize = 8;
         try (PdfPage page = doc.page(pageIndex)) {
             MemorySegment rawPage = page.rawHandleForRead();
-            float w = page.size().width();
-            float h = page.size().height();
 
             // Render at 8x8
             MemorySegment bitmap;

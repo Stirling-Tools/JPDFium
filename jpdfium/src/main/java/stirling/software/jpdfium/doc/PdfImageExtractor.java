@@ -151,12 +151,6 @@ public final class PdfImageExtractor {
                     colorSpace = ColorSpaceType.fromCode(cs);
                 }
 
-                // Bounds
-                Rect bounds = getObjBounds(obj);
-
-                // Filter name
-                String filter = getFirstFilter(obj);
-
                 // Raw data
                 try {
                     long rawSize = (long) ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(

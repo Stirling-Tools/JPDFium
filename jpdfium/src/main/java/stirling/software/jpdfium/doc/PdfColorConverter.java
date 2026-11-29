@@ -310,12 +310,6 @@ public final class PdfColorConverter {
         return total;
     }
 
-    private static int convertPage(MemorySegment rawPage, ColorSpace target, Set<Long> formIds) {
-        return convertPage(rawPage, ColorConvertOptions.builder()
-                .targetColorSpace(target)
-                .build(), null, formIds);
-    }
-
     private static int convertPage(MemorySegment rawPage, ColorConvertOptions options,
                                    Set<Long> formIds) {
         return convertPage(rawPage, options, null, formIds);
