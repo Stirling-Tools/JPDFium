@@ -36,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -131,6 +132,89 @@ class PdfFontEmbedderTest {
             PDResources resources = doc.getPage(0).getResources();
             return resources.getFont(resources.getFontNames().iterator().next()).isEmbedded();
         }
+    }
+
+    @Test
+    void exactFaceNamesSurviveSuffixTrimming() {
+        assertEquals(PdfFontEmbedder.key("X-Regular"), PdfFontEmbedder.key("X-Regular-Book"));
+        assertNotEquals(
+                PdfFontEmbedder.exactKey("X-Regular"),
+                PdfFontEmbedder.exactKey("X-Regular-Book"));
+    }
+
+    @Test
+    void fontWithoutTypeKeyIsEmbedded(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        byte[] input = Files.readAllBytes(
+                Path.of("src/test/resources/pdfs/general/p2-font-without-type.pdf"));
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, liberationSansDir(temp));
+        assertTrue(result.embedded().contains("Helvetica"), result.embedded().toString());
+        assertFalse(result.unresolved().contains("Helvetica"), result.unresolved().toString());
+    }
+
+    @Test
+    void cidFontWithoutProgramEmbedsWithRemappedCids() throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        byte[] input = Files.readAllBytes(
+                Path.of("src/test/resources/pdfs/general/p6-cid-identity-h-no-program.pdf"));
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input);
+        assertTrue(result.embedded().contains("FreeSans"), result.toString());
+        assertTrue(result.unresolved().isEmpty(), result.unresolved().toString());
+        try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
+            COSDictionary descendant = identityCidDescendant(pdf);
+            COSBase mapping = descendant.getDictionaryObject(COSName.CID_TO_GID_MAP);
+            assertTrue(mapping instanceof COSStream
+                            || (mapping instanceof COSName name
+                                    && name.equals(COSName.IDENTITY)),
+                    "the substitute must carry a usable CIDToGIDMap: " + mapping);
+        }
+    }
+
+    @Test
+    void bundledDejaVuSerifKeepsItsOwnNameWithoutSystemFonts(@TempDir Path empty) {
+        PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose("DejaVuSerif", empty);
+        assertTrue(status.resolved(), status.reason());
+        assertTrue(status.source().endsWith("DejaVuSerif.ttf.xz"), status.toString());
+    }
+
+    @Test
+    void explicitDejaVuSerifBeatsBundledMetricAlias() {
+        PdfFontEmbedder.FontStatus status =
+                PdfFontEmbedder.diagnose("DejaVuSerif", Path.of("src/test/resources/fonts"));
+        assertTrue(status.resolved(), status.reason());
+        assertTrue(status.source().endsWith("DejaVuSerif.ttf"), status.toString());
+    }
+
+    @Test
+    void arialUnicodeResolvesToCjkCapableBundledFace(@TempDir Path empty) {
+        PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose("ArialUnicodeMS", empty);
+        assertTrue(status.resolved(), status.reason());
+        assertTrue(status.source().endsWith("NotoSansSC-Regular.ttf.xz"), status.toString());
+    }
+
+    @Test
+    void unknownCidStatusIsNotSubstitutable() {
+        PdfFontAuditor.FontResource fallback = new PdfFontAuditor.FontResource(
+                "Arial", "", "", false, false, false, false, false, "", Set.of(), "");
+        assertFalse(PdfFontEmbedder.safeToSubstitute(fallback));
+    }
+
+    @Test
+    void styledRequestWithoutStyledFaceIsUnresolved(@TempDir Path empty) {
+        PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose("Verdana-Bold", empty);
+        assertFalse(status.resolved(), status.toString());
+    }
+
+    @Test
+    void widthAndWeightVariantsAreNotMetricAliases(@TempDir Path empty) {
+        for (String name : List.of("ArialNarrow", "Arial-Black", "Helvetica-Condensed",
+                "HelveticaNeue-Light", "HeiseiMin-W3")) {
+            PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose(name, empty);
+            assertFalse(status.resolved(), status.toString());
+        }
+        assertTrue(PdfFontEmbedder.diagnose("NimbusRomNo9L-MediItal", empty).source()
+                .endsWith("LiberationSerif-BoldItalic.ttf.xz"));
+        assertTrue(PdfFontEmbedder.diagnose("ArialUnicodeMS", empty).resolved());
     }
 
     @Test
@@ -437,7 +521,7 @@ class PdfFontEmbedderTest {
         }
     }
 
-    private static void assertCidRemap(String toUnicodeBody) throws Exception {
+    private static void assertCidRemap(String toUnicodeBody, int... widthCids) throws Exception {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
         FontProgram source = findEmbeddedFont(
                 Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
@@ -446,7 +530,7 @@ class PdfFontEmbedderTest {
         Path dir = Files.createTempDirectory("jpdfium-cid-remap");
         try {
             Files.write(dir.resolve(source.baseName() + ".ttf"), source.data());
-            byte[] input = identityCidPdf(source.baseName(), toUnicodeBody);
+            byte[] input = identityCidPdf(source.baseName(), toUnicodeBody, widthCids);
             PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
             assertTrue(result.embedded().contains(source.baseName()),
                     "CID substitute must be embedded: " + result.unresolved());
@@ -509,6 +593,11 @@ class PdfFontEmbedderTest {
                 <0001> <0002> [<0041> <00660069>]
                 endbfrange
                 """);
+    }
+
+    @Test
+    void cidSubstituteAddsAUsedWidthThatWasMissing() throws Exception {
+        assertCidRemap("<0001> <0041>", 1, 2);
     }
 
     private static void assertCidSubstituteUnresolved(
