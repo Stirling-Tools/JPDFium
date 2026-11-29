@@ -116,13 +116,9 @@ class FastLinkFallbackTest {
 
     @Test
     void neverIssuedHandlesAreRejectedSilently() {
-        // A handle this bridge never issued is refused by the native registry,
-        // so close is a silent no-op: it destroys nothing and reports nothing,
-        // because there is no native object corresponding to it.
-        //
-        // These are raw JpdfiumH calls on purpose. The runtime's live-resource
-        // counters live in the JpdfiumLib wrappers, so driving the raw symbols
-        // is what proves the native layer alone refuses the handle.
+        // A never-issued handle has no native object, so close is a silent no-op.
+        // Raw JpdfiumH calls bypass the JpdfiumLib counters, proving the native
+        // registry rejects the handle independently.
         PdfiumRuntime.LiveResources before = PdfiumRuntime.liveResources();
         JpdfiumH.jpdfium_page_close(0L);
         JpdfiumH.jpdfium_page_close(999999L);
