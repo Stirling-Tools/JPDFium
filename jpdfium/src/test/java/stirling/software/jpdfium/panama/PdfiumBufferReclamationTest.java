@@ -76,7 +76,7 @@ class PdfiumBufferReclamationTest {
         CountDownLatch resume = new CountDownLatch(1);
         PdfiumBuffers.acquirePostIncrementHook = () -> {
             incremented.countDown();
-            resume.await(30, TimeUnit.SECONDS);
+            assertTrue(resume.await(30, TimeUnit.SECONDS), "resume latch");
         };
         PdfiumBuffers.failLeaseConstruction = true;
         AtomicReference<Throwable> seen =

@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Disabled("Microbenchmark for performance comparison: run on demand")
-public class ComparisonBenchmarkTest {
+class ComparisonBenchmarkTest {
 
     @Test
     void benchmarkMergeApproaches() throws Exception {

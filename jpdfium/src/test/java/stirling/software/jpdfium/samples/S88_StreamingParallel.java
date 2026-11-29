@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
+import java.io.IOException;
 
 /**
  * SAMPLE 88 - Streaming &amp; Parallel Processing: Showcase.
@@ -908,7 +909,9 @@ public class S88_StreamingParallel {
                 if (line.startsWith("VmRSS:"))
                     return Long.parseLong(PATTERN.matcher(line).replaceAll(""));
             }
-        } catch (Exception _) {}
+        } catch (IOException | NumberFormatException _) {
+            return -1;
+        }
         return -1;
     }
 

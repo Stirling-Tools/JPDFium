@@ -741,7 +741,7 @@ public final class PdfPage implements AutoCloseable {
                             try {
                                 owner.releaseProgressive();
                             } finally {
-                                owner.clearSession(ProgressiveSession.this);
+                                owner.clearSession(this);
                             }
                         }
                     }

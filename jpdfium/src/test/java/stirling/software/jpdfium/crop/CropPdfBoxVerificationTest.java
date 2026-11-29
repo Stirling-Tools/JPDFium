@@ -224,7 +224,9 @@ class CropPdfBoxVerificationTest {
     /** PDFTextStripper subclass that records each text run and its first glyph position. */
     private static final class GlyphStripper extends PDFTextStripper {
         private final List<Glyph> glyphs = new ArrayList<>();
-        GlyphStripper() throws IOException { /* super() throws IOException */ }
+        GlyphStripper() throws IOException {
+            super();
+        }
         List<Glyph> glyphs() { return glyphs; }
         @Override
         protected void writeString(String text, List<TextPosition> textPositions) {

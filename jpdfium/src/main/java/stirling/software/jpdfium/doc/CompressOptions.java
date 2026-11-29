@@ -166,9 +166,9 @@ public final class CompressOptions {
         private boolean removeMetadata;
         private PreservationMode preservationMode = PreservationMode.VISUALLY_CONSTRAINED;
         private ProcessingMode processingMode = ProcessingMode.DEFAULT;
-        private boolean useZopfliDeflate = false;
+        private boolean useZopfliDeflate;
         private int zopfliIterations = 15;
-        private int zopfliMaxInputBytes = 0;
+        private int zopfliMaxInputBytes;
 
         private Builder() {}
 

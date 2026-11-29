@@ -192,10 +192,10 @@ class MemoryBehaviorTest {
             }, 20, 40);
 
             System.out.printf("MEM open(Path) %.1f MB file -> %.1f KB/op Java heap%n",
-                    fileSize / 1e6, perOpen / 1024);
+                    fileSize / 1e6, perOpen / 1024.0);
             // A copy would cost roughly the file size. Allow generous headroom
             // for the wrapper objects, but nothing close to a full copy.
-            assertTrue(perOpen < fileSize / 4,
+            assertTrue(perOpen < fileSize / 4.0,
                     "open(Path) allocated " + perOpen + " B/op for a " + fileSize
                             + " B file - that looks like a whole-document copy");
         } finally {
@@ -224,8 +224,8 @@ class MemoryBehaviorTest {
                 }
             }, 3, 8);
             System.out.printf("MEM mergeFiles(paths) %.1f MB input -> %.1f KB/op Java heap%n",
-                    combined / 1e6, perFileBacked / 1024);
-            assertTrue(perFileBacked < combined / 4,
+                    combined / 1e6, perFileBacked / 1024.0);
+            assertTrue(perFileBacked < combined / 4.0,
                     "file-backed merge allocated " + perFileBacked + " B/op for "
                             + combined + " B of input");
 
@@ -242,7 +242,7 @@ class MemoryBehaviorTest {
                 }
             }, 3, 8);
             System.out.printf("MEM merge(memory) %.1f MB input -> %.1f KB/op Java heap%n",
-                    combined / 1e6, perHeapMode / 1024);
+                    combined / 1e6, perHeapMode / 1024.0);
         } finally {
             Files.deleteIfExists(a);
             Files.deleteIfExists(b);
@@ -344,8 +344,8 @@ class MemoryBehaviorTest {
                 }
             }, 3, 8);
             System.out.printf("MEM PdfMerger.merge(paths) %.1f MB input -> %.1f KB/op Java heap%n",
-                    combined / 1e6, perOp / 1024);
-            assertTrue(perOp < combined / 4,
+                    combined / 1e6, perOp / 1024.0);
+            assertTrue(perOp < combined / 4.0,
                     "PdfMerger.merge allocated " + perOp + " B/op for " + combined
                             + " B of input - inputs were materialized before the file merge");
         } finally {
@@ -382,8 +382,8 @@ class MemoryBehaviorTest {
                         }
                     }, 2, 5);
                     System.out.printf("MEM merge(%s) with bookmarks %.1f MB input -> %.1f KB/op Java heap%n",
-                            options.mode(), combined / 1e6, perOp / 1024);
-                    assertTrue(perOp < combined / 4,
+                            options.mode(), combined / 1e6, perOp / 1024.0);
+                    assertTrue(perOp < combined / 4.0,
                             "merge with bookmarks allocated " + perOp + " B/op for " + combined
                                     + " B of input - the merged document was materialized");
                 }
@@ -416,9 +416,9 @@ class MemoryBehaviorTest {
                     }
                 }, 2, 5);
                 System.out.printf("MEM import fallback (%s) with bookmarks %.1f MB -> %.1f KB/op Java heap%n",
-                        options.mode(), size / 1e6, perOp / 1024);
+                        options.mode(), size / 1e6, perOp / 1024.0);
                 if (options.mode() != StorageOptions.Mode.MEMORY) {
-                    assertTrue(perOp < size / 4,
+                    assertTrue(perOp < size / 4.0,
                             "import fallback allocated " + perOp + " B/op for a " + size + " B document");
                 }
             }

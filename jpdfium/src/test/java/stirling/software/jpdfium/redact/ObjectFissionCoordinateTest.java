@@ -174,10 +174,10 @@ class ObjectFissionCoordinateTest {
      * redaction engine builds its redaction rectangles from.
      */
     private static double[] bbox(List<CharPos> run) {
-        double l = run.stream().mapToDouble(c -> c.l()).min().orElseThrow();
-        double r = run.stream().mapToDouble(c -> c.r()).max().orElseThrow();
-        double b = run.stream().mapToDouble(c -> c.b()).min().orElseThrow();
-        double t = run.stream().mapToDouble(c -> c.t()).max().orElseThrow();
+        double l = run.stream().mapToDouble(CharPos::l).min().orElseThrow();
+        double r = run.stream().mapToDouble(CharPos::r).max().orElseThrow();
+        double b = run.stream().mapToDouble(CharPos::b).min().orElseThrow();
+        double t = run.stream().mapToDouble(CharPos::t).max().orElseThrow();
         return new double[] {l, b, r, t};
     }
 

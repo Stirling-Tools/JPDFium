@@ -685,7 +685,7 @@ public final class PdfColorConverter {
             private boolean convertImages = true;
             private boolean convertVectors = true;
             private boolean convertText = true;
-            private boolean convertForms = false;
+            private boolean convertForms;
             private boolean convertSpecialColors;
             private boolean convertSpotColors;
             private boolean preserveBlack = true;

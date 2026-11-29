@@ -96,7 +96,7 @@ public final class PdfMerge {
                             }
                         }
                     }
-                } catch (Exception _) {
+                } catch (IOException | RuntimeException _) {
                     // Fall through to the in-memory paths below
                 } finally {
                     for (Path leftover : cleanup) {
@@ -199,7 +199,7 @@ public final class PdfMerge {
             // A native failure surfaces as JPDFiumException and openTemp() can throw
             // runtime exceptions, so catch Exception: otherwise a file-backed
             // failure escapes instead of falling through to the in-memory paths.
-        } catch (Exception _) {
+        } catch (IOException | RuntimeException _) {
                 // Fall through to the paths below
             }
         }

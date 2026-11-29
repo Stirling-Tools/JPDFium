@@ -165,8 +165,8 @@ public final class RedactOptions {
         private boolean wholeWord;
         private boolean removeContent = true;
         private boolean caseSensitive;
-        private boolean sanitizeStructure = false;
-        private boolean flatten = false;
+        private boolean sanitizeStructure;
+        private boolean flatten;
 
         private boolean convertToImage;
         private int imageDpi = 150;

@@ -313,15 +313,12 @@ class CorpusRedactTest {
         pa.pageIndex = pageIndex;
 
         if (before.getWidth() != after.getWidth() || before.getHeight() != after.getHeight()) {
-            pa.sizeMismatch = true;
-            VisualDiff.save(before, outDir.resolve("page-" + pageIndex + "-before.png"));
+                VisualDiff.save(before, outDir.resolve("page-" + pageIndex + "-before.png"));
             VisualDiff.save(after, outDir.resolve("page-" + pageIndex + "-after.png"));
             return pa;
         }
 
         VisualDiff.DiffResult diff = VisualDiff.compare(before, after);
-        pa.totalPixels = diff.totalPixels();
-        pa.changedPixels = diff.changedPixels();
         pa.pixelChangeFraction = diff.changedFraction();
 
         VisualDiff.save(before, outDir.resolve("page-" + pageIndex + "-before.png"));
@@ -341,7 +338,6 @@ class CorpusRedactTest {
         String plainAfter = extractPlainText(jsonAfter);
 
         List<String> nonTargetWords = extractNonTargetWords(plainBefore);
-        pa.sampledNonTargetWords = nonTargetWords.size();
 
         for (String word : nonTargetWords) {
             if (!plainAfter.toLowerCase(Locale.ROOT).contains(word.toLowerCase(Locale.ROOT))) {
@@ -617,14 +613,10 @@ class CorpusRedactTest {
 
     static class PageAnalysis {
         int pageIndex;
-        int totalPixels;
-        int changedPixels;
         double pixelChangeFraction;
         int charsBefore;
         int charsAfter;
         double charLossFraction;
-        int sampledNonTargetWords;
         final List<String> missingNonTargetWords = new ArrayList<>();
-        boolean sizeMismatch;
     }
 }

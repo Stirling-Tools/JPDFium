@@ -156,9 +156,10 @@ rate/retention, native loops, and only then instruction-level tuning.
     variable per declaration, import hygiene, and the dash and whitespace bans;
     `./gradlew check` fails on any warning.
   - C++: Enforced via `.clang-format` and verified via `.clang-tidy`.
-- **Static analysis**: Checkstyle is a gate. PMD covers correctness and style;
-  string-append micro-optimizations are not enforced because JMH owns measured
-  hot paths.
+- **Static analysis**: Checkstyle, PMD, and SpotBugs are gates. Accepted
+  findings live in `config/pmd/ruleset.xml` and `config/spotbugs/excludes.xml`
+  with a written reason. String-append micro-optimizations are not enforced
+  because JMH owns measured hot paths.
 - **Returned arrays and lists**: result records expose their backing arrays,
   lists, and native segments for zero-copy access. Treat them as read-only; the
   library does not copy them.

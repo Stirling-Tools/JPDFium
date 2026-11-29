@@ -45,9 +45,8 @@ public final class PdfImageReplacer {
         try (PdfPage page = doc.page(pageIndex)) {
             MemorySegment rawPage = page.rawHandle();
             MemorySegment imgObj = findImageObject(rawPage, imageObjIdx);
-            if (imgObj == null) return false;
-
-            return replaceImageWithSolid(doc, rawPage, imgObj, width, height, rgb);
+            return imgObj != null
+                    && replaceImageWithSolid(doc, rawPage, imgObj, width, height, rgb);
         }
     }
 
@@ -79,10 +78,9 @@ public final class PdfImageReplacer {
                 try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
                 catch (Throwable t) { continue; }
 
-                if (type == FPDF_PAGEOBJ_IMAGE) {
-                    if (replaceImageWithSolid(doc, rawPage, obj, 64, 64, rgb)) {
-                        replaced++;
-                    }
+                if (type == FPDF_PAGEOBJ_IMAGE
+                        && replaceImageWithSolid(doc, rawPage, obj, 64, 64, rgb)) {
+                    replaced++;
                 }
             }
             return replaced;

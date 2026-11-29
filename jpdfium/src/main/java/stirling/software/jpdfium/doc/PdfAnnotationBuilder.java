@@ -28,7 +28,7 @@ public final class PdfAnnotationBuilder {
     private Rect rect;
     private int r = 255;
     private int g = 255;
-    private int b = 0;
+    private int b;
     private int a = 255;
     private String contents;
     private String uri;

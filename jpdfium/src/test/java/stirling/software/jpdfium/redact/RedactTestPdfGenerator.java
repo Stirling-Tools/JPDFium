@@ -5,7 +5,6 @@ import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -1599,7 +1598,7 @@ public class RedactTestPdfGenerator {
                 "C:\\Windows\\Fonts\\arial.ttf"}) {
             var ttf = new File(path);
             if (ttf.exists()) {
-                try (var in = new FileInputStream(ttf)) {
+                try (var in = Files.newInputStream(ttf.toPath())) {
                     return PDType0Font.load(doc, in, false);
                 }
             }
@@ -1614,7 +1613,7 @@ public class RedactTestPdfGenerator {
                 "C:\\Windows\\Fonts\\arial.ttf"}) {
             var ttf = new File(path);
             if (ttf.exists()) {
-                try (var in = new FileInputStream(ttf)) {
+                try (var in = Files.newInputStream(ttf.toPath())) {
                     return PDType0Font.load(doc, in, embedSubset);
                 }
             }

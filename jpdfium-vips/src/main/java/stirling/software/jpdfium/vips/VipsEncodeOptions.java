@@ -35,7 +35,7 @@ public final class VipsEncodeOptions {
 
         private final VipsFormat format;
         private int quality = DEFAULT_QUALITY;
-        private boolean lossless = false;
+        private boolean lossless;
         private int effort = DEFAULT_EFFORT;
         private int bitdepth = DEFAULT_BITDEPTH;
 

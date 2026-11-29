@@ -74,7 +74,7 @@ public final class PdfFormFiller {
     // Smart-map fill: type is detected at apply() time
     private final Map<String, String> mapValues = new LinkedHashMap<>();
 
-    private boolean flattenAfterFill = false;
+    private boolean flattenAfterFill;
 
     private PdfFormFiller(PdfDocument document) {
         this.document = document;

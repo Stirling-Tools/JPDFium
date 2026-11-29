@@ -180,7 +180,7 @@ class VipsImageConverterTest {
     }
 
     @Test
-    void multiPageTiffDoesNotFallbackAfterCodecWrite() {
+    void multiPageTiffDoesNotFallbackAfterCodecWrite() throws Exception {
         VipsAvailability.State state = VipsAvailability.probe();
         assumeTrue(state.available(), "libvips unavailable: " + VipsAvailability.installMessage(state));
         assumeTrue(VipsAvailability.isFormatAvailable(VipsFormat.TIFF), "tiffsave unavailable");
@@ -210,6 +210,7 @@ class VipsImageConverterTest {
         assertEquals("simulated stream failure", error.getMessage(),
                 "a codec write failure must not be retried on the same stream");
         assertTrue(failed.get());
+        flaky.close();
     }
 
     @Test

@@ -179,7 +179,9 @@ class SaveTransportTest {
             assertEquals(posixMode(reference), posixMode(dest),
                     "a new destination must get the same mode a direct write would produce");
         } finally {
-            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
+            try (var entries = Files.newDirectoryStream(dir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
             Files.deleteIfExists(dir);
         }
     }
@@ -202,7 +204,9 @@ class SaveTransportTest {
             assertEquals("rw-rw-rw-", posixMode(dest),
                     "replacing a file must not silently change its permissions");
         } finally {
-            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
+            try (var entries = Files.newDirectoryStream(dir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
             Files.deleteIfExists(dir);
         }
     }
@@ -228,7 +232,9 @@ class SaveTransportTest {
             assertEquals(4, Files.size(real), "the symlink target must receive the output");
         } finally {
             if (Files.isSymbolicLink(link)) Files.delete(link);
-            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
+            try (var entries = Files.newDirectoryStream(dir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
             Files.deleteIfExists(dir);
         }
     }
@@ -322,8 +328,12 @@ class SaveTransportTest {
                         "successful publish must leave no staging file");
             }
         } finally {
-            for (Path p : Files.newDirectoryStream(linkDir)) Files.deleteIfExists(p);
-            for (Path p : Files.newDirectoryStream(realDir)) Files.deleteIfExists(p);
+            try (var entries = Files.newDirectoryStream(linkDir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
+            try (var entries = Files.newDirectoryStream(realDir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
             Files.deleteIfExists(linkDir);
             Files.deleteIfExists(realDir);
         }

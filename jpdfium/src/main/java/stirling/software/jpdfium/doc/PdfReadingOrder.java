@@ -175,9 +175,9 @@ public final class PdfReadingOrder {
     private static final class LineBlock {
         final List<TextLine> lines = new ArrayList<>();
         float minX = Float.MAX_VALUE;
-        float maxX = 0;
+        float maxX;
         float minY = Float.MAX_VALUE;
-        float maxY = 0;
+        float maxY;
         float lastY;
         int lineCount;
 

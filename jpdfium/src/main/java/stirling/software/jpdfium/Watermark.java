@@ -96,7 +96,7 @@ public final class Watermark {
         private float rotation = 45;
         private float opacity = 0.25f;
         private Position position = Position.CENTER;
-        private float margin = 0;
+        private float margin;
 
         private TextBuilder(String text) {
             this.text = text;
@@ -154,7 +154,7 @@ public final class Watermark {
         private final BufferedImage image;
         private float opacity = 0.15f;
         private Position position = Position.CENTER;
-        private float margin = 0;
+        private float margin;
 
         private float scale = 0.30f;
 

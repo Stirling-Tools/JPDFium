@@ -31,6 +31,7 @@ class PdfProcessPoolBenchmarkTest {
 
     @TempDir Path tmp;
 
+    @FunctionalInterface
     private interface Argv {
         List<String> make(Path src, Path out);
     }

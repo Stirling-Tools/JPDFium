@@ -106,7 +106,7 @@ class CancellationOwnershipTest {
                 Semaphore held = QpdfLib.acquireSlot();
                 try {
                     holderEntered.countDown();
-                    holderRelease.await(10, TimeUnit.SECONDS);
+                    assertTrue(holderRelease.await(10, TimeUnit.SECONDS), "holder release");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 } finally {

@@ -232,8 +232,8 @@ class PdfFontEmbedderTest {
     @Test
     void blankNormalizedFontNameIsRejected() {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
-        byte[] pdf = new byte[] {1};
-        byte[] font = new byte[] {1, 2, 3};
+        byte[] pdf = {1};
+        byte[] font = {1, 2, 3};
         for (String name : new String[] {"/", " / ", "  "}) {
             IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                     () -> PdfFontEmbedder.embed(pdf, Map.of(name, font)),

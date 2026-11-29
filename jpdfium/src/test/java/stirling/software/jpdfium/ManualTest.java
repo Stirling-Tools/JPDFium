@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p>
  * JVM args required: --enable-native-access=ALL-UNNAMED
  */
-public class ManualTest {
+class ManualTest {
 
     @Test
     void runManualSmokeTest() throws Exception {

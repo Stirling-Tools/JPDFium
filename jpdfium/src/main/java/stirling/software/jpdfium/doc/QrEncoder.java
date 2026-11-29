@@ -133,7 +133,7 @@ final class QrEncoder {
             case ALPHANUMERIC -> {
                 int n = text.length();
                 bits += (n / 2) * 11;
-                if (n % 2 == 1) bits += 6;
+                if ((n & 1) == 1) bits += 6;
                 yield bits;
             }
             case BYTE -> bits + utf8.length * 8;

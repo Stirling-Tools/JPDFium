@@ -32,7 +32,6 @@ import static stirling.software.jpdfium.redact.RedactTestPages.text;
  * Runs against the stub native library. Tests that state what real PDFium finds
  * in a page's own text probe for it first and skip when only the stub is loaded.
  */
-@SuppressWarnings({"PMD.AvoidDuplicateLiterals", "PMD.UseExplicitTypes"})
 class RedactionSessionTest {
 
     private static Path pdfPath() throws Exception {

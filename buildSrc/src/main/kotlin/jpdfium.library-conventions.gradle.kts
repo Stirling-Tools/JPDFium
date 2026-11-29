@@ -20,8 +20,7 @@ apply(plugin = "com.diffplug.spotless")
 // its own spotbugs core; keep it on a Java-25-capable version.
 spotbugs {
     toolVersion.set("4.9.8")
-    ignoreFailures.set(true)   // report now; tighten to fail-on-findings once the
-                               // baseline is cleaned up (see static-analysis.yml)
+    ignoreFailures.set(false)  // gate: the accepted-finding filter lives in config/spotbugs/excludes.xml
     effort.set(Effort.MAX)
     reportLevel.set(Confidence.MEDIUM)
     excludeFilter.set(rootProject.file("config/spotbugs/excludes.xml"))
@@ -64,7 +63,8 @@ tasks.withType<Checkstyle>().configureEach {
 pmd {
     toolVersion = "7.26.0"
     isConsoleOutput = true
-    isIgnoreFailures = true
+    isIgnoreFailures = false
+    maxFailures = 0
     ruleSets = emptyList()
     ruleSetFiles = files(rootProject.file("config/pmd/ruleset.xml"))
 }

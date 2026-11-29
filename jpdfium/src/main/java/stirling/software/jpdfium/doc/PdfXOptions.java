@@ -169,7 +169,7 @@ public final class PdfXOptions {
         private String info = "JPDFium PDF/X output intent";
         private boolean convertColors = true;
         private boolean convertImages = true;
-        private boolean convertForms = false;
+        private boolean convertForms;
         private boolean convertSpecialColors;
         private Map<String, byte[]> fontData;
         private boolean convertSpotColors;

@@ -91,9 +91,9 @@ public final class ProcessingMode {
     public static Builder builder() { return new Builder(); }
 
     public static final class Builder {
-        private boolean streaming = false;
+        private boolean streaming;
         private int parallelism = 1;
-        private int chunkSize = 0;
+        private int chunkSize;
         private int flushInterval = 50;
 
         private Builder() {}
