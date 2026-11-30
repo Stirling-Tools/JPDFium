@@ -36,9 +36,11 @@ public final class PdfRenderFuzzTarget {
                 return;
             }
             try (PdfPage page = document.page(0)) {
-                ImageFormat format = FORMATS[Math.floorMod(data[0], FORMATS.length)];
-                ColorType color = COLORS[Math.floorMod(data[1], COLORS.length)];
-                int dpi = 18 + Math.floorMod(data[2], 30);
+                // Trailing bytes pick the parameters; the leading %PDF header is constant.
+                int n = data.length;
+                ImageFormat format = FORMATS[Math.floorMod(data[n - 1], FORMATS.length)];
+                ColorType color = COLORS[Math.floorMod(data[n - 2], COLORS.length)];
+                int dpi = 18 + Math.floorMod(data[n - 3], 30);
 
                 page.renderToBytes(dpi, format, 70, color);
 

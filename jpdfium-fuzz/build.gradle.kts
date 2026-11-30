@@ -94,10 +94,11 @@ fun registerJazzerTask(
             "--instrumentation_includes=stirling.software.jpdfium.**",
             "--max_duration=$duration",
             "--reproducer_path=$fuzzDir/reproducers",
-            "-artifact_prefix=$fuzzDir/artifacts/",
-            corpusDir.get().asFile.absolutePath,
-            seedDir.get().asFile.absolutePath
+            "-artifact_prefix=$fuzzDir/artifacts/"
         )
+        // A fixed seed keeps the pull-request gate reproducible.
+        findProperty("jpdfium.fuzz.seed")?.let { args("-seed=$it") }
+        args(corpusDir.get().asFile.absolutePath, seedDir.get().asFile.absolutePath)
 
         jvmArgs(
             "--enable-native-access=ALL-UNNAMED",
