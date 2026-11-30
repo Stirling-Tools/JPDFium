@@ -111,6 +111,11 @@ publishing workflows, not library releases, so they are not listed here.
   `jpdfium.image.max_dimension`, and the new
   `jpdfium.image.max_frames` bound untrusted image input on the core path as
   well as in libvips.
+- Windows natives link their vcpkg dependencies statically into `jpdfium.dll`,
+  so each Windows natives jar ships about half as many DLLs (x64 32 to 16,
+  arm64 31 to 15). The Visual C++ runtime DLLs now ship as Microsoft's
+  unmodified signed files, and release builds Authenticode-sign the rest when
+  DigiCert KeyLocker credentials are configured.
 
 - Releases publish to https://maven.stirlingpdf.com first and are then mirrored
   to Maven Central. Add `maven("https://maven.stirlingpdf.com")` to your

@@ -29,13 +29,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -567,6 +565,7 @@ class PdfFontEmbedderTest {
     }
 
     /** Edits a generated fixture before it is embedded. */
+    @FunctionalInterface
     private interface PdfEdit {
         byte[] apply(byte[] pdf) throws Exception;
     }
@@ -894,7 +893,7 @@ class PdfFontEmbedderTest {
                 descriptor.setItem(COSName.TYPE, COSName.FONT_DESC);
                 descriptor.setName(COSName.FONT_NAME, baseFont);
                 descriptor.setInt(COSName.FLAGS, 32);
-                if (key.equals("F1")) {
+                if ("F1".equals(key)) {
                     descriptor.setItem(COSName.FONT_FILE2,
                             new PDStream(pdf, new ByteArrayInputStream(program)).getCOSObject());
                 }
@@ -1104,12 +1103,12 @@ class PdfFontEmbedderTest {
         assertFalse(result.embedded().contains("HeiseiMin-W3"),
                 "predefined-CMap CID fonts must not be substituted: " + result);
         assertTrue(result.statuses().stream().anyMatch(status ->
-                        status.baseName().equals("HeiseiMin-W3")
+                        "HeiseiMin-W3".equals(status.baseName())
                                 && status.reason().contains("CID encoding")),
                 "statuses: " + result.statuses());
         try (PdfDocument doc = PdfDocument.open(result.pdf())) {
             assertTrue(PdfFontAuditor.inventory(doc).stream().anyMatch(font ->
-                            font.baseName().equals("HeiseiMin-W3") && !font.embedded()),
+                            "HeiseiMin-W3".equals(font.baseName()) && !font.embedded()),
                     "the unsafe CID font must remain unembedded");
         }
     }
