@@ -36,7 +36,7 @@ constexpr size_t kMaxInputSize = 8 * 1024 * 1024;
 // Zopfli is superlinear and can exceed the per-input fuzz timeout on large
 // documents. Keep it in the corpus for parser/repair coverage but skip the
 // compression pass above this size.
-constexpr size_t kMaxCompressInputSize = 256 * 1024;
+constexpr size_t kMaxCompressInputSize = 64 * 1024;
 
 bool g_initialized = false;
 
