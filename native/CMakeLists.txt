@@ -825,6 +825,20 @@ if(JPDFIUM_BUILD_FUZZERS)
     else()
         target_link_libraries(jpdfium_lifecycle_fuzz PRIVATE jpdfium_stub)
     endif()
+
+    add_executable(jpdfium_codec_fuzz bridge/fuzz/jpdfium_codec_fuzz.cpp)
+    target_include_directories(jpdfium_codec_fuzz PRIVATE bridge/include)
+    target_compile_options(jpdfium_codec_fuzz PRIVATE -fsanitize=fuzzer,address,undefined
+                           -fno-omit-frame-pointer -g)
+    target_link_options(jpdfium_codec_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+    if(JPDFIUM_USE_PDFIUM)
+        target_link_libraries(jpdfium_codec_fuzz PRIVATE jpdfium)
+        if(PDFIUM_LINK_MODE STREQUAL "component")
+            target_link_options(jpdfium_codec_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
+        endif()
+    else()
+        target_link_libraries(jpdfium_codec_fuzz PRIVATE jpdfium_stub)
+    endif()
 endif()
 
 # Install target
