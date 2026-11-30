@@ -656,7 +656,34 @@ void clearNoViewAnnotations(FPDF_PAGE page) {
     }
 }
 
+// FPDFPage_Flatten dereferences widget appearance objects without checking
+// them. A damaged /AP dictionary (for example empty /D, /N and /R entries)
+// crashes inside CPDF_Object::AsStream. Reject that input before handing it to
+// PDFium; the Java layer performs the same check before calling this entry
+// point.
+bool widgetsHaveUsableAppearance(FPDF_PAGE page) {
+    const int count = FPDFPage_GetAnnotCount(page);
+    for (int i = 0; i < count; ++i) {
+        FPDF_ANNOTATION annot = FPDFPage_GetAnnot(page, i);
+        if (!annot) return false;
+        const int subtype = FPDFAnnot_GetSubtype(annot);
+        if (subtype == FPDF_ANNOT_WIDGET || subtype == FPDF_ANNOT_XFAWIDGET) {
+            const unsigned long apLen = FPDFAnnot_GetAP(
+                annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr, 0);
+            // Includes the UTF-16 NUL terminator; no normal appearance is 2,
+            // malformed /AP data is 0.
+            if (apLen <= 2) {
+                FPDFPage_CloseAnnot(annot);
+                return false;
+            }
+        }
+        FPDFPage_CloseAnnot(annot);
+    }
+    return true;
+}
+
 int flattenPage(FPDF_PAGE page, bool displayOnly) {
+    if (!widgetsHaveUsableAppearance(page)) return FLATTEN_FAIL;
     if (displayOnly) {
         // Annotations mode bakes every markup, including no-view annotations.
         clearNoViewAnnotations(page);
