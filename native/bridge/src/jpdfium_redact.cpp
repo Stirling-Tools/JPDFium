@@ -661,12 +661,21 @@ void clearNoViewAnnotations(FPDF_PAGE page) {
     }
 }
 
-// FPDFPage_Flatten dereferences widget appearance objects without checking
-// them. A damaged /AP dictionary (for example empty /D, /N and /R entries)
-// crashes inside CPDF_Object::AsStream. Widgets without /AP are skipped
-// safely, so only inspect widgets that have one: FPDFAnnot_GetAP returns
-// 0 for malformed data, 2 when no usable normal appearance exists, and a
-// larger UTF-16 length for a usable appearance name.
+// Pages without an /AP entry never reach FPDFPage_Flatten's unchecked dereference.
+bool pageHasAppearances(FPDF_PAGE page) {
+    const int count = FPDFPage_GetAnnotCount(page);
+    for (int i = 0; i < count; ++i) {
+        FPDF_ANNOTATION annot = FPDFPage_GetAnnot(page, i);
+        if (!annot) return true;
+        const bool hasAP = FPDFAnnot_HasKey(annot, "AP") != 0;
+        FPDFPage_CloseAnnot(annot);
+        if (hasAP) return true;
+    }
+    return false;
+}
+
+#ifndef JPDFIUM_HAS_QPDF
+// Without qpdf, fail closed on widgets whose normal appearance PDFium cannot read.
 bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     const int count = FPDFPage_GetAnnotCount(page);
     for (int i = 0; i < count; ++i) {
@@ -687,6 +696,7 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     }
     return false;
 }
+#endif
 
 #ifdef JPDFIUM_HAS_QPDF
 namespace {
@@ -722,48 +732,69 @@ bool appearanceValueSafe(QPDFObjectHandle value) {
     return true;
 }
 
-// PDFium's FPDFPage_Flatten dereferences annotation appearance streams without
-// a null check. Reject documents whose /AP structure qpdf cannot validate
-// before handing them to the PDFium flattener.
-bool annotationsHaveSafeAppearance(FPDF_DOCUMENT doc, int32_t pageIndex) {
-    if (!doc || pageIndex < 0) return false;
+bool pageAppearanceSafe(QPDFObjectHandle const& page) {
+    QPDFObjectHandle annots = page.getKey("/Annots");
+    if (!annots.isArray()) return true;
+    for (const QPDFObjectHandle& annot : annots.getArrayAsVector()) {
+        if (!annot.isDictionary() || !annot.hasKey("/AP")) continue;
+        QPDFObjectHandle ap = annot.getKey("/AP");
+        if (!ap.isDictionary()) return false;
+        for (const char* key : {"/N", "/R", "/D"}) {
+            if (ap.hasKey(key) && !appearanceValueSafe(ap.getKey(key))) return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+// PDFium's FPDFPage_Flatten dereferences appearance streams without a null
+// check. One save and qpdf parse yields the safe/unsafe verdict for every page.
+std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
     std::vector<uint8_t> bytes;
-    if (!saveFpdfBytes(doc, bytes) || bytes.empty()) return false;
+    if (!doc || !saveFpdfBytes(doc, bytes) || bytes.empty()) return std::nullopt;
     try {
         QPDF pdf;
         pdf.setSuppressWarnings(true);
         pdf.setAttemptRecovery(true);
         pdf.processMemoryFile("jpdfium-flatten-guard", reinterpret_cast<const char*>(bytes.data()),
                               bytes.size());
-        const std::vector<QPDFObjectHandle> pages = pdf.getAllPages();
-        if (pageIndex >= static_cast<int32_t>(pages.size())) return false;
-        QPDFObjectHandle annots = pages[static_cast<size_t>(pageIndex)].getKey("/Annots");
-        if (!annots.isArray()) return true;
-        for (const QPDFObjectHandle& entry : annots.getArrayAsVector()) {
-            QPDFObjectHandle annot = entry;
-            if (!annot.isDictionary() || !annot.hasKey("/AP")) continue;
-            QPDFObjectHandle ap = annot.getKey("/AP");
-            if (!ap.isDictionary()) return false;
-            for (const char* key : {"/N", "/R", "/D"}) {
-                if (!ap.hasKey(key)) continue;
-                if (!appearanceValueSafe(ap.getKey(key))) return false;
-            }
-        }
-        return true;
+        std::vector<bool> safe;
+        for (const QPDFObjectHandle& page : pdf.getAllPages())
+            safe.push_back(pageAppearanceSafe(page));
+        return safe;
     } catch (...) {
-        return false;
+        return std::nullopt;
     }
 }
-
-}  // namespace
 #endif
 
-int flattenPage(FPDF_PAGE page, bool displayOnly, const std::shared_ptr<DocCore>& core,
-                int32_t pageIndex) {
-    if (widgetsHaveMalformedAppearance(page)) return FLATTEN_FAIL;
+// Verdicts are computed lazily, once per flatten call, and only for pages with /AP.
+struct AppearanceGuard {
+    FPDF_DOCUMENT doc;
 #ifdef JPDFIUM_HAS_QPDF
-    if (core && !annotationsHaveSafeAppearance(core->doc, pageIndex)) return FLATTEN_FAIL;
+    bool computed = false;
+    std::optional<std::vector<bool>> safe;
 #endif
+
+    bool allows(FPDF_PAGE page, int32_t pageIndex) {
+        if (!pageHasAppearances(page)) return true;
+#ifdef JPDFIUM_HAS_QPDF
+        if (!computed) {
+            safe = appearanceSafePages(doc);
+            computed = true;
+        }
+        return safe && pageIndex >= 0 && size_t(pageIndex) < safe->size() &&
+               (*safe)[size_t(pageIndex)];
+#else
+        (void)pageIndex;
+        return !widgetsHaveMalformedAppearance(page);
+#endif
+    }
+};
+
+int flattenPage(FPDF_PAGE page, bool displayOnly, AppearanceGuard& guard, int32_t pageIndex) {
+    if (!guard.allows(page, pageIndex)) return FLATTEN_FAIL;
 
     if (displayOnly) {
         // Annotations mode bakes every markup, including no-view annotations.
@@ -780,14 +811,16 @@ int flattenPage(FPDF_PAGE page, bool displayOnly, const std::shared_ptr<DocCore>
 int32_t jpdfium_page_flatten(int64_t page) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    const int rc = flattenPage(pw->page, false, pw->core, pw->pageIndex);
+    AppearanceGuard guard{pw->core ? pw->core->doc : nullptr};
+    const int rc = flattenPage(pw->page, false, guard, pw->pageIndex);
     return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
 }
 
 int32_t jpdfium_page_flatten_display(int64_t page) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    const int rc = flattenPage(pw->page, true, pw->core, pw->pageIndex);
+    AppearanceGuard guard{pw->core ? pw->core->doc : nullptr};
+    const int rc = flattenPage(pw->page, true, guard, pw->pageIndex);
     return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
 }
 
@@ -795,6 +828,7 @@ int32_t flattenDocument(int64_t docHandle, bool displayOnly) {
     DocWrapper* w = decodeDoc(docHandle);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     const int pages = FPDF_GetPageCount(w->core->doc);
+    AppearanceGuard guard{w->core->doc};
     bool failed = false;
     for (int i = 0; i < pages; ++i) {
         FPDF_PAGE page = FPDF_LoadPage(w->core->doc, i);
@@ -802,7 +836,7 @@ int32_t flattenDocument(int64_t docHandle, bool displayOnly) {
             failed = true;
             continue;
         }
-        const int rc = flattenPage(page, displayOnly, w->core, i);
+        const int rc = flattenPage(page, displayOnly, guard, i);
         FPDF_ClosePage(page);
         if (rc != FLATTEN_SUCCESS && rc != FLATTEN_NOTHINGTODO) failed = true;
     }

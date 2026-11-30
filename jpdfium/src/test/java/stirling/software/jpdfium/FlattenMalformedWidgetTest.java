@@ -1,12 +1,24 @@
 package stirling.software.jpdfium;
 
+import org.apache.pdfbox.cos.COSArray;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSInteger;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,5 +45,58 @@ class FlattenMalformedWidgetTest {
                 }
             }
         }
+    }
+
+    @Test
+    void flattenAcceptsEmptyOffAppearance() throws Exception {
+        try (PdfDocument doc = PdfDocument.open(uncheckedCheckbox())) {
+            assertDoesNotThrow(() -> doc.flatten());
+        }
+        try (PdfDocument doc = PdfDocument.open(uncheckedCheckbox());
+                PdfPage page = doc.page(0)) {
+            assertDoesNotThrow(() -> page.flatten());
+        }
+    }
+
+    /** An unchecked checkbox whose /Off appearance stream is empty, as many producers write it. */
+    private static byte[] uncheckedCheckbox() throws Exception {
+        try (PDDocument pdf = new PDDocument()) {
+            PDPage page = new PDPage();
+            pdf.addPage(page);
+            COSDictionary states = new COSDictionary();
+            states.setItem(COSName.getPDFName("Off"), stream(""));
+            states.setItem(COSName.getPDFName("Yes"), stream("0 0 m 10 10 l S"));
+            COSDictionary ap = new COSDictionary();
+            ap.setItem(COSName.N, states);
+            COSDictionary widget = new COSDictionary();
+            widget.setItem(COSName.TYPE, COSName.ANNOT);
+            widget.setItem(COSName.SUBTYPE, COSName.WIDGET);
+            widget.setItem(COSName.FT, COSName.BTN);
+            widget.setString(COSName.T, "box");
+            widget.setItem(COSName.AS, COSName.getPDFName("Off"));
+            widget.setItem(COSName.RECT, new COSArray(List.of(
+                    COSInteger.get(10), COSInteger.get(10),
+                    COSInteger.get(30), COSInteger.get(30))));
+            widget.setItem(COSName.AP, ap);
+            COSArray annots = new COSArray();
+            annots.add(widget);
+            page.getCOSObject().setItem(COSName.ANNOTS, annots);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    private static COSStream stream(String content) throws Exception {
+        COSStream stream = new COSStream();
+        stream.setItem(COSName.TYPE, COSName.XOBJECT);
+        stream.setItem(COSName.SUBTYPE, COSName.FORM);
+        stream.setItem(COSName.BBOX, new COSArray(List.of(
+                COSInteger.get(0), COSInteger.get(0),
+                COSInteger.get(20), COSInteger.get(20))));
+        try (OutputStream out = stream.createOutputStream()) {
+            out.write(content.getBytes(StandardCharsets.US_ASCII));
+        }
+        return stream;
     }
 }
