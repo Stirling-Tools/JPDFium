@@ -661,19 +661,6 @@ void clearNoViewAnnotations(FPDF_PAGE page) {
     }
 }
 
-// Pages without an /AP entry never reach FPDFPage_Flatten's unchecked dereference.
-bool pageHasAppearances(FPDF_PAGE page) {
-    const int count = FPDFPage_GetAnnotCount(page);
-    for (int i = 0; i < count; ++i) {
-        FPDF_ANNOTATION annot = FPDFPage_GetAnnot(page, i);
-        if (!annot) return true;
-        const bool hasAP = FPDFAnnot_HasKey(annot, "AP") != 0;
-        FPDFPage_CloseAnnot(annot);
-        if (hasAP) return true;
-    }
-    return false;
-}
-
 #ifndef JPDFIUM_HAS_QPDF
 // Without qpdf, fail closed on widgets whose normal appearance PDFium cannot read.
 bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
@@ -780,8 +767,8 @@ struct AppearanceGuard {
     explicit AppearanceGuard(FPDF_DOCUMENT document) : doc(document) {}
 
     bool allows(FPDF_PAGE page, int32_t pageIndex) {
-        if (!pageHasAppearances(page)) return true;
 #ifdef JPDFIUM_HAS_QPDF
+        (void)page;
         if (!computed) {
             safe = appearanceSafePages(doc);
             computed = true;
