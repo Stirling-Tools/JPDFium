@@ -777,6 +777,8 @@ struct AppearanceGuard {
     std::optional<std::vector<bool>> safe;
 #endif
 
+    explicit AppearanceGuard(FPDF_DOCUMENT document) : doc(document) {}
+
     bool allows(FPDF_PAGE page, int32_t pageIndex) {
         if (!pageHasAppearances(page)) return true;
 #ifdef JPDFIUM_HAS_QPDF
@@ -811,7 +813,7 @@ int flattenPage(FPDF_PAGE page, bool displayOnly, AppearanceGuard& guard, int32_
 int32_t jpdfium_page_flatten(int64_t page) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    AppearanceGuard guard{pw->core ? pw->core->doc : nullptr};
+    AppearanceGuard guard(pw->core ? pw->core->doc : nullptr);
     const int rc = flattenPage(pw->page, false, guard, pw->pageIndex);
     return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
 }
@@ -819,7 +821,7 @@ int32_t jpdfium_page_flatten(int64_t page) noexcept {
 int32_t jpdfium_page_flatten_display(int64_t page) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    AppearanceGuard guard{pw->core ? pw->core->doc : nullptr};
+    AppearanceGuard guard(pw->core ? pw->core->doc : nullptr);
     const int rc = flattenPage(pw->page, true, guard, pw->pageIndex);
     return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
 }
@@ -828,7 +830,7 @@ int32_t flattenDocument(int64_t docHandle, bool displayOnly) {
     DocWrapper* w = decodeDoc(docHandle);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     const int pages = FPDF_GetPageCount(w->core->doc);
-    AppearanceGuard guard{w->core->doc};
+    AppearanceGuard guard(w->core->doc);
     bool failed = false;
     for (int i = 0; i < pages; ++i) {
         FPDF_PAGE page = FPDF_LoadPage(w->core->doc, i);
