@@ -85,11 +85,6 @@ public final class PdfPage implements AutoCloseable {
         return ownerEpoch != ownerDoc.structureEpoch();
     }
 
-    /** Native handle for owner-side cleanup tracking. */
-    long nativeHandleForTracking() {
-        return handle;
-    }
-
     /**
      * Returns the zero-based index of this page within its parent document.
      */
@@ -1593,8 +1588,6 @@ public final class PdfPage implements AutoCloseable {
                     t.addSuppressed(sessionFailure);
                 }
                 throw new JPDFiumException("page close failed", t);
-            } finally {
-                ownerDoc.pageClosed(this);
             }
             if (sessionFailure != null) {
                 NativeRuntime.rethrowFatal(sessionFailure);
