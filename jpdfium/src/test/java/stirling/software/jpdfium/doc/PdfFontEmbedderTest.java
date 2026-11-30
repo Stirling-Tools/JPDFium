@@ -432,6 +432,7 @@ class PdfFontEmbedderTest {
                 {"F5", "u110000"},
                 {"F6", "u0041"},
                 {"F7", ".notdef"},
+                {"F8", "u004a"},
         };
         byte[] input;
         try (PDDocument pdf = new PDDocument()) {
@@ -466,6 +467,7 @@ class PdfFontEmbedderTest {
             float outOfRange = resources.getFont(COSName.getPDFName("F5")).getWidth(0xE9);
             float codeA = resources.getFont(COSName.getPDFName("F6")).getWidth(0xE9);
             float notdef = resources.getFont(COSName.getPDFName("F7")).getWidth(0xE9);
+            float lowercase = resources.getFont(COSName.getPDFName("F8")).getWidth(0xE9);
             assertTrue(eacute > 0, "resolved eacute must have a positive width");
             assertNotEquals(eacute, unknown,
                     "Adobe glyph names must resolve through Unicode, not fall back to .notdef");
@@ -473,6 +475,7 @@ class PdfFontEmbedderTest {
             assertEquals(uniA, codeA, "u0041 must resolve the same glyph as uni0041");
             assertEquals(notdef, badUni, "uni41Z1 is not a valid glyph name");
             assertEquals(notdef, outOfRange, "u110000 is outside Unicode");
+            assertEquals(notdef, lowercase, "the uXXXX form requires uppercase hex digits");
             assertNotEquals(uniA, badUni);
             assertNotEquals(codeA, outOfRange);
         }
