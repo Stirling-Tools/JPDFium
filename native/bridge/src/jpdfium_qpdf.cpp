@@ -1774,13 +1774,14 @@ FT_UInt glyphForName(FT_Face face, std::string const& name) {
     if (FT_HAS_GLYPH_NAMES(face)) {
         if (FT_UInt gid = FT_Get_Name_Index(face, name.c_str())) return gid;
     }
-    auto hexValue = [](std::string const& text) -> uint32_t {
+    // The AGL uXXXX form requires uppercase digits; uniXXXX keeps its old leniency.
+    auto hexValue = [](std::string const& text, bool lowercase) -> uint32_t {
         uint32_t value = 0;
         for (char c : text) {
-            int digit = c >= '0' && c <= '9'   ? c - '0'
-                        : c >= 'A' && c <= 'F' ? c - 'A' + 10
-                        : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                                               : -1;
+            int digit = -1;
+            if (c >= '0' && c <= '9') digit = c - '0';
+            if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+            if (lowercase && c >= 'a' && c <= 'f') digit = c - 'a' + 10;
             if (digit < 0) return 0;
             value = (value << 4) | static_cast<uint32_t>(digit);
         }
@@ -1788,9 +1789,9 @@ FT_UInt glyphForName(FT_Face face, std::string const& name) {
     };
     uint32_t u = 0;
     if (name.size() == 7 && name.starts_with("uni")) {
-        u = hexValue(name.substr(3));
+        u = hexValue(name.substr(3), true);
     } else if (name.size() >= 5 && name.size() <= 7 && name[0] == 'u' && !name.starts_with("uni")) {
-        u = hexValue(name.substr(1));
+        u = hexValue(name.substr(1), false);
         if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) u = 0;
     } else if (name.size() == 1) {
         u = static_cast<uint8_t>(name[0]);
