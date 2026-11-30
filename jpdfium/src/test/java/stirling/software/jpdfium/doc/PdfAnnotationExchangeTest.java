@@ -14,6 +14,7 @@ import java.util.Set;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -167,6 +168,33 @@ class PdfAnnotationExchangeTest {
             String after = PdfAnnotationExchange.exportFormXfdf(doc);
             assertTrue(after.contains("<value>Ada</value>"), after);
             assertTrue(after.contains("<value>Lovelace</value>"), after);
+        } finally {
+            Files.deleteIfExists(target);
+        }
+    }
+
+    @Test
+    void importFormXfdfKeepsEmptyFieldsOwnValue() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "XFDF form import requires full PDFium");
+        Path target = loadResource("/pdfs/general/all_form_fields.pdf");
+        try (PdfDocument doc = PdfDocument.open(target)) {
+            String xfdf = """
+                    <xfdf xmlns="http://ns.adobe.com/xfdf/">
+                      <fields>
+                        <field name="firstName"></field>
+                        <field name="outer"><field name="lastName"><value>Nested</value></field></field>
+                        <field name="lastName"><value>Lovelace</value></field>
+                      </fields>
+                    </xfdf>
+                    """;
+            PdfAnnotationExchange.ImportResult result =
+                    PdfAnnotationExchange.importFormXfdf(doc, xfdf);
+
+            assertEquals(1, result.fieldsImported(), "only lastName should fill: " + result.warnings());
+            assertTrue(String.join(" ", result.warnings()).contains("outer.lastName"), result.warnings().toString());
+            String after = PdfAnnotationExchange.exportFormXfdf(doc);
+            assertTrue(after.contains("<value>Lovelace</value>"), after);
+            assertFalse(after.contains("name=\"firstName\">\n      <value>Lovelace"), after);
         } finally {
             Files.deleteIfExists(target);
         }
