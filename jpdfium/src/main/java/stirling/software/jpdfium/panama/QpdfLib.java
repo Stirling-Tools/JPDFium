@@ -162,18 +162,22 @@ public final class QpdfLib {
         }
     }
 
-    /** Single-font form of {@link #embedFonts}, embedding into every font named {@code baseFont}. */
+    /** Single-font form of {@link #embedFonts}, replacing the embedded program of every font named {@code baseFont}. */
     public static byte[] replaceFontStream(byte[] input, String baseFont, byte[] fontData) {
         if (input == null || input.length == 0 || baseFont == null || baseFont.isBlank()
                 || fontData == null || fontData.length == 0) {
             return null;
         }
-        byte[] out = embedFonts(input, Map.of(baseFont, fontData), false);
+        byte[] out = embedFonts(input, Map.of(baseFont, fontData), -1);
         if (out == null) throw new JPDFiumException("no font matching /BaseFont " + baseFont);
         return out;
     }
 
     public static byte[] embedFonts(byte[] input, Map<String, byte[]> fonts, boolean onlyMissing) {
+        return embedFonts(input, fonts, onlyMissing ? 1 : 0);
+    }
+
+    private static byte[] embedFonts(byte[] input, Map<String, byte[]> fonts, int mode) {
         if (EMBED_FONTS_HANDLE == null) throw new JPDFiumException("font embedding requires native qpdf support");
         Semaphore held = acquireSlotOrThrow("font embedding");
         try (QpdfCall call = new QpdfCall()) {
@@ -186,7 +190,7 @@ public final class QpdfLib {
                 lens.setAtIndex(JAVA_LONG, i++, e.getValue().length);
             }
             int rc = (int) EMBED_FONTS_HANDLE.invokeExact(call.copyBytes(input), (long) input.length, n,
-                    names, data, lens, onlyMissing ? 1 : 0, call.outPtr, call.outLen);
+                    names, data, lens, mode, call.outPtr, call.outLen);
             if (rc == 0) return call.copyAndFree("qpdfEmbedFonts");
             if (rc == 1) return null;
             throw new JPDFiumException(switch (rc) {
