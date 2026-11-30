@@ -121,7 +121,7 @@ The musl modules are experimental. They are packaged only when the Alpine PDFium
 
 The `jpdfium` artifact does **not** publish a platform native dependency, so declare only the module for your target platform (as in the example above); this keeps other platforms out of your dependency graph and image.
 
-Verify that your runtime classpath, application distribution, or container includes the required modules. If none is present, the loader also tries `System.loadLibrary("jpdfium")`; without a compatible system library it fails with `NativeNotFoundException` unless runtime downloading is enabled.
+Verify that your runtime classpath, application distribution, or container includes the required modules. If none is present, the loader downloads the module when runtime downloading is enabled, then falls back to `System.loadLibrary("jpdfium")`; without a compatible system library it fails with `NativeNotFoundException`.
 
 Optional: `com.stirling:jpdfium-vips` with a matching `jpdfium-natives-vips-<platform>` adds those image formats. Bundled vips natives are published for Linux (glibc), macOS, and Windows. FreeBSD x64 is prebuild-only until its asset is pinned for release.
 
