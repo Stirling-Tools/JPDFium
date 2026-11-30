@@ -548,6 +548,10 @@ int32_t applyDocumentOptions(QPDF& pdf, const OptimizeOptions& options) {
 
 // Shared writer setup; QDF defaults are applied before explicit flags.
 void configureWriter(QPDFWriter& w, const OptimizeOptions& options, int32_t jbig2Replaced = 0) {
+    // PDF/A 6.1.7.1-2 requires an EOL before the endstream keyword. qpdf's
+    // default omits it on generated streams (recompressed content, object
+    // streams), so a conformant input can leave this route nonconformant.
+    w.setNewlineBeforeEndstream(true);
     if (options.flags & JPDFIUM_QPDF_QDF) {
         w.setQDFMode(true);
         w.setPreserveEncryption(false);
@@ -1008,6 +1012,9 @@ void configureAssembledWriter(QPDFWriter& w) {
     w.setObjectStreamMode(qpdf_o_generate);
     w.setCompressStreams(false);
     w.setDecodeLevel(qpdf_dl_none);
+    // Merge and extract are qpdf rewrites too; PDF/A 6.1.7.1-2 requires the
+    // EOL before endstream on every stream they copy or generate.
+    w.setNewlineBeforeEndstream(true);
 }
 
 QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int32_t count) {
@@ -2526,6 +2533,10 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
         QPDFWriter writer{*qpdf};
         writer.setCompressStreams(true);
         writer.setDecodeLevel(qpdf_dl_none);
+        // PDF/A 6.1.7.1-2 requires an EOL before endstream. qpdf's default
+        // omits it on some generated streams, which made a valid PDF/A-2u
+        // input fail after font embedding.
+        writer.setNewlineBeforeEndstream(true);
         if (openType) writer.setMinimumPDFVersion("1.6");
         if (out) {
             writer.setOutputFile("font-out", out, false);
