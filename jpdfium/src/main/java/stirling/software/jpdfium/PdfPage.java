@@ -1187,6 +1187,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void flatten() {
         ensureOpen();
+        requireFlattenableWidgets();
         JpdfiumLib.pageFlatten(handle);
         ownerDoc.markContentModified();
     }
@@ -1194,8 +1195,16 @@ public final class PdfPage implements AutoCloseable {
     /** Bake the annotations a viewer draws, leaving no-view markup out. */
     void flattenForDisplay() {
         ensureOpen();
+        requireFlattenableWidgets();
         JpdfiumLib.pageFlattenDisplay(handle);
         ownerDoc.markContentModified();
+    }
+
+    private void requireFlattenableWidgets() {
+        if (!PdfAnnotations.widgetsHaveUsableAppearance(rawHandleForRead())) {
+            throw new JPDFiumException(
+                    "Cannot flatten: a widget annotation has no usable normal appearance stream");
+        }
     }
 
     /**

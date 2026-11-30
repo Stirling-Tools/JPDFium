@@ -33,6 +33,10 @@ namespace {
 
 // Keep fuzz inputs bounded: huge PDFs make save/render too slow to be useful.
 constexpr size_t kMaxInputSize = 8 * 1024 * 1024;
+// Zopfli is superlinear and can exceed the per-input fuzz timeout on large
+// documents. Keep it in the corpus for parser/repair coverage but skip the
+// compression pass above this size.
+constexpr size_t kMaxCompressInputSize = 256 * 1024;
 
 bool g_initialized = false;
 
@@ -90,10 +94,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         jpdfium_rust_repair_lopdf(data, static_cast<int64_t>(size), &out, &outLen);
         freeBuffer(out);
 
-        out = nullptr;
-        outLen = 0;
-        jpdfium_rust_compress_pdf(data, static_cast<int64_t>(size), &out, &outLen, 5);
-        freeBuffer(out);
+        if (size <= kMaxCompressInputSize) {
+            out = nullptr;
+            outLen = 0;
+            jpdfium_rust_compress_pdf(data, static_cast<int64_t>(size), &out, &outLen, 5);
+            freeBuffer(out);
+        }
     }
 
     int64_t doc = 0;

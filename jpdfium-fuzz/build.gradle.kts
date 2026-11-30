@@ -175,3 +175,20 @@ registerJazzerTask(
     imageSeedDir,
     imageCorpusDir
 )
+
+// Local triage helper: replay every file in a corpus directory through the
+// edit target and print the active file before each call. A native crash
+// leaves the offending file name as the last RUN line.
+tasks.register<JavaExec>("replayPdfEdit") {
+    group = "verification"
+    description = "Replay a Jazzer PDF corpus through PdfEditFuzzTarget"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("stirling.software.jpdfium.fuzz.CorpusReplay")
+    args(layout.buildDirectory.dir("fuzz/corpus/pdfs").get().asFile.absolutePath)
+    jvmArgs(
+        "--enable-native-access=ALL-UNNAMED",
+        "-Djava.awt.headless=true",
+        "-Djpdfium.maxRenderPixels=1000000",
+        "-Xmx2g"
+    )
+}
