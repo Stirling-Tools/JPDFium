@@ -50,7 +50,9 @@ public final class PdfSplit {
     /** Mutable counters; reset via {@link #resetCounters}. */
     public static final class SplitCounters {
 
-        private SplitCounters() {}
+        /** @deprecated use {@link PdfSplit#COUNTERS}; kept public for binary compatibility. */
+        @Deprecated(since = "1.3.3", forRemoval = true)
+        public SplitCounters() {}
         public final AtomicLong sourceSerializations = new AtomicLong();
         public final AtomicLong sourceLoads = new AtomicLong();
         public final AtomicLong outputWrites = new AtomicLong();

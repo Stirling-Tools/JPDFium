@@ -62,6 +62,12 @@ public final class PdfImageExtractor {
         return Collections.unmodifiableList(images);
     }
 
+    /** @deprecated the document handle is unused; use {@link #stats(MemorySegment)}. */
+    @Deprecated(since = "1.3.3", forRemoval = true)
+    public static ImageStats stats(MemorySegment rawDoc, MemorySegment rawPage) {
+        return stats(rawPage);
+    }
+
     /**
      * Get image statistics for a page without extracting pixel data.
      */
