@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
@@ -84,7 +85,7 @@ public final class PdfFontEmbedder {
     /** Outcome of the file-backed embedding pass. */
     public record FileResult(List<String> embedded, List<String> unresolved) {}
 
-    private record Face(
+    record Face(
             Path path,
             String resource,
             int offset,
@@ -589,6 +590,35 @@ public final class PdfFontEmbedder {
             for (Path file : files.stream().sorted().toList()) indexFile(file, index);
         }
         if (!bundledFirst) bundledFaces().forEach(index::putIfAbsent);
+        return index;
+    }
+
+    static Map<String, Face> parseBundledManifest(String manifest) {
+        Map<String, Face> index = new HashMap<>();
+        try (BufferedReader reader = new BufferedReader(new StringReader(manifest))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                String[] columns = line.split("\t", 3);
+                if (columns.length < 2) continue;
+                String resource = columns[0].trim();
+                String postScriptName = columns[1].trim();
+                if (resource.isEmpty() || postScriptName.isEmpty()) continue;
+                int fsType = -1;
+                if (columns.length > 2) {
+                    try {
+                        fsType = Integer.parseInt(columns[2].trim());
+                    } catch (NumberFormatException malformed) {
+                        // A malformed durability hint means "unknown", not a broken pack.
+                    }
+                }
+                index.putIfAbsent(
+                        key(postScriptName),
+                        new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, true, fsType));
+            }
+        } catch (IOException impossible) {
+            throw new AssertionError(impossible);
+        }
         return index;
     }
 
