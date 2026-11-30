@@ -217,6 +217,9 @@ publishing workflows, not library releases, so they are not listed here.
 - Redaction drops `/ActualText`, `/Alt` and `/E` from the marked content and
   structure elements of content it removes or cuts, so a region redaction no
   longer leaves the removed text readable there.
+- QPDF rewrites now write an end-of-line marker before every `endstream`, as
+  ISO 19005 (PDF/A) 6.1.7.1-2 requires. Recompressed content and regenerated
+  font streams no longer make a conformant PDF/A document fail validation.
 
 - The bundled `JPDFiumCompactCmyk.icc` fallback is now generated only from the
   CC0 `CGATS001Compat-v2-micro.icc` measurements. Its B2A table inverts the same
