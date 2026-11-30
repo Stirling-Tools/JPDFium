@@ -106,6 +106,12 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- ImageIO decoding now checks declared dimensions and frame count before
+  allocating the raster. `jpdfium.image.max_pixels`,
+  `jpdfium.image.max_dimension`, and the new
+  `jpdfium.image.max_frames` bound untrusted image input on the core path as
+  well as in libvips.
+
 - Releases publish to https://maven.stirlingpdf.com first and are then mirrored
   to Maven Central. Add `maven("https://maven.stirlingpdf.com")` to your
   repositories to get a release as soon as it is out; earlier releases are there

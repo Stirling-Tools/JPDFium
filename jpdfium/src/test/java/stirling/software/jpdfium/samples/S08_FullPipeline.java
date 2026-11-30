@@ -23,7 +23,7 @@ import java.util.List;
  * <p>Validates the composability of the core API primitives. This demonstrates the
  * capability to sequentially chain non-destructive inspection, targeted search,
  * stream-level modification, and output generation within a single document lifecycle,
- * serving as a reference architecture for comprehensive document processing pipelines.
+ * serving as a reference for document processing pipelines.
  * <ol>
  *   <li>Inspect: page sizes, text stats</li>
  *   <li>Search: confirm target text exists before redacting</li>

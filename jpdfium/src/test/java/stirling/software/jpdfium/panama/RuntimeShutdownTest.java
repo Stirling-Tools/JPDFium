@@ -3,6 +3,7 @@ package stirling.software.jpdfium.panama;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
+import stirling.software.jpdfium.TestResources;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 import java.util.Objects;
@@ -31,8 +32,7 @@ class RuntimeShutdownTest {
 
     @Test
     void shutdownRefusesWithOpenDocument() throws Exception {
-        byte[] pdf = Objects.requireNonNull(RuntimeShutdownTest.class.getResourceAsStream(
-                "/pdfs/general/minimal.pdf")).readAllBytes();
+        byte[] pdf = TestResources.read(RuntimeShutdownTest.class, "/pdfs/general/minimal.pdf");
         PdfiumRuntime.LiveResources before = PdfiumRuntime.liveResources();
         long doc = JpdfiumLib.docOpenBytes(pdf);
         final long opened = doc;

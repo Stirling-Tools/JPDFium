@@ -41,7 +41,7 @@ class VisualRedactTest {
     private static final int DPI = 150;
 
     /**
-     * Per-channel pixel difference below which we consider a pixel unchanged.
+     * Per-channel pixel difference below which a pixel is considered unchanged.
      * Anti-aliasing on region boundaries can cause 1-2 LSB differences; allow up to 4
      * to avoid false positives while still catching real corruption.
      */
@@ -91,8 +91,10 @@ class VisualRedactTest {
         int ssnStart = findSubsequence(charsBefore, ssnCodepoints);
         assertTrue(ssnStart >= 0, "SSN not found in minimal.pdf char list");
 
-        double minL = Double.MAX_VALUE, maxR = Double.MIN_VALUE;
-        double minB = Double.MAX_VALUE, maxT = Double.MIN_VALUE;
+        double minL = Double.MAX_VALUE;
+        double maxR = Double.MIN_VALUE;
+        double minB = Double.MAX_VALUE;
+        double maxT = Double.MIN_VALUE;
 
         for (int i = ssnStart; i < ssnStart + ssnCodepoints.size(); i++) {
             CharPositionFidelityTest.CharPos cp = charsBefore.get(i);
@@ -212,7 +214,7 @@ class VisualRedactTest {
         int skipped = 0;
 
         for (Path pdf : corpus) {
-            String name = pdf.getFileName().toString().replace(".pdf", "");
+            String name = TestResources.fileName(pdf).replace(".pdf", "");
 
             // Exercises the full in-memory round-trip via open, save bytes, and reopen.
             byte[] roundTripped;

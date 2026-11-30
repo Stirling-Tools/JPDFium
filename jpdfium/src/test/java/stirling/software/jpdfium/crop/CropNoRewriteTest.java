@@ -40,7 +40,8 @@ class CropNoRewriteTest {
         byte[] input = CropTestPdfGenerator.textGridPdf();
         byte[] before = contentStream(input, 0);
 
-        float w, h;
+        float w;
+        float h;
         try (PdfDocument doc = PdfDocument.open(input); PdfPage page = doc.page(0)) {
             w = page.size().width();
             h = page.size().height();

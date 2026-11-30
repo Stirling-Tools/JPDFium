@@ -125,7 +125,8 @@ class PdfAnnotationBuilderTest {
             System.out.printf("  Text lines extracted: %d%n", lines.size());
 
             try (PdfPage page = doc.page(0)) {
-                float W = page.size().width(), H = page.size().height();
+                float W = page.size().width();
+                float H = page.size().height();
                 System.out.printf("  Page size: %.1f x %.1f pt%n", W, H);
 
                 // Use same lineRect helper logic as S36

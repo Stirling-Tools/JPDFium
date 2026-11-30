@@ -21,6 +21,7 @@ rootProject.name = "JPDFium"
 include(
     "jpdfium",
     "jpdfium-bom",
+    "jpdfium-fuzz",
     "jpdfium-spring",
     "jpdfium-vips",
     "jpdfium-natives:jpdfium-natives-linux-x64",

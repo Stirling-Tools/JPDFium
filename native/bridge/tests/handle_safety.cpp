@@ -336,7 +336,7 @@ static void test_writer_alias_rejected(const std::vector<uint8_t>& pdf) {
     int32_t rc = jpdfium_doc_save_to_file(doc, path.c_str(), 0, nullptr);
     CHECK(rc == JPDFIUM_ERR_INVALID, "save over the document's own source is refused");
 
-    // The source must be untouched: same size as what we wrote.
+    // The source must be untouched: same size as what was written.
     FILE* after = std::fopen(path.c_str(), "rb");
     CHECK(after != nullptr, "source file still exists after refused save");
     if (after) {

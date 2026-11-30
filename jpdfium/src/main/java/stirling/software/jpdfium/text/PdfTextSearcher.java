@@ -78,8 +78,15 @@ public final class PdfTextSearcher {
             try {
                 while (i < n) {
                     char c = json.charAt(i);
-                    if (c == '}') { i++; complete = true; break; }
-                    if (c == ',' || Character.isWhitespace(c)) { i++; continue; }
+                    if (c == '}') {
+                        i++;
+                        complete = true;
+                        break;
+                    }
+                    if (c == ',' || Character.isWhitespace(c)) {
+                        i++;
+                        continue;
+                    }
                     if (c != '"') break;                  // malformed field
                     int k1 = json.indexOf('"', i + 1);
                     if (k1 < 0) break;

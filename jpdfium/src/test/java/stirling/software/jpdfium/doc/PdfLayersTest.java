@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.panama.NativeLoader;
+import stirling.software.jpdfium.panama.NativeRuntime;
 
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -13,8 +14,10 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Tests for PdfLayers (Optional Content Groups / OCG management).
@@ -54,7 +57,6 @@ class PdfLayersTest {
     void setAllVisibleDoesNotThrowOnEmptyDocument() throws Exception {
         Path input = loadResource("/pdfs/general/minimal.pdf");
         try (PdfDocument doc = PdfDocument.open(input)) {
-            // Should handle gracefully even when no layers exist
             assertDoesNotThrow(() -> PdfLayers.setAllVisible(doc, false));
             assertDoesNotThrow(() -> PdfLayers.setAllVisible(doc, true));
         } finally {
@@ -75,14 +77,19 @@ class PdfLayersTest {
 
     @Test
     void createLayerOnMinimalPdf() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "layer creation requires full PDFium");
         Path input = loadResource("/pdfs/general/minimal.pdf");
         try (PdfDocument doc = PdfDocument.open(input)) {
             PdfLayers.createLayer(doc, "TestLayer", true);
+            PdfLayers.createLayer(doc, "HiddenLayer", false);
 
             List<PdfLayers.Layer> layers = PdfLayers.list(doc);
-            assertNotNull(layers);
+            assertTrue(layers.stream().anyMatch(layer -> "TestLayer".equals(layer.name())));
             Optional<PdfLayers.Layer> found = PdfLayers.find(doc, "TestLayer");
-            assertNotNull(found);
+            assertEquals("TestLayer", found.orElseThrow().name());
+            assertTrue(found.orElseThrow().visible(), "default-visible layer must report visible");
+            assertFalse(PdfLayers.find(doc, "HiddenLayer").orElseThrow().visible(),
+                    "default-hidden layer must report hidden");
         } finally {
             Files.deleteIfExists(input);
         }

@@ -102,13 +102,13 @@ class FileBackedOptimizeTest {
                 try {
                     PdfOptimizer.optimize(in, out, 0, 0, 1, 1, 0);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 2, 6);
 
             System.out.printf("MEM optimize file->file %.1f MB input -> %.1f KB/op Java heap%n",
-                    fileSize / 1e6, perOp / 1024);
-            assertTrue(perOp < fileSize / 4,
+                    fileSize / 1e6, perOp / 1024.0);
+            assertTrue(perOp < fileSize / 4.0,
                     "file-backed optimize allocated " + perOp + " B/op for a " + fileSize
                             + " B document - the document is being materialized");
         } finally {

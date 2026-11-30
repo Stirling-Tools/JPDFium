@@ -225,7 +225,6 @@ class PdfiumRuntimeTest {
 
     @Test
     void guardedAdmissionRejectionPreservesDomain() throws Throwable {
-        AtomicBoolean ran = new AtomicBoolean();
         MethodHandle target = MethodHandles.empty(MethodType.methodType(void.class));
         MethodHandle guarded = PdfiumRuntime.guarded(target);
         PdfiumRuntime.quiesce();

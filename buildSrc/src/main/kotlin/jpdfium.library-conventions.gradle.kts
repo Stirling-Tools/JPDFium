@@ -20,10 +20,10 @@ apply(plugin = "com.diffplug.spotless")
 // its own spotbugs core; keep it on a Java-25-capable version.
 spotbugs {
     toolVersion.set("4.9.8")
-    ignoreFailures.set(true)   // report now; tighten to fail-on-findings once the
-                               // baseline is cleaned up (see static-analysis.yml)
+    ignoreFailures.set(false)  // gate: the accepted-finding filter lives in config/spotbugs/excludes.xml
     effort.set(Effort.MAX)
     reportLevel.set(Confidence.MEDIUM)
+    excludeFilter.set(rootProject.file("config/spotbugs/excludes.xml"))
 }
 tasks.withType<SpotBugsTask>().configureEach {
     reports {
@@ -43,17 +43,19 @@ java {
     withSourcesJar()
 }
 
+// Checkstyle is a gate: the tree has no warnings, so any new one fails `check`.
 checkstyle {
     toolVersion = "13.10.0"
     configFile = rootProject.file("config/checkstyle/checkstyle.xml")
-    isIgnoreFailures = true
-    maxWarnings = Int.MAX_VALUE
+    isIgnoreFailures = false
+    maxErrors = 0
+    maxWarnings = 0
 }
 
 tasks.withType<Checkstyle>().configureEach {
-    isIgnoreFailures = true
-    maxErrors = Int.MAX_VALUE
-    maxWarnings = Int.MAX_VALUE
+    isIgnoreFailures = false
+    maxErrors = 0
+    maxWarnings = 0
     exclude("**/stirling/software/jpdfium/panama/**")
     exclude("**/module-info.java")
 }
@@ -61,7 +63,8 @@ tasks.withType<Checkstyle>().configureEach {
 pmd {
     toolVersion = "7.26.0"
     isConsoleOutput = true
-    isIgnoreFailures = true
+    isIgnoreFailures = false
+    maxFailures = 0
     ruleSets = emptyList()
     ruleSetFiles = files(rootProject.file("config/pmd/ruleset.xml"))
 }

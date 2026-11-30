@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.TestResources;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -65,7 +66,7 @@ class GhentOutputSuiteTest {
             // PDF is a conversion target; the render check is the oracle, so a
             // ReadMe or conformance brochure is just as useful as the atlas.
             fixtures = paths.filter(Files::isRegularFile)
-                    .filter(p -> p.getFileName().toString().endsWith(".pdf"))
+                    .filter(p -> TestResources.fileName(p).endsWith(".pdf"))
                     .sorted()
                     .toList();
         }
@@ -73,7 +74,7 @@ class GhentOutputSuiteTest {
         System.out.printf("Ghent fixtures: %d files under %s%n", fixtures.size(), dir);
 
         return fixtures.stream().map(input -> DynamicTest.dynamicTest(
-                input.getFileName().toString(), () -> assertFixturePreserved(input)));
+                TestResources.fileName(input), () -> assertFixturePreserved(input)));
     }
 
     private static void assertFixturePreserved(Path input) throws Exception {
@@ -87,9 +88,10 @@ class GhentOutputSuiteTest {
             converted = PdfColorConverter.toCmyk(doc);
             doc.save(out);
         }
+        // Already-CMYK fixtures (ALL_REFERENCE, ALL_X4) legitimately convert nothing.
         assertTrue(converted >= 0, "conversion count must not be negative");
 
-        double threshold = input.getFileName().toString()
+        double threshold = TestResources.fileName(input)
                         .startsWith("Ghent_PDF-Output-Test-")
                 ? MAX_TEST_PAGE_MAE : MAX_AUXILIARY_MAE;
         try (PdfDocument before = PdfDocument.open(input);

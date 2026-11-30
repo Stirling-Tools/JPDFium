@@ -49,8 +49,10 @@ public final class PdfSplit {
 
     /** Mutable counters; reset via {@link #resetCounters}. */
     public static final class SplitCounters {
-        public SplitCounters() {}
 
+        /** @deprecated use {@link PdfSplit#COUNTERS}; kept public for binary compatibility. */
+        @Deprecated(since = "1.3.3", forRemoval = true)
+        public SplitCounters() {}
         public final AtomicLong sourceSerializations = new AtomicLong();
         public final AtomicLong sourceLoads = new AtomicLong();
         public final AtomicLong outputWrites = new AtomicLong();
@@ -129,12 +131,10 @@ public final class PdfSplit {
                     COUNTERS.sourceSerializations.incrementAndGet();
                 }
             } catch (RuntimeException e) {
-                if (ownsReusable) deleteQuietly(reusable);
+                if (reusable != null) deleteQuietly(reusable);
                 throw e;
-            } catch (Exception e) {
-                if (ownsReusable) deleteQuietly(reusable);
-                reusable = null;
-                ownsReusable = false;
+            } catch (IOException e) {
+                // Snapshot unavailable: fall through to the per-range path.
             }
             if (reusable == null) {
                 List<PdfDocument> fallback = new ArrayList<>(ranges.size());
@@ -615,7 +615,7 @@ public final class PdfSplit {
             PdfDocument part = PdfDocument.openTemp(result);
             cleanup.remove(result);
             return new FileExtract(part, false, false);
-        } catch (Exception _) {
+        } catch (IOException | RuntimeException _) {
             return FileExtract.FAILED;
         } finally {
             for (Path leftover : cleanup) {

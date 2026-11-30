@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.bench;
 
+import java.nio.file.StandardCopyOption;
+
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -30,7 +32,7 @@ import java.util.concurrent.TimeUnit;
  * Whole-operation cost for the operations that dominate real workloads:
  * open, save, split, optimize, redact, metadata, render.
  *
- * <p>Harness contract (fixed after the 188%-error episode):
+ * <p>Harness contract:
  * <ul>
  *   <li>One logical operation per invocation. No manual {@code BATCH} loop:
  *       JMH controls sample count via iterations/forks, so the reported
@@ -129,7 +131,7 @@ public class PdfOperationBenchmark {
 
         doc = PdfDocument.open(inputPath);
         redactionSource = workDir.resolve("redact-src.pdf");
-        Files.copy(inputPath, redactionSource, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(inputPath, redactionSource, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private Path multipageInput;
@@ -277,7 +279,7 @@ public class PdfOperationBenchmark {
     /** A fresh copy of the multi-page fixture, so no benchmark mutates the shared one. */
     private Path multipagePath() throws IOException {
         Path copy = workDir.resolve("split-src-" + System.nanoTime() + ".pdf");
-        Files.copy(multipageInput, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(multipageInput, copy, StandardCopyOption.REPLACE_EXISTING);
         return copy;
     }
 

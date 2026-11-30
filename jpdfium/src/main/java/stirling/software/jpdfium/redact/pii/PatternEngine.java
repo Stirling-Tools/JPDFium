@@ -162,8 +162,8 @@ public final class PatternEngine implements AutoCloseable {
     static List<Match> parseMatchesJson(String json, PiiCategory category) {
         List<Match> matches = new ArrayList<>();
         for (Map<String, String> fields : NativeJsonParser.parseArray(json)) {
-            int start = Integer.parseInt(fields.getOrDefault("start", "0"));
-            int end = Integer.parseInt(fields.getOrDefault("end", "0"));
+            int start = NativeJsonParser.intField(fields, "start");
+            int end = NativeJsonParser.intField(fields, "end");
             String matchText = fields.getOrDefault("match", "");
             matches.add(new Match(start, end, matchText, category));
         }

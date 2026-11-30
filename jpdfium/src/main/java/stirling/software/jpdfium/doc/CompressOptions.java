@@ -166,16 +166,22 @@ public final class CompressOptions {
         private boolean removeMetadata;
         private PreservationMode preservationMode = PreservationMode.VISUALLY_CONSTRAINED;
         private ProcessingMode processingMode = ProcessingMode.DEFAULT;
-        private boolean useZopfliDeflate = false;
+        private boolean useZopfliDeflate;
         private int zopfliIterations = 15;
-        private int zopfliMaxInputBytes = 0;
+        private int zopfliMaxInputBytes;
 
         private Builder() {}
 
         /** JPEG compression quality (1-100). -1 to skip image recompression. */
-        public Builder imageQuality(int q) { this.imageQuality = q; return this; }
+        public Builder imageQuality(int q) {
+            this.imageQuality = q;
+            return this;
+        }
         /** Maximum image DPI. Images above this will be downsampled. -1 to skip. */
-        public Builder maxImageDpi(int dpi) { this.maxImageDpi = dpi; return this; }
+        public Builder maxImageDpi(int dpi) {
+            this.maxImageDpi = dpi;
+            return this;
+        }
         /**
          * Longest allowed image edge in pixels; images above it are downsampled
          * even when their effective DPI is below {@link #maxImageDpi(int)}.
@@ -190,7 +196,10 @@ public final class CompressOptions {
          * {@link #imageQuality(int)}. Only applied when the result is smaller
          * than the current encoded stream.
          */
-        public Builder convertPngToJpeg(boolean v) { this.convertPngToJpeg = v; return this; }
+        public Builder convertPngToJpeg(boolean v) {
+            this.convertPngToJpeg = v;
+            return this;
+        }
         /**
          * Allow lossy re-encoding of images that are not downsampled. Disabled
          * by default so a DPI/edge threshold alone never degrades an image that
@@ -205,23 +214,44 @@ public final class CompressOptions {
          * Encode rewritten images as progressive JPEG. Requires
          * {@code imageQuality > 0}; baseline remains the default.
          */
-        public Builder jpegProgressive(boolean v) { this.jpegProgressive = v; return this; }
+        public Builder jpegProgressive(boolean v) {
+            this.jpegProgressive = v;
+            return this;
+        }
         /** Enable or disable CCITT G4 re-encoding for bilevel images (disabled by default). */
-        public Builder ccittG4(boolean v) { this.ccittG4 = v; return this; }
+        public Builder ccittG4(boolean v) {
+            this.ccittG4 = v;
+            return this;
+        }
         /** Enable or disable JBIG2 re-encoding for bilevel images (disabled by default). */
-        public Builder jbig2(boolean v) { this.jbig2 = v; return this; }
+        public Builder jbig2(boolean v) {
+            this.jbig2 = v;
+            return this;
+        }
         /** Generate object streams and cross-reference streams (qpdf). */
-        public Builder optimizeStreams(boolean v) { this.optimizeStreams = v; return this; }
+        public Builder optimizeStreams(boolean v) {
+            this.optimizeStreams = v;
+            return this;
+        }
         /** Remove unreferenced objects. */
-        public Builder removeUnusedObjects(boolean v) { this.removeUnusedObjects = v; return this; }
+        public Builder removeUnusedObjects(boolean v) {
+            this.removeUnusedObjects = v;
+            return this;
+        }
         /** Strip XMP and document metadata. */
-        public Builder removeMetadata(boolean v) { this.removeMetadata = v; return this; }
+        public Builder removeMetadata(boolean v) {
+            this.removeMetadata = v;
+            return this;
+        }
         /**
          * Set the preservation contract. Defaults to
          * {@link PreservationMode#VISUALLY_CONSTRAINED}; overrides the value
          * set by {@link #preset(CompressPreset)}.
          */
-        public Builder preservationMode(PreservationMode mode) { this.preservationMode = Objects.requireNonNull(mode, "mode"); return this; }
+        public Builder preservationMode(PreservationMode mode) {
+            this.preservationMode = Objects.requireNonNull(mode, "mode");
+            return this;
+        }
         /** Apply a preset, overriding current values. Individual setters can override after. */
         public Builder preset(CompressPreset preset) {
             this.imageQuality = preset.imageQuality();
@@ -235,7 +265,10 @@ public final class CompressOptions {
         }
 
         /** Set processing mode for batch operations (streaming, parallel, or both). */
-        public Builder processingMode(ProcessingMode mode) { this.processingMode = mode; return this; }
+        public Builder processingMode(ProcessingMode mode) {
+            this.processingMode = mode;
+            return this;
+        }
 
         /**
          * Enable Rust/zopfli DEFLATE recompression as a post-processing pass.
@@ -251,7 +284,10 @@ public final class CompressOptions {
          *
          * @param enable {@code true} to enable (default {@code false})
          */
-        public Builder useZopfliDeflate(boolean enable) { this.useZopfliDeflate = enable; return this; }
+        public Builder useZopfliDeflate(boolean enable) {
+            this.useZopfliDeflate = enable;
+            return this;
+        }
 
         /**
          * Set the number of zopfli iterations for the DEFLATE recompression pass.

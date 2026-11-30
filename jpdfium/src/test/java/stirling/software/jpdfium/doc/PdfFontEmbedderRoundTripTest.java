@@ -1,5 +1,12 @@
 package stirling.software.jpdfium.doc;
 
+import org.apache.pdfbox.cos.COSNumber;
+import java.io.IOException;
+import org.apache.pdfbox.pdfwriter.compress.CompressParameters;
+import org.apache.fontbox.ttf.TTFParser;
+import org.apache.pdfbox.io.RandomAccessReadBuffer;
+import java.util.Locale;
+
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -50,7 +57,7 @@ class PdfFontEmbedderRoundTripTest {
         String corpus = System.getProperty("jpdfium.test.fontCorpus");
         Path root = corpus != null ? Path.of(corpus)
                 : Path.of(PdfFontEmbedderRoundTripTest.class.getResource("/pdfs").toURI());
-        return Files.walk(root).filter(p -> p.toString().toLowerCase().endsWith(".pdf")).sorted();
+        return Files.walk(root).filter(p -> p.toString().toLowerCase(Locale.ROOT).endsWith(".pdf")).sorted();
     }
 
     @ParameterizedTest
@@ -142,7 +149,8 @@ class PdfFontEmbedderRoundTripTest {
             assertEquals(before.pageCount(), after.pageCount());
             assertEquals(result.unresolved(), PdfFontAuditor.auditAll(after).nonEmbeddedFonts().stream()
                     .map(PdfFontAuditor.FontInfo::baseName).distinct().toList());
-            long changed = 0, total = 0;
+            long changed = 0;
+            long total = 0;
             for (int i = 0; i < Math.min(before.pageCount(), 8); i++) {
                 PdfPage a;
                 try {
@@ -182,7 +190,7 @@ class PdfFontEmbedderRoundTripTest {
                     content.beginText();
                     content.setFont(new PDType1Font(name), 11);
                     content.newLineAtOffset(40, y -= 40);
-                    content.showText(name == Standard14Fonts.FontName.SYMBOL ? "\u03b1\u03b2\u03b3\u03b4\u03c0\u2211\u221e" : name == Standard14Fonts.FontName.ZAPF_DINGBATS ? "\u2701\u2702\u2708\u2766" : "Hamburgefonstiv éü–“€");
+                    content.showText(name == Standard14Fonts.FontName.SYMBOL ? "\u03b1\u03b2\u03b3\u03b4\u03c0\u2211\u221e" : name == Standard14Fonts.FontName.ZAPF_DINGBATS ? "\u2701\u2702\u2708\u2766" : "Hamburgefonstiv éü-“€");
                     content.endText();
                 }
             }
@@ -209,7 +217,7 @@ class PdfFontEmbedderRoundTripTest {
                     if (".notdef".equals(glyph)) continue;
                     float expected = Standard14Fonts.getAFM(afm.getName()).getCharacterWidth(glyph);
                     if (expected <= 0) continue;
-                    float actual = ((org.apache.pdfbox.cos.COSNumber) widths.getObject(code)).floatValue();
+                    float actual = ((COSNumber) widths.getObject(code)).floatValue();
                     assertEquals(expected, actual, 2.0f, name + " width of code " + code);
                     checked++;
                 }
@@ -252,19 +260,19 @@ class PdfFontEmbedderRoundTripTest {
                 assumeTrue(false, "encrypted");
             }
             return doc;
-        } catch (java.io.IOException e) {
+        } catch (IOException e) {
             assumeTrue(false, "PDFBox cannot load: " + e.getMessage());
             return null;
         }
     }
 
-    private static byte[] save(PDDocument doc) throws java.io.IOException {
+    private static byte[] save(PDDocument doc) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        doc.save(out, org.apache.pdfbox.pdfwriter.compress.CompressParameters.NO_COMPRESSION);
+        doc.save(out, CompressParameters.NO_COMPRESSION);
         return out.toByteArray();
     }
 
-    private static void assertEmbeddedStylesMatch(byte[] pdf) throws java.io.IOException {
+    private static void assertEmbeddedStylesMatch(byte[] pdf) throws IOException {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             for (COSObject object : doc.getDocument().getObjectsByType(COSName.FONT)) {
                 if (!(object.getObject() instanceof COSDictionary font)) continue;
@@ -275,18 +283,18 @@ class PdfFontEmbedderRoundTripTest {
                 String name = target.getNameAsString(COSName.BASE_FONT);
                 if (program == null || name == null) continue;
                 try (var in = program.createInputStream()) {
-                    var ttf = new org.apache.fontbox.ttf.TTFParser().parse(
-                            new org.apache.pdfbox.io.RandomAccessReadBuffer(in.readAllBytes()));
+                    var ttf = new TTFParser().parse(
+                            new RandomAccessReadBuffer(in.readAllBytes()));
                     if (ttf.getName() != null) {
                         assertEquals(style(name), style(ttf.getName()), name + " embedded as " + ttf.getName());
                     }
-                } catch (java.io.IOException unparsableByPdfBox) {
+                } catch (IOException unparsableByPdfBox) {
                 }
             }
         }
     }
 
-    private static long type0FontsWithToUnicode(byte[] pdf) throws java.io.IOException {
+    private static long type0FontsWithToUnicode(byte[] pdf) throws IOException {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             return doc.getDocument().getObjectsByType(COSName.FONT).stream()
                     .map(COSObject::getObject)
@@ -297,7 +305,8 @@ class PdfFontEmbedderRoundTripTest {
     }
 
         private static void assertSameOrResolvedText(String before, String after, String where) {
-        String a = before.replaceAll("\\s", ""), b = after.replaceAll("\\s", "");
+        String a = before.replaceAll("\\s", "");
+        String b = after.replaceAll("\\s", "");
         boolean same = a.length() == b.length();
         for (int i = 0; same && i < a.length(); i++) {
             char c = a.charAt(i);
@@ -307,7 +316,7 @@ class PdfFontEmbedderRoundTripTest {
     }
 
         private static String style(String name) {
-        String lower = name.replaceFirst("^[A-Z]{6}\\+", "").toLowerCase(java.util.Locale.ROOT);
+        String lower = name.replaceFirst("^[A-Z]{6}\\+", "").toLowerCase(Locale.ROOT);
         return (lower.matches(".*(bold|black|heavy|negrita|negreta|fett|grassetto|gras).*") ? "bold" : "")
                 + (lower.matches(".*(italic|oblique|cursiva|kursiv|corsivo|italique|cursiva).*") ? "italic" : "");
     }

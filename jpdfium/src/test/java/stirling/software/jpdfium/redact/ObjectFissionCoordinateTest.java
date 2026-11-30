@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Comprehensive regression-test suite for the Object Fission redaction algorithm.
+ * Regression-test suite for the Object Fission redaction algorithm.
  *
  * <h2>Testing strategies</h2>
  * <ol>
@@ -174,10 +174,10 @@ class ObjectFissionCoordinateTest {
      * redaction engine builds its redaction rectangles from.
      */
     private static double[] bbox(List<CharPos> run) {
-        double l = run.stream().mapToDouble(c -> c.l()).min().orElseThrow();
-        double r = run.stream().mapToDouble(c -> c.r()).max().orElseThrow();
-        double b = run.stream().mapToDouble(c -> c.b()).min().orElseThrow();
-        double t = run.stream().mapToDouble(c -> c.t()).max().orElseThrow();
+        double l = run.stream().mapToDouble(CharPos::l).min().orElseThrow();
+        double r = run.stream().mapToDouble(CharPos::r).max().orElseThrow();
+        double b = run.stream().mapToDouble(CharPos::b).min().orElseThrow();
+        double t = run.stream().mapToDouble(CharPos::t).max().orElseThrow();
         return new double[] {l, b, r, t};
     }
 
@@ -383,7 +383,8 @@ class ObjectFissionCoordinateTest {
     void multiSsnSameLine_intermediateAndSuffixPreserved() throws Exception {
         // Page 2 of helvetica: "Records: SSN 123-45-6789 and 987-65-4321 filed today."
         Path path = testPdf("redact-test-helvetica.pdf");
-        List<CharPos> preAnd, preFiled;
+        List<CharPos> preAnd;
+        List<CharPos> preFiled;
         try (var doc = PdfDocument.open(path); var page = doc.page(1)) {
             var all = positions(page);
             preAnd = find(all, "and");
@@ -711,7 +712,7 @@ class ObjectFissionCoordinateTest {
         byte[] redacted = redactSsn(path, 0, 1);
         try (var doc = PdfDocument.open(redacted); var page = doc.page(0)) {
             assertEquals("[]", page.findTextJson(SSN1), "SSN should be gone");
-            // email and phone should survive since we only redacted SSN
+            // email and phone should survive because only the SSN was redacted
             assertNotEquals("[]", page.findTextJson("john@example.com"),
                     "Email should survive SSN-only redaction");
         }
@@ -949,7 +950,8 @@ class ObjectFissionCoordinateTest {
 
         // Render original
         int[] origPx;
-        int w, h;
+        int w;
+        int h;
         try (var doc = PdfDocument.open(path); var page = doc.page(0)) {
             var img = page.renderAt(dpi).toBufferedImage();
             w = img.getWidth();
@@ -985,7 +987,6 @@ class ObjectFissionCoordinateTest {
         // Two BT/ET blocks at same Y - should not corrupt
         byte[] redacted = redactSsnAllPages(testPdf("redact-test-overlapping.pdf"));
         try (var doc = PdfDocument.open(redacted); var page = doc.page(0)) {
-            // Just verify no crash and some text survives
             var pos = positions(page);
             assertFalse(pos.isEmpty(), "Some text should survive");
         }

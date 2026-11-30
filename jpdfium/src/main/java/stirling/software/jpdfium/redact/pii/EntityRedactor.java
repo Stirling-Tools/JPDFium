@@ -271,8 +271,8 @@ public final class EntityRedactor implements AutoCloseable {
     public static List<EntityMatch> parseEntityJson(String json, int pageIndex) {
         List<EntityMatch> matches = new ArrayList<>();
         for (Map<String, String> fields : NativeJsonParser.parseArray(json)) {
-            int start = Integer.parseInt(fields.getOrDefault("start", "0"));
-            int end = Integer.parseInt(fields.getOrDefault("end", "0"));
+            int start = NativeJsonParser.intField(fields, "start");
+            int end = NativeJsonParser.intField(fields, "end");
             String keyword = fields.getOrDefault("keyword", "");
             String label = fields.getOrDefault("label", "");
             matches.add(new EntityMatch(pageIndex, start, end, keyword, label));
@@ -283,8 +283,8 @@ public final class EntityRedactor implements AutoCloseable {
     private static List<Sentence> parseSentenceJson(String json) {
         List<Sentence> sentences = new ArrayList<>();
         for (Map<String, String> fields : NativeJsonParser.parseArray(json)) {
-            int start = Integer.parseInt(fields.getOrDefault("start", "0"));
-            int end = Integer.parseInt(fields.getOrDefault("end", "0"));
+            int start = NativeJsonParser.intField(fields, "start");
+            int end = NativeJsonParser.intField(fields, "end");
             sentences.add(new Sentence(start, end));
         }
         return sentences;

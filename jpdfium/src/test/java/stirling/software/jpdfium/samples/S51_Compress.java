@@ -27,11 +27,9 @@ import java.util.List;
  * List<Path> inputs = ...;
  * try (var pool = Executors.newFixedThreadPool(4)) {
  *     inputs.forEach(input -> pool.submit(() -> {
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             try (PdfDocument doc = PdfDocument.open(input)) {
- *                 PdfCompressor.compress(doc, CompressPreset.BALANCED);
- *                 doc.save(outputPath);
- *             }
+ *         try (PdfDocument doc = PdfDocument.open(input)) {
+ *             PdfCompressor.compress(doc, CompressPreset.BALANCED);
+ *             doc.save(outputPath);
  *         }
  *     }));
  * }

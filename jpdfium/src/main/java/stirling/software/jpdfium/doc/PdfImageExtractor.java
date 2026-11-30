@@ -62,10 +62,16 @@ public final class PdfImageExtractor {
         return Collections.unmodifiableList(images);
     }
 
+    /** @deprecated the document handle is unused; use {@link #stats(MemorySegment)}. */
+    @Deprecated(since = "1.3.3", forRemoval = true)
+    public static ImageStats stats(MemorySegment rawDoc, MemorySegment rawPage) {
+        return stats(rawPage);
+    }
+
     /**
      * Get image statistics for a page without extracting pixel data.
      */
-    public static ImageStats stats(MemorySegment rawDoc, MemorySegment rawPage) {
+    public static ImageStats stats(MemorySegment rawPage) {
         int objCount;
         try {
             objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
@@ -104,7 +110,9 @@ public final class PdfImageExtractor {
     private static ExtractedImage extractOne(MemorySegment rawDoc, MemorySegment rawPage,
                                               MemorySegment obj, int imgIndex, int pageIndex, int objIndex) {
         try (Arena arena = Arena.ofConfined()) {
-            int width = 0, height = 0, bpp = 0;
+            int width = 0;
+            int height = 0;
+            int bpp = 0;
             ColorSpaceType colorSpace = ColorSpaceType.UNKNOWN;
             byte[] decodedBytes = null;
             byte[] rawBytes = null;
@@ -148,12 +156,6 @@ public final class PdfImageExtractor {
                     int cs = metaSeg.get(ValueLayout.JAVA_INT, 20);
                     colorSpace = ColorSpaceType.fromCode(cs);
                 }
-
-                // Bounds
-                Rect bounds = getObjBounds(obj);
-
-                // Filter name
-                String filter = getFirstFilter(obj);
 
                 // Raw data
                 try {

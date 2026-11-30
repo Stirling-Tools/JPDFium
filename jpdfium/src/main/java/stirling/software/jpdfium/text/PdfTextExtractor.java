@@ -271,7 +271,7 @@ public final class PdfTextExtractor {
             }
             float value = intPart + frac;
             return negative ? -value : value;
-        } catch (NumberFormatException | IndexOutOfBoundsException | NullPointerException _) {
+        } catch (NumberFormatException | IndexOutOfBoundsException _) {
             try {
                 return Float.parseFloat(s.substring(start, end));
             } catch (NumberFormatException _) {

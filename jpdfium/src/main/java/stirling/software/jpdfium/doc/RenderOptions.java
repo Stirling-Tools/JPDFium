@@ -123,8 +123,10 @@ public final class RenderOptions {
                     MemorySegment capturedPixels = pixels;
                     return new RenderedPageView(w, h, stride, 4, PixelFormat.RGBA_STRAIGHT,
                             capturedPixels, () -> {
-                                try { PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap); }
-                                catch (Throwable t) { NativeRuntime.rethrowFatal(t);
+                                try {
+                                    PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
+                                } catch (Throwable t) {
+                                    NativeRuntime.rethrowFatal(t);
                                     // Bitmap cleanup best effort
                                 }
                             });
@@ -150,8 +152,10 @@ public final class RenderOptions {
                 // Skip when the bitmap was already released above, otherwise a
                 // failure in allocateFrom would destroy the same handle twice.
                 if (!bitmapDestroyed) {
-                    try { PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap); } catch (Throwable cleanupEx) { NativeRuntime.rethrowFatal(cleanupEx);
-                        // Bitmap cleanup on exception
+                    try {
+                        PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
+                    } catch (Throwable cleanupEx) {
+                        NativeRuntime.rethrowFatal(cleanupEx);
                     }
                 }
                 throw t;
@@ -180,16 +184,43 @@ public final class RenderOptions {
 
         private Builder() {}
 
-        public Builder dpi(int dpi) { this.dpi = dpi; return this; }
-        public Builder grayscale(boolean g) { this.grayscale = g; return this; }
-        public Builder printing(boolean p) { this.printing = p; return this; }
-        public Builder annotations(boolean a) { this.annotations = a; return this; }
-        public Builder lcdText(boolean l) { this.lcdText = l; return this; }
-        public Builder antiAlias(boolean a) { this.antiAlias = a; return this; }
-        public Builder background(int argb) { this.background = argb; return this; }
-        public Builder colorScheme(ColorScheme cs) { this.colorScheme = cs; return this; }
+        public Builder dpi(int dpi) {
+            this.dpi = dpi;
+            return this;
+        }
+        public Builder grayscale(boolean g) {
+            this.grayscale = g;
+            return this;
+        }
+        public Builder printing(boolean p) {
+            this.printing = p;
+            return this;
+        }
+        public Builder annotations(boolean a) {
+            this.annotations = a;
+            return this;
+        }
+        public Builder lcdText(boolean l) {
+            this.lcdText = l;
+            return this;
+        }
+        public Builder antiAlias(boolean a) {
+            this.antiAlias = a;
+            return this;
+        }
+        public Builder background(int argb) {
+            this.background = argb;
+            return this;
+        }
+        public Builder colorScheme(ColorScheme cs) {
+            this.colorScheme = cs;
+            return this;
+        }
         /** Set processing mode for batch operations (streaming, parallel, or both). */
-        public Builder processingMode(ProcessingMode mode) { this.processingMode = mode; return this; }
+        public Builder processingMode(ProcessingMode mode) {
+            this.processingMode = mode;
+            return this;
+        }
 
         public RenderOptions build() { return new RenderOptions(this); }
     }

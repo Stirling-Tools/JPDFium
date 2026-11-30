@@ -99,7 +99,8 @@ public class S53_BarcodeGenerate {
             // At 150 DPI: 18pt margin ~ 37px, 72pt QR ~ 150px
             int regionSize = 120;
             int marginPx = 20;
-            int darkCount = 0, totalChecked = 0;
+            int darkCount = 0;
+            int totalChecked = 0;
             for (int x = imgW - regionSize - marginPx; x < imgW - marginPx; x++) {
                 for (int y = imgH - regionSize - marginPx; y < imgH - marginPx; y++) {
                     if (x < 0 || y < 0) continue;

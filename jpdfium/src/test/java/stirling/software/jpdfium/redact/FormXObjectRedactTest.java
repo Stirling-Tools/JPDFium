@@ -158,30 +158,17 @@ class FormXObjectRedactTest {
     }
 
     /**
-     * KNOWN DEFECT (pre-existing on main, not introduced by the ownership/lifetime
-     * work): survivors of text nested two Form XObject levels deep are displaced
-     * when the outer form is placed with a content-stream {@code cm} rather than
-     * a {@code /Matrix}.
-     *
-     * <p>Root cause: {@code ObjRef::toPage} in {@code jpdfium_redact.cpp} is
-     * accumulated from {@code FPDFPageObj_GetMatrix}, which returns only the
-     * form's own {@code /Matrix}. A form placed by a content-stream {@code cm}
-     * operator (what PDFBox emits) contributes nothing to it, while
-     * {@code FPDFText_GetMatrix} does include it. Mixing the two applies the
-     * inner transform a second time: for this fixture the survivor 'S' is
-     * expected at (121.03, 118.33) and lands at (91.01, 168.35), which is
-     * exactly the inner matrix applied twice on top of the correct chain.
-     *
-     * <p>Kept disabled rather than deleted or loosened so the gap stays visible.
-     * Fix: derive every emission matrix from {@code FPDFText_GetMatrix}
-     * (already page-space, complete chain) and use {@code toPage} only for
-     * objects whose own {@code /Matrix} chain is complete - or fold the
-     * content-stream CTM into {@code toPage} at collection time.
+     * KNOWN DEFECT: nested-form survivors are displaced when the outer form is
+     * placed with a content-stream {@code cm}. {@code ObjRef::toPage} only
+     * accumulates the form's own {@code /Matrix}, so the inner transform is
+     * applied twice. Derive emission matrices from {@code FPDFText_GetMatrix},
+     * or fold the CTM into {@code toPage} at collection time. Disabled so the
+     * gap stays visible.
      */
     @Test
     @Disabled("KNOWN DEFECT: nested-form survivors displaced when the outer form is "
             + "placed with a content-stream cm; ObjRef::toPage omits that CTM. "
-            + "See the Javadoc for the measured displacement and the fix direction.")
+            + "See the Javadoc for the root cause and fix direction.")
     void redactingWordInNestedFormPreservesRotatedScaledSurvivors() throws Exception {
         List<CharPos> before;
         try (var doc = PdfDocument.open(testPdf("redact-test-form-nested.pdf"));
@@ -298,8 +285,10 @@ class FormXObjectRedactTest {
 
         // Union bbox of every redacted character (the word may appear in
         // multiple places - page level and inside a form).
-        double minL = Double.MAX_VALUE, maxR = -Double.MAX_VALUE;
-        double minB = Double.MAX_VALUE, maxT = -Double.MAX_VALUE;
+        double minL = Double.MAX_VALUE;
+        double maxR = -Double.MAX_VALUE;
+        double minB = Double.MAX_VALUE;
+        double maxT = -Double.MAX_VALUE;
         int redactedChars = 0;
         for (var cp : charsBefore) {
             if (word.indexOf(cp.ch().charAt(0)) < 0) continue;
@@ -385,8 +374,10 @@ class FormXObjectRedactTest {
             after = page.renderAt(DPI).toBufferedImage();
         }
         double scale = DPI / 72.0;
-        int leftX = (int) ((60.0) * scale), leftY = (int) ((pageH - 650.0) * scale);
-        int rightX = (int) ((200.0) * scale), rightY = leftY;
+        int leftX = (int) ((60.0) * scale);
+        int leftY = (int) ((pageH - 650.0) * scale);
+        int rightX = (int) ((200.0) * scale);
+        int rightY = leftY;
         int pl = after.getRGB(leftX, leftY) & 0xFFFFFF;
         int pr = after.getRGB(rightX, rightY) & 0xFFFFFF;
         assertTrue(pl < 0x202020,
@@ -504,10 +495,14 @@ class FormXObjectRedactTest {
             float pageH = page.size().height();
             double scale = DPI / 72.0;
             int px = (int) (150 * scale);
-            int py = (int) ((pageH - 200) * scale);
+            int py = (int) ((pageH - 175) * scale);
             int beforeRgb = imgBefore.getRGB(px, py) & 0xFFFFFF;
             int afterRgb = img.getRGB(px, py) & 0xFFFFFF;
-            assertTrue(afterRgb > 0xF0F0F0, "Bezier path was not removed: rgb=" + Integer.toHexString(afterRgb));
+            assertTrue(beforeRgb < 0x808080,
+                    "Bezier apex was not rendered before redaction: rgb="
+                            + Integer.toHexString(beforeRgb));
+            assertTrue(afterRgb > 0xF0F0F0,
+                    "Bezier path was not removed: rgb=" + Integer.toHexString(afterRgb));
         }
     }
 }

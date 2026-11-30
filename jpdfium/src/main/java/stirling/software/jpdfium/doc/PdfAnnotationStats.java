@@ -100,11 +100,6 @@ public final class PdfAnnotationStats {
                         if (r != null) {
                             totalArea += Math.abs(r.width() * r.height());
                         }
-
-                        // Author extraction from string values
-                        if (a.contents().isPresent()) {
-                            // Contents don't contain author; we'd need T key for author
-                        }
                     }
 
                     perPage.add(new PageAnnotInfo(p, annots.size(), Collections.unmodifiableList(pageTypes)));

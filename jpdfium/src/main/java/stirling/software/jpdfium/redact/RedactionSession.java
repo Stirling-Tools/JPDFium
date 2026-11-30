@@ -68,7 +68,7 @@ public final class RedactionSession implements AutoCloseable {
     private volatile boolean closed;
 
     // Pending marks stored in Java memory (PDFium REDACT annotations don't
-    // survive page close/reopen, so we store and replay during commit).
+    // survive page close/reopen, so they are stored and replayed during commit).
     private final Map<Integer, List<PendingMark>> pendingMarks = new LinkedHashMap<>();
 
     /** A deferred word-based or region-based redaction mark. */

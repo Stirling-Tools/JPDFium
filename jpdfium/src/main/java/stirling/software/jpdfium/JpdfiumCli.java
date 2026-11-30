@@ -267,11 +267,11 @@ public final class JpdfiumCli {
             return 2;
         }
         String opName = args[0];
-        if (opName.equals("help") || opName.equals("--help") || opName.equals("-h")) {
+        if ("help".equals(opName) || "--help".equals(opName) || "-h".equals(opName)) {
             printHelp();
             return 0;
         }
-        if (opName.equals("version") || opName.equals("--version") || opName.equals("-v")) {
+        if ("version".equals(opName) || "--version".equals(opName) || "-v".equals(opName)) {
             return opVersion(new Args(List.of(), Map.of(), "version"));
         }
         Operation op = OPS.get(opName);
@@ -422,13 +422,6 @@ public final class JpdfiumCli {
             }
         }
     }
-
-    private static void rejectOutOfRange(String flag, int value, int max, Args a) {
-        if (value < 1 || value > max) {
-            throw new UsageError(a.opName() + ": " + flag + " " + value + " is out of range (1.." + max + ")");
-        }
-    }
-
 
     private static int opRedactRegion(Args a) throws Exception {
         Rect rect = parseRect(a.require("rect"));
@@ -848,7 +841,7 @@ public final class JpdfiumCli {
 
                 // 3. Serialization
                 long tSave0 = System.nanoTime();
-                byte[] saved = doc.saveBytes();
+                doc.saveBytes();
                 long tSave1 = System.nanoTime();
                 tSaveTotal += (tSave1 - tSave0);
             }

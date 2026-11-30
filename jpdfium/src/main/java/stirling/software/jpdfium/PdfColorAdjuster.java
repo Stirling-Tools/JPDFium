@@ -87,12 +87,12 @@ public final class PdfColorAdjuster {
             double h = 0;
             double s = 0;
             double l = (max + min) / 2;
-            if (max != min) {
+            if (max > min) {
                 double d = max - min;
                 s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-                if (max == rn) {
+                if (rn >= gn && rn >= bn) {
                     h = (gn - bn) / d + (gn < bn ? 6 : 0);
-                } else if (max == gn) {
+                } else if (gn >= bn) {
                     h = (bn - rn) / d + 2;
                 } else {
                     h = (rn - gn) / d + 4;

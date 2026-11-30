@@ -115,7 +115,7 @@ class PdfMergeCorpusTest {
     void mergeOpenDocumentsSurvivesSourcesClosedBeforeUse(@TempDir Path tmp) throws Exception {
         List<Path> corpus = corpus();
         PdfDocument merged;
-        int expectedPages = 0;
+        int expectedPages;
         try (PdfDocument a = PdfDocument.open(corpus.get(0));
              PdfDocument b = PdfDocument.open(corpus.get(1));
              PdfDocument c = PdfDocument.open(corpus.get(2))) {

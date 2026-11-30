@@ -40,7 +40,7 @@ public final class FfmHelper {
      *
      * @param strPtr native {@code char*} (must not be {@code NULL})
      * @return decoded string
-     * @throws stirling.software.jpdfium.exception.JPDFiumException if the pointer is NULL
+     * @throws JPDFiumException if the pointer is NULL
      */
     public static String readNativeString(MemorySegment strPtr) {
         return readNativeString(strPtr, StandardCharsets.UTF_8);

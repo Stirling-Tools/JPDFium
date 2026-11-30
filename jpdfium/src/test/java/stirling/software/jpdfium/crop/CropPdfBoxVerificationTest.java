@@ -1,5 +1,8 @@
 package stirling.software.jpdfium.crop;
 
+import org.apache.pdfbox.cos.COSStream;
+import java.nio.charset.StandardCharsets;
+
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.contentstream.PDFStreamEngine;
 import org.apache.pdfbox.contentstream.operator.Operator;
@@ -92,8 +95,10 @@ class CropPdfBoxVerificationTest {
             PDPage page = doc.getPage(0);
             PDResources res = page.getResources();
 
-            // Map each surviving image XObject to its dominant colour so we can tell them apart.
-            String insideName = null, outsideName = null, straddleName = null;
+            // Map each surviving image XObject to its dominant colour to tell them apart.
+            String insideName = null;
+            String outsideName = null;
+            String straddleName = null;
             for (COSName name : res.getXObjectNames()) {
                 PDImageXObject img = (PDImageXObject) res.getXObject(name);
                 int color = dominantColor(img.getImage());
@@ -153,7 +158,7 @@ class CropPdfBoxVerificationTest {
                 } catch (Exception _) {
                     continue;
                 }
-                if (!(base instanceof org.apache.pdfbox.cos.COSStream stream)) continue;
+                if (!(base instanceof COSStream stream)) continue;
                 byte[] decoded;
                 try (var in = stream.createInputStream()) {
                     decoded = in.readAllBytes();
@@ -163,7 +168,7 @@ class CropPdfBoxVerificationTest {
                     }
                 }
                 inspected++;
-                String body = new String(decoded, java.nio.charset.StandardCharsets.ISO_8859_1);
+                String body = new String(decoded, StandardCharsets.ISO_8859_1);
                 assertFalse(body.contains("SECRET"),
                         "stream " + key + " still contains removed text");
             }
@@ -219,7 +224,9 @@ class CropPdfBoxVerificationTest {
     /** PDFTextStripper subclass that records each text run and its first glyph position. */
     private static final class GlyphStripper extends PDFTextStripper {
         private final List<Glyph> glyphs = new ArrayList<>();
-        GlyphStripper() throws IOException { /* super() throws IOException */ }
+        GlyphStripper() throws IOException {
+            super();
+        }
         List<Glyph> glyphs() { return glyphs; }
         @Override
         protected void writeString(String text, List<TextPosition> textPositions) {

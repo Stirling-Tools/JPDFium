@@ -116,4 +116,14 @@ class PatternEngineTest {
         assertNotNull(matches);
         assertTrue(matches.isEmpty());
     }
+
+    @Test
+    void parseMalformedOffsetsDoesNotThrow() {
+        List<PatternEngine.Match> matches = PatternEngine.parseMatchesJson(
+                "[{\"start\":\"bad\",\"end\":999999999999,\"match\":\"x\"}]", PiiCategory.SSN);
+        assertEquals(1, matches.size());
+        assertEquals(0, matches.get(0).start());
+        assertEquals(0, matches.get(0).end());
+        assertEquals("x", matches.get(0).text());
+    }
 }

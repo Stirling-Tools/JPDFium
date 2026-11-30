@@ -29,7 +29,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * <p>
  * Wraps the native repair, Brotli, PDFio, lcms2, and OpenJPEG functions
  * declared in {@code jpdfium.h}. All Phase 2 libraries are opt-in:
- * if absent at build time, the native functions return {@code -5}
+ * if absent at build time, the native functions return {@code -99}
  * (JPDFIUM_ERR_NATIVE) and the Java methods return sentinel values.
  */
 public final class RepairLib {
@@ -38,7 +38,7 @@ public final class RepairLib {
     private static final int REPAIR_FIXED = 1;
     private static final int REPAIR_PARTIAL = 2;
     private static final int REPAIR_FAILED = -1;
-    private static final int ERR_NATIVE = -5;
+    private static final int ERR_NATIVE = -99;
 
     /** File-backed repair entry point; {@code null} on natives without it. */
     private static final MethodHandle REPAIR_PDF_FILE = Symbols.downcallOptional(
@@ -120,9 +120,10 @@ public final class RepairLib {
             if (bytes != null) {
                 // Publish atomically: stage a sibling temp file, then move it over the
                 // destination, so a partial write never truncates an existing output.
-                Path tmp =
-                        Files.createTempFile(
-                                output.toAbsolutePath().getParent(), ".jpdfium-repair-", ".tmp");
+                Path parent = Objects.requireNonNull(
+                        output.toAbsolutePath().getParent(),
+                        "output must not be a filesystem root");
+                Path tmp = Files.createTempFile(parent, ".jpdfium-repair-", ".tmp");
                 try {
                     Files.write(tmp, bytes);
                     // createTempFile is 0600; when replacing an existing file keep its
@@ -348,11 +349,18 @@ public final class RepairLib {
                         expectedComponents, jsonPtrSeg);
 
                 MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
-                return result;
+                return readValidationResult(rc, strPtr);
             }
         });
+    }
+
+    private static String readValidationResult(int rc, MemorySegment strPtr) {
+        if (strPtr.equals(MemorySegment.NULL)) return null;
+        try {
+            return rc == ERR_NATIVE ? null : FfmHelper.readNativeString(strPtr);
+        } finally {
+            JpdfiumH.jpdfium_free_string(strPtr);
+        }
     }
 
     /**
@@ -404,9 +412,7 @@ public final class RepairLib {
                         dataSeg, jpxData.length, jsonPtrSeg);
 
                 MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
-                return result;
+                return readValidationResult(rc, strPtr);
             }
         });
     }

@@ -45,7 +45,7 @@ public class GettingStartedExample {
     static void main(String[] args) throws Exception {
         Path input = args.length > 0 ? Path.of(args[0]) : Path.of("/tmp/test.pdf");
 
-        // The native library is loaded automatically when you open a document.
+        // The native library is loaded automatically when a document is opened.
         // To verify it's available:
         NativeLoader.ensureLoaded();
         System.out.println("Platform: " + NativeLoader.detectPlatform());
@@ -87,7 +87,7 @@ public class GettingStartedExample {
             System.out.println("\n=== 5. Text Search ===");
             try (PdfPage page = doc.page(0)) {
                 String searchJson = page.findTextJson("the");
-                int matchCount = searchJson.equals("[]") ? 0 : searchJson.split("\\{").length - 1;
+                int matchCount = "[]".equals(searchJson) ? 0 : searchJson.split("\\{").length - 1;
                 System.out.printf("Found %d matches for 'the'%n", matchCount);
             }
 

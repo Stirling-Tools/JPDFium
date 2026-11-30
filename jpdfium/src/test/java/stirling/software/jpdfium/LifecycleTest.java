@@ -24,7 +24,6 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.Path;
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -51,8 +50,7 @@ class LifecycleTest {
     }
 
     private static byte[] pdfBytes() throws IOException {
-        return Objects.requireNonNull(
-                LifecycleTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
+        return TestResources.read(LifecycleTest.class, "/pdfs/general/minimal.pdf");
     }
 
     // Structural mutation must invalidate pages opened before it.
@@ -191,7 +189,7 @@ class LifecycleTest {
     @Test
     void throwingChannelPropagatesAndReleasesGuard() throws Exception {
         try (PdfDocument doc = PdfDocument.open(pdfPath())) {
-            WritableByteChannel throwing = new WritableByteChannel() {
+            WritableByteChannel throwing = new WritableByteChannel() {  // NOPMD - in-memory test channel
                 private boolean open = true;
 
                 @Override
@@ -224,7 +222,7 @@ class LifecycleTest {
         try (PdfDocument doc = PdfDocument.open(pdfPath())) {
             int expectedPages = doc.pageCount();
             ByteArrayOutputStream sink = new ByteArrayOutputStream();
-            WritableByteChannel chunked = new WritableByteChannel() {
+            WritableByteChannel chunked = new WritableByteChannel() {  // NOPMD - in-memory test channel
                 private boolean open = true;
 
                 @Override
@@ -457,7 +455,7 @@ class LifecycleTest {
         assumeTrue(NativeRuntime.isFull(), "concurrency probe requires real native library");
         try (PdfDocument doc = PdfDocument.open(pdfPath())) {
             AtomicInteger writes = new AtomicInteger();
-            WritableByteChannel slow = new WritableByteChannel() {
+            WritableByteChannel slow = new WritableByteChannel() {  // NOPMD - in-memory test channel
                 private boolean open = true;
 
                 @Override
@@ -488,7 +486,7 @@ class LifecycleTest {
                 try {
                     JpdfiumLib.docSaveTo(doc.nativeHandle(), slow);
                 } catch (IOException e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             });
             saver.start();

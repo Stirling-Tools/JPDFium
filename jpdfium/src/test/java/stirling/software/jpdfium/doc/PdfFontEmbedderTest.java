@@ -1,5 +1,9 @@
 package stirling.software.jpdfium.doc;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
@@ -316,8 +320,8 @@ class PdfFontEmbedderTest {
     @Test
     void blankNormalizedFontNameIsRejected() {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
-        byte[] pdf = new byte[] {1};
-        byte[] font = new byte[] {1, 2, 3};
+        byte[] pdf = {1};
+        byte[] font = {1, 2, 3};
         for (String name : new String[] {"/", " / ", "  "}) {
             IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                     () -> PdfFontEmbedder.embed(pdf, Map.of(name, font)),
@@ -370,7 +374,7 @@ class PdfFontEmbedderTest {
                 font.setItem(COSName.SUBTYPE, COSName.TYPE1);
                 font.setName(COSName.BASE_FONT, "Helvetica");
                 font.setItem(COSName.FONT_DESC, descriptor);
-                if (key.equals("F2")) {
+                if ("F2".equals(key)) {
                     COSDictionary encoding = new COSDictionary();
                     COSArray differences = new COSArray();
                     differences.add(COSInteger.get(65));
@@ -385,9 +389,9 @@ class PdfFontEmbedderTest {
             COSDictionary resources = new COSDictionary();
             resources.setItem(COSName.FONT, fonts);
             page.setResources(new PDResources(resources));
-            page.setContents(new PDStream(pdf, new java.io.ByteArrayInputStream(
+            page.setContents(new PDStream(pdf, new ByteArrayInputStream(
                     "BT /F1 12 Tf 40 700 Td (Hello) Tj /F2 12 Tf (A) Tj ET".getBytes(
-                            java.nio.charset.StandardCharsets.US_ASCII))));
+                            StandardCharsets.US_ASCII))));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             pdf.save(out);
             input = out.toByteArray();
@@ -425,13 +429,13 @@ class PdfFontEmbedderTest {
         try (PDDocument pdf = new PDDocument()) {
             PDPage page = new PDPage();
             pdf.addPage(page);
-            var sigDict = new org.apache.pdfbox.cos.COSDictionary();
+            var sigDict = new COSDictionary();
             sigDict.setItem(COSName.TYPE, COSName.getPDFName("Sig"));
-            var byteRange = new org.apache.pdfbox.cos.COSArray();
-            byteRange.add(org.apache.pdfbox.cos.COSInteger.get(0));
-            byteRange.add(org.apache.pdfbox.cos.COSInteger.get(100));
-            byteRange.add(org.apache.pdfbox.cos.COSInteger.get(200));
-            byteRange.add(org.apache.pdfbox.cos.COSInteger.get(300));
+            var byteRange = new COSArray();
+            byteRange.add(COSInteger.get(0));
+            byteRange.add(COSInteger.get(100));
+            byteRange.add(COSInteger.get(200));
+            byteRange.add(COSInteger.get(300));
             sigDict.setItem(COSName.getPDFName("ByteRange"), byteRange);
             pdf.getDocumentCatalog().getCOSObject().setItem(COSName.getPDFName("MockSig"), sigDict);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -469,7 +473,7 @@ class PdfFontEmbedderTest {
             assertNotNull(pdf.getDocumentCatalog().getMetadata(),
                     "XMP metadata must survive font replacement");
             String xmp = new String(pdf.getDocumentCatalog().getMetadata().toByteArray(),
-                    java.nio.charset.StandardCharsets.UTF_8);
+                    StandardCharsets.UTF_8);
             assertTrue(xmp.contains("Memory Font Data"),
                     "XMP title must survive font replacement");
             assertFalse(pdf.getDocumentCatalog().getOutputIntents().isEmpty(),
@@ -496,7 +500,7 @@ class PdfFontEmbedderTest {
                 assertNotNull(pdf.getDocumentCatalog().getMetadata(),
                         "XMP metadata must survive font replacement on PdfDocument overload");
                 String xmp = new String(pdf.getDocumentCatalog().getMetadata().toByteArray(),
-                        java.nio.charset.StandardCharsets.UTF_8);
+                        StandardCharsets.UTF_8);
                 assertTrue(xmp.contains("Memory Font Data"),
                         "XMP title must survive font replacement on PdfDocument overload");
                 assertFalse(pdf.getDocumentCatalog().getOutputIntents().isEmpty(),
@@ -538,16 +542,16 @@ class PdfFontEmbedderTest {
         try (PdfDocument doc = PdfDocument.open(input)) {
             List<PdfFontAuditor.FontResource> resources = PdfFontAuditor.inventory(doc);
             assertTrue(resources.stream().anyMatch(resource ->
-                            resource.baseName().equals("Helvetica")
+                            "Helvetica".equals(resource.baseName())
                                     && resource.resourceOnly() && !resource.embedded()),
                     "unused Helvetica resource must be inventoried");
             assertTrue(resources.stream().anyMatch(resource ->
-                            resource.baseName().equals("ZapfDingbats") && !resource.embedded()),
+                            "ZapfDingbats".equals(resource.baseName()) && !resource.embedded()),
                     "ZapfDingbats must be inventoried even when only an appearance uses it");
 
             PdfFontAuditor.AuditReport report = PdfFontAuditor.auditAll(doc);
             assertTrue(report.nonEmbeddedFonts().stream().anyMatch(font ->
-                            font.baseName().equals("Helvetica") && font.pages().isEmpty()),
+                            "Helvetica".equals(font.baseName()) && font.pages().isEmpty()),
                     "auditAll must report the resource-only font as non-embedded");
         }
     }
@@ -582,12 +586,12 @@ class PdfFontEmbedderTest {
 
         try (PdfDocument doc = PdfDocument.open(input)) {
             PdfFontAuditor.FontResource unused = PdfFontAuditor.inventory(doc).stream()
-                    .filter(resource -> resource.baseName().equals("Times-Roman"))
+                    .filter(resource -> "Times-Roman".equals(resource.baseName()))
                     .findFirst().orElseThrow();
             assertTrue(unused.resourceOnly(), "Times-Roman must only exist in AcroForm /DR");
             assertFalse(unused.embedded(), "the unused resource starts without a program");
             assertTrue(PdfFontAuditor.auditAll(doc).nonEmbeddedFonts().stream()
-                            .anyMatch(font -> font.baseName().equals("Times-Roman")),
+                            .anyMatch(font -> "Times-Roman".equals(font.baseName())),
                     "the unused resource must be audited even though no page draws with it");
         }
 
@@ -628,7 +632,7 @@ class PdfFontEmbedderTest {
     }
 
     private static Map<String, byte[]> findAllEmbeddedFonts(byte[] input) throws Exception {
-        Map<String, byte[]> fonts = new java.util.HashMap<>();
+        Map<String, byte[]> fonts = new HashMap<>();
         try (PDDocument pdf = Loader.loadPDF(input)) {
             for (PDPage page : pdf.getPages()) {
                 PDResources resources = page.getResources();

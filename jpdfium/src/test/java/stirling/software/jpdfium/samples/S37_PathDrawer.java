@@ -31,7 +31,7 @@ public class S37_PathDrawer {
                 if (doc.pageCount() == 0) continue;
                 try (PdfPage page = doc.page(0)) {
                     // Draw a filled red rectangle
-                    PdfPathDrawer.on(doc.rawHandle(), page.rawHandle())
+                    PdfPathDrawer.on(page.rawHandle())
                             .fillColor(255, 0, 0, 128)
                             .strokeColor(0, 0, 0)
                             .strokeWidth(2f)
@@ -41,7 +41,7 @@ public class S37_PathDrawer {
                     System.out.printf("  %s: drew red rectangle%n", stem);
 
                     // Draw a blue line
-                    PdfPathDrawer.on(doc.rawHandle(), page.rawHandle())
+                    PdfPathDrawer.on(page.rawHandle())
                             .strokeColor(0, 0, 255)
                             .strokeWidth(3f)
                             .fillNone()
@@ -51,7 +51,7 @@ public class S37_PathDrawer {
                     System.out.printf("  %s: drew blue line%n", stem);
 
                     // Draw a green triangle
-                    PdfPathDrawer.on(doc.rawHandle(), page.rawHandle())
+                    PdfPathDrawer.on(page.rawHandle())
                             .fillColor(0, 200, 0, 180)
                             .strokeColor(0, 100, 0)
                             .fillWinding()

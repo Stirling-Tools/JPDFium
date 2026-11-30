@@ -115,8 +115,7 @@ public final class PdfVersionConverter {
      * handled by the writer rather than a header-only edit.
      */
     public static boolean forceVersion(Path input, Path output, PdfVersion version) {
-        if (version == null) return false;
-        return QpdfLib.forceVersionToFile(input, output, version.toString());
+        return version != null && QpdfLib.forceVersionToFile(input, output, version.toString());
     }
 
     /**

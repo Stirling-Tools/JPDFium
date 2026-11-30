@@ -7,6 +7,7 @@ import stirling.software.jpdfium.panama.NativeLoader;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,10 +22,10 @@ class NativeProbeTest {
         System.out.println("os.arch=" + System.getProperty("os.arch"));
         System.out.println("platform=" + NativeLoader.detectPlatform());
 
-        String arch = System.getProperty("os.arch").toLowerCase();
-        boolean isArm64 = arch.equals("aarch64") || arch.equals("arm64");
+        String arch = System.getProperty("os.arch").toLowerCase(Locale.ROOT);
+        boolean isArm64 = "aarch64".equals(arch) || "arm64".equals(arch);
         String platform = NativeLoader.detectPlatform();
-        if (isArm64 && platform.equals("darwin-x64")) {
+        if (isArm64 && "darwin-x64".equals(platform)) {
             System.out.println("NOTE: Intel-mode under Rosetta");
         }
 

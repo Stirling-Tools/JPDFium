@@ -30,9 +30,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
+import java.io.IOException;
 
 /**
- * SAMPLE 88 - Streaming &amp; Parallel Processing: Comprehensive Showcase.
+ * SAMPLE 88 - Streaming &amp; Parallel Processing: Showcase.
  *
  * <p>This sample demonstrates how <b>every parallelizable operation</b> in JPDFium
  * (S01-S87) can be accelerated with {@link PdfPipeline} and {@link ProcessingMode}.
@@ -399,7 +400,8 @@ public class S88_StreamingParallel {
 
             if (g.parallel != null && g.sequential != null && g.parallel.durationMs > 0) {
                 double speedup = safeDivide(g.sequential.durationMs, g.parallel.durationMs);
-                if (speedup > 1.1) totalPass++; else totalMarginal++;
+                if (speedup > 1.1) totalPass++;
+                else totalMarginal++;
             }
         }
 
@@ -533,7 +535,9 @@ public class S88_StreamingParallel {
                 }
             }
             // Java-side classification - runs in parallel
-            int highlights = 0, widgets = 0, other = 0;
+            int highlights = 0;
+            int widgets = 0;
+            int other = 0;
             for (Annotation a : annots) {
                 AnnotationType type = a.type();
                 if (type == AnnotationType.HIGHLIGHT) highlights++;
@@ -870,7 +874,11 @@ public class S88_StreamingParallel {
                 peakHeap.accumulateAndGet(memBean.getHeapMemoryUsage().getUsed(), Math::max);
                 long rss = readRssKB();
                 if (rss > 0) peakRss.accumulateAndGet(rss, Math::max);
-                try { Thread.sleep(25); } catch (InterruptedException e) { break; }
+                try {
+                    Thread.sleep(25);
+                } catch (InterruptedException e) {
+                    break;
+                }
             }
         });
         monitor.setDaemon(true);
@@ -901,7 +909,9 @@ public class S88_StreamingParallel {
                 if (line.startsWith("VmRSS:"))
                     return Long.parseLong(PATTERN.matcher(line).replaceAll(""));
             }
-        } catch (Exception _) {}
+        } catch (IOException | NumberFormatException _) {
+            return -1;
+        }
         return -1;
     }
 

@@ -11,22 +11,16 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 /**
- * Hand-linked direct downcall method handles for hot leaf native operations.
+ * Hand-linked direct downcall handles for hot leaf native operations.
  *
- * <p>Handles marked critical use {@code Linker.Option.critical(false)} when
- * the {@code jpdfium.ffm.critical} system property is {@code true} (the
- * default); any failure falls back to a plain downcall in {@link #link}.
- * Every signature here already has a foreign entry in
- * {@code reachability-metadata.json}, which is what keeps GraalVM
- * native-image working since the whole {@code panama} package is
- * {@code initialize-at-run-time} and every handle is created at image
- * runtime. Resource-cleanup handles ({@code DOC_CLOSE}, {@code PAGE_CLOSE},
- * {@code FLASHTEXT_FREE}) always use plain downcalls because cleanup work
- * does not satisfy the short-call contract.
+ * <p>Critical handles use {@code Linker.Option.critical(false)} when
+ * {@code jpdfium.ffm.critical} is true (the default) and fall back to a plain
+ * downcall in {@link #link}. Cleanup handles always use plain downcalls.
+ * Signatures have reachability metadata so GraalVM native-image can create
+ * the handles at run time.
  *
- * <p>These direct handles are not wrapped by combinators; callers must invoke
- * them from inside the {@link PdfiumRuntime} execution domain
- * ({@code execute}/{@code executeTeardown}).
+ * <p>Callers must invoke these handles inside the {@link PdfiumRuntime}
+ * execution domain.
  */
 public final class FastLinks {
 

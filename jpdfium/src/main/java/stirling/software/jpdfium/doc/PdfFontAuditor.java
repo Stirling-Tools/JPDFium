@@ -175,7 +175,7 @@ public final class PdfFontAuditor {
                 }
 
                 if (AnnotationBindings.FPDFPage_GetAnnotCount != null) {
-                    int annotCount = 0;
+                    int annotCount;
                     try {
                         annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
                     } catch (Throwable t) {
@@ -188,7 +188,7 @@ public final class PdfFontAuditor {
                             throw new JPDFiumException("Annotation font inspection is required but not supported by this PDFium build");
                         }
                         for (int a = 0; a < annotCount; a++) {
-                            MemorySegment annot = MemorySegment.NULL;
+                            MemorySegment annot;
                             try {
                                 annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, a);
                             } catch (Throwable t) {
@@ -598,7 +598,7 @@ public final class PdfFontAuditor {
         }
     }
 
-    private static class FontBuilder {
+    private static final class FontBuilder {
         String baseName;
         String familyName;
         boolean embedded;

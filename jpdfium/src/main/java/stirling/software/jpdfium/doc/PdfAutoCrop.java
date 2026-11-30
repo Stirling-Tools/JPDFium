@@ -23,7 +23,7 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  * to remove excess whitespace/margins. Supports two detection methods:
  * <ul>
  *   <li><b>Text-based</b> (fast): scans character bounding boxes via {@code FPDFText_GetCharBox}</li>
- *   <li><b>Bitmap-based</b> (comprehensive): renders at low DPI and scans for non-white pixels,
+ *   <li><b>Bitmap-based</b> (content scan): renders at low DPI and scans for non-white pixels,
  *       catching images, vectors, and text alike</li>
  * </ul>
  *
@@ -200,7 +200,10 @@ public final class PdfAutoCrop {
 
                 // Scan for content bounds (non-white pixels)
                 int whiteVal = (int) (whiteThreshold * 255);
-                int minX = bmpW, minY = bmpH, maxX = -1, maxY = -1;
+                int minX = bmpW;
+                int minY = bmpH;
+                int maxX = -1;
+                int maxY = -1;
 
                 // BGRx read as one 32-bit word; little-endian, since the masks assume the low byte is B.
                 ValueLayout.OfInt pixelLayout =

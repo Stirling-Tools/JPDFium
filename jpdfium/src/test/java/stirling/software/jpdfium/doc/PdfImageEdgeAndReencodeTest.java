@@ -60,7 +60,7 @@ class PdfImageEdgeAndReencodeTest {
             BufferedImage image = noisyImage(800, 1200);
             PDImageXObject img = JPEGFactory.createFromImage(doc, image, 0.9f);
             BufferedImage alpha = new BufferedImage(400, 600, BufferedImage.TYPE_BYTE_GRAY);
-            java.awt.Graphics2D g = alpha.createGraphics();
+            Graphics2D g = alpha.createGraphics();
             g.setColor(Color.BLACK);
             g.fillRect(0, 0, 400, 600);
             g.setColor(Color.WHITE);

@@ -17,10 +17,14 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -48,6 +52,8 @@ import java.util.regex.Pattern;
 public final class PdfAnnotationExchange {
 
     private static final Pattern PATTERN = Pattern.compile("\\s+");
+    private static final Pattern XFDF_FIELD_TOKEN =
+            Pattern.compile("<(/?)(field|value)(?=[\\s/>])([^>]*)>");
 
     private PdfAnnotationExchange() {}
 
@@ -223,7 +229,10 @@ public final class PdfAnnotationExchange {
         }
 
         // Parse form field values
-        fieldsImported = importFormValues(doc, xfdf);
+        fieldsImported = importFormValues(doc, xfdf, warnings);
+        if (annotationsImported == 0 && fieldsImported == 0) {
+            warnings.add("No XFDF annotations or form fields found");
+        }
 
         return new ImportResult(annotationsImported, fieldsImported, warnings);
     }
@@ -325,8 +334,12 @@ public final class PdfAnnotationExchange {
      * @return import result
      */
     public static ImportResult importFormXfdf(PdfDocument doc, String xfdf) {
-        int fields = importFormValues(doc, xfdf);
-        return new ImportResult(0, fields, Collections.emptyList());
+        List<String> warnings = new ArrayList<>();
+        int fields = importFormValues(doc, xfdf, warnings);
+        if (fields == 0 && warnings.isEmpty()) {
+            warnings.add("No XFDF form fields found");
+        }
+        return new ImportResult(0, fields, warnings);
     }
 
     /**
@@ -488,25 +501,43 @@ public final class PdfAnnotationExchange {
         }
     }
 
-    private static int importFormValues(PdfDocument doc, String xfdf) {
-        int imported = 0;
-        int pos = 0;
-        while ((pos = xfdf.indexOf("<field", pos)) >= 0) {
-            int tagEnd = xfdf.indexOf('>', pos);
-            if (tagEnd < 0) break;
-            String attrs = xfdf.substring(pos, tagEnd);
-            String name = parseStringAttr(attrs, "name");
-            pos = tagEnd + 1;
-
-            int valStart = xfdf.indexOf("<value>", pos);
-            int valEnd = xfdf.indexOf("</value>", pos);
-            if (valStart >= 0 && valEnd >= 0 && name != null) {
-                String value = xfdf.substring(valStart + 7, valEnd);
-                // Form field values are set via widget annotations - find and update
-                imported++;
+    private static int importFormValues(PdfDocument doc, String xfdf, List<String> warnings) {
+        Map<String, String> values = new LinkedHashMap<>();
+        // Stack of enclosing field names; nested XFDF fields join with '.'
+        Deque<String> names = new ArrayDeque<>();
+        Matcher m = XFDF_FIELD_TOKEN.matcher(xfdf);
+        while (m.find()) {
+            boolean closing = !m.group(1).isEmpty();
+            boolean selfClosing = m.group(3).endsWith("/");
+            if ("field".equals(m.group(2))) {
+                if (closing) {
+                    names.pollLast();
+                } else if (!selfClosing) {
+                    String name = parseStringAttr(m.group(3), "name");
+                    names.addLast(name == null ? "" : name);
+                }
+            } else if (!closing && !names.isEmpty() && !names.peekLast().isEmpty()) {
+                String full = String.join(".", names.stream().filter(n -> !n.isEmpty()).toList());
+                int valEnd = selfClosing ? m.end() : xfdf.indexOf("</value>", m.end());
+                if (valEnd < 0) break;
+                values.putIfAbsent(full, selfClosing ? "" : unescapeXml(xfdf.substring(m.end(), valEnd)));
+                m.region(selfClosing ? m.end() : valEnd + 8, xfdf.length());
             }
         }
-        return imported;
+        if (values.isEmpty()) {
+            return 0;
+        }
+        try {
+            FillResult result = PdfFormFiller.fill(doc).fromMap(values).apply();
+            if (!result.skippedFields().isEmpty()) {
+                warnings.add("Skipped XFDF form fields: "
+                        + String.join(", ", result.skippedFields()));
+            }
+            return result.filledCount();
+        } catch (RuntimeException e) {
+            warnings.add("Failed to import XFDF form fields: " + e.getMessage());
+            return 0;
+        }
     }
 
     private static String typeToXfdfTag(AnnotationType type) {

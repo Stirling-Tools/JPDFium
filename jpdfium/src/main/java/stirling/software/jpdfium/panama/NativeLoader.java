@@ -291,7 +291,7 @@ public final class NativeLoader {
             // references by name (from pdfium.dll's import table) resolve
             // against the already-loaded module instead of re-searching disk.
             //
-            // Multi-pass: deps have their own inter-dependencies and we don't
+            // Multi-pass: dependencies have their own inter-dependencies and are not
             // know the topological order at runtime. Keep retrying failed
             // loads until either all succeed or a pass makes no progress.
             // Pre-load bundled dependencies in tmpDir before loading pdfium and bridge.
@@ -421,7 +421,7 @@ public final class NativeLoader {
             }
             if (failed.size() == remaining.size()) {
                 // No progress this pass - remaining libs likely depend on
-                // something not in the manifest (e.g. a system DLL we can't
+                // something not in the manifest (e.g. a system DLL that cannot
                 // help with). Let pdfium/bridge load surface the real error if any.
                 break;
             }

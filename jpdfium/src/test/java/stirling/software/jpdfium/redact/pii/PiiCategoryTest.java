@@ -31,7 +31,7 @@ class PiiCategoryTest {
 
     @Test
     void fromKeyWithNullThrows() {
-        assertThrows(Exception.class, () -> PiiCategory.fromKey(null));
+        assertThrows(NullPointerException.class, () -> PiiCategory.fromKey(null));
     }
 
     @Test

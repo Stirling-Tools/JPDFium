@@ -129,8 +129,7 @@ class PdfCompressorDetectionTest {
     }
 
     private static byte[] deflate(byte[] in) {
-        Deflater deflater = new Deflater();
-        try {
+                try (Deflater deflater = new Deflater()) {
             deflater.setInput(in);
             deflater.finish();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -142,8 +141,6 @@ class PdfCompressorDetectionTest {
                 }
             }
             return out.toByteArray();
-        } finally {
-            deflater.end();
         }
     }
 }

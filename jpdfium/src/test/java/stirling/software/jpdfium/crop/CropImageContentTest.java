@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.crop;
 
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.contentstream.PDFStreamEngine;
 import org.apache.pdfbox.contentstream.operator.Operator;
@@ -119,7 +121,7 @@ class CropImageContentTest {
 
     private static byte[] solidFullPageImagePdf(Color color) throws IOException {
         try (PDDocument doc = new PDDocument()) {
-            PDPage page = new PDPage(org.apache.pdfbox.pdmodel.common.PDRectangle.LETTER);
+            PDPage page = new PDPage(PDRectangle.LETTER);
             doc.addPage(page);
             BufferedImage bi = new BufferedImage(600, 800, BufferedImage.TYPE_INT_RGB);
             Graphics2D g = bi.createGraphics();
@@ -192,7 +194,12 @@ class CropImageContentTest {
 
         // Matrix from the fixture: unit square -> x in [120,320], y in [100,300],
         // bitmap row 0 along x = 120 (page-space mapping replicated here).
-        final double a = 0, b = 200, c = -200, d = 0, e = 320, f = 100;
+        final double a = 0;
+        final double b = 200;
+        final double c = -200;
+        final double d = 0;
+        final double e = 320;
+        final double f = 100;
         int mismatches = 0;
         int kept = 0;
         int erased = 0;

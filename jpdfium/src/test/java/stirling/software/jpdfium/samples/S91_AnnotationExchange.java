@@ -173,7 +173,8 @@ public class S91_AnnotationExchange {
                  PdfDocument imported = PdfDocument.open(
                          outDir.resolve(SampleBase.stem(input) + "-imported.pdf"))) {
 
-                int origCount = 0, importCount = 0;
+                int origCount = 0;
+                int importCount = 0;
                 for (int p = 0; p < original.pageCount(); p++) {
                     try (PdfPage page = original.page(p)) {
                         origCount += PdfAnnotations.count(page.rawHandle());

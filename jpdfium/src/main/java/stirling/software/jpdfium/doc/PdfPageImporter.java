@@ -63,7 +63,7 @@ public final class PdfPageImporter {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment rangeStringSegment = arena.allocate(bytes.length + 1L);
                 rangeStringSegment.copyFrom(MemorySegment.ofArray(bytes));
-                rangeStringSegment.set(ValueLayout.JAVA_BYTE, bytes.length, (byte) 0);
+                rangeStringSegment.set(JAVA_BYTE, bytes.length, (byte) 0);
                 int success = (int) PageImportBindings.FPDF_ImportPages.invokeExact(
                         destinationDocSegment, sourceDocSegment, rangeStringSegment, insertAt);
                 return success != 0;
@@ -85,8 +85,8 @@ public final class PdfPageImporter {
      */
     public static boolean importPagesByIndex(MemorySegment destinationDocSegment, MemorySegment sourceDocSegment,
                                               int[] pageIndices, int insertAt) {
-        if (PageImportBindings.FPDF_ImportPagesByIndex == null) return true;
-        return PdfiumRuntime.execute(() -> {
+        return PageImportBindings.FPDF_ImportPagesByIndex == null
+                || PdfiumRuntime.execute(() -> {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment indicesSegment = arena.allocate(
                         ValueLayout.JAVA_INT, pageIndices.length);

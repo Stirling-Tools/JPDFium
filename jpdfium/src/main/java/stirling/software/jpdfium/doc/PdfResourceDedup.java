@@ -102,7 +102,8 @@ public final class PdfResourceDedup {
                     if (type == FPDF_PAGEOBJ_IMAGE) {
                         totalImages++;
                         String fp = fingerprint(obj);
-                        int w = 0, h = 0;
+                        int w = 0;
+                        int h = 0;
                         try (var arena = Arena.ofConfined()) {
                             var wBuf = arena.allocate(ValueLayout.JAVA_INT);
                             var hBuf = arena.allocate(ValueLayout.JAVA_INT);
@@ -156,29 +157,26 @@ public final class PdfResourceDedup {
             int w = wBuf.get(ValueLayout.JAVA_INT, 0);
             int h = hBuf.get(ValueLayout.JAVA_INT, 0);
 
-            // Use dimensions + bounds as a quick fingerprint
+            // Use dimensions as a quick fingerprint
             // (Full pixel comparison would require rendering, which is expensive)
             try {
-                var lb = arena.allocate(ValueLayout.JAVA_FLOAT);
-                var bb = arena.allocate(ValueLayout.JAVA_FLOAT);
-                var rb = arena.allocate(ValueLayout.JAVA_FLOAT);
-                var tb = arena.allocate(ValueLayout.JAVA_FLOAT);
-                int ok = (int) PageEditBindings.FPDFPageObj_GetBounds.invokeExact(imgObj, lb, bb, rb, tb);
-            if (ok == 0) {
-                throw new JPDFiumException("FPDFPageObj_GetBounds failed");
-            }
+                long floatBytes = ValueLayout.JAVA_FLOAT.byteSize();
+                MemorySegment bounds = arena.allocate(ValueLayout.JAVA_FLOAT, 4);
+                int ok = (int) PageEditBindings.FPDFPageObj_GetBounds.invokeExact(
+                        imgObj,
+                        bounds.asSlice(0, floatBytes),
+                        bounds.asSlice(floatBytes, floatBytes),
+                        bounds.asSlice(floatBytes * 2, floatBytes),
+                        bounds.asSlice(floatBytes * 3, floatBytes));
+                if (ok == 0) {
+                    throw new JPDFiumException("FPDFPageObj_GetBounds failed");
+                }
 
-                float left = lb.get(ValueLayout.JAVA_FLOAT, 0);
-                float bottom = bb.get(ValueLayout.JAVA_FLOAT, 0);
-                float right = rb.get(ValueLayout.JAVA_FLOAT, 0);
-                float top = tb.get(ValueLayout.JAVA_FLOAT, 0);
-
-                // Hash dimensions + display bounds
+                // Hash dimensions
                 MessageDigest md = MessageDigest.getInstance("SHA-256");
                 md.update(intBytes(w));
                 md.update(intBytes(h));
-                // Note: for true dedup, you'd want to hash the raw image data.
-                // As a heuristic, images with identical pixel dimensions are candidates.
+                // Dimensions are a heuristic; full deduplication would hash the raw image data.
                 byte[] hash = md.digest(intBytes(w * 31 + h));
                 return hex(hash).substring(0, 16);
             } catch (Throwable t) {

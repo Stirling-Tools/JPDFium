@@ -22,13 +22,11 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         List<SearchMatch> matches;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             matches = PdfTextSearcher.searchPage(doc, pageIndex, query);
- *         }
+ *         matches = PdfTextSearcher.searchPage(doc, pageIndex, query);
  *         allMatches.addAll(matches); // thread-safe aggregation
  *     });
  * }</pre>
- * <p>See {@link S88_StreamingParallel} for comprehensive benchmarks.
+ * <p>See {@link S88_StreamingParallel} for benchmarks.
  *
  * <p><strong>VM Options required in IntelliJ:</strong>
  * {@code --enable-native-access=ALL-UNNAMED}

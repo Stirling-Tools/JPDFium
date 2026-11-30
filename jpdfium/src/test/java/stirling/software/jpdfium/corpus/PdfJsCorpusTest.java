@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.corpus;
 
+import stirling.software.jpdfium.TestResources;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
@@ -50,14 +51,14 @@ class PdfJsCorpusTest {
         List<Path> files;
         try (Stream<Path> paths = Files.list(dir)) {
             files = paths.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".pdf"))
+                    .filter(path -> TestResources.fileName(path).endsWith(".pdf"))
                     .sorted()
                     .limit(LIMIT)
                     .toList();
         }
         assertTrue(!files.isEmpty(), "no PDF.js files found under " + dir);
         return files.stream().map(path -> DynamicTest.dynamicTest(
-                path.getFileName().toString(), () -> probe(path)));
+                TestResources.fileName(path), () -> probe(path)));
     }
 
     @AfterAll
@@ -66,7 +67,7 @@ class PdfJsCorpusTest {
     }
 
     private static void probe(Path input) throws Exception {
-        assumeTrue(!KNOWN_PATHOLOGICAL.contains(input.getFileName().toString()),
+        assumeTrue(!KNOWN_PATHOLOGICAL.contains(TestResources.fileName(input)),
                 "known pathological corpus fixture");
         assumeTrue(Files.size(input) < 64L * 1024 * 1024, "oversized fixture");
         PdfDocument doc;
@@ -82,7 +83,7 @@ class PdfJsCorpusTest {
             BufferedImage image = new PdfRenderer(source).renderImageWithDPI(0, DPI);
             assertTrue(image.getWidth() > 0 && image.getHeight() > 0);
             boolean flattenAnnotations =
-                    input.getFileName().toString().matches(".*(annotation|form|widget).*");
+                    TestResources.fileName(input).matches(".*(annotation|form|widget).*");
             int annotations = flattenAnnotations ? annotationCount(source) : 0;
             if (flattenAnnotations) {
                 for (int i = 0; i < pages; i++) {

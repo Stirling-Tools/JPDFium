@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
+import java.util.Objects;
 import org.tukaani.xz.XZInputStream;
 import stirling.software.jpdfium.panama.NativeLoader;
 
@@ -66,7 +67,8 @@ public final class VipsNatives {
                     continue;
                 }
                 extracted.add(out);
-                String n = out.getFileName().toString();
+                String n = Objects.requireNonNull(out.getFileName(), "extracted library has no name")
+                        .toString();
                 if (vips == null && isVipsLib(n)) {
                     vips = out.toString();
                 } else if (glib == null && isGlibLib(n)) {
@@ -192,13 +194,14 @@ public final class VipsNatives {
      * loader, mirroring what {@code vips --plugin} does. Opening a module
      * runs its init entry and registers its operations. Needed on Windows
      * where such codecs ship as separate files that libvips never scans for
-     * (it only looks next to its own install dir, which is our temp dir
+     * (it only looks next to its own install dir, which is the temporary directory
      * without the versioned modules subdirectory).
      */
     private static void loadVipsPlugins(Path dir, List<Path> extracted) {
         List<Path> plugins = new ArrayList<>();
         for (Path lib : extracted) {
-            String n = lib.getFileName().toString();
+            String n = Objects.requireNonNull(lib.getFileName(), "extracted library has no name")
+                    .toString();
             if (isVipsLib(n) || isGlibLib(n) || isGobjectLib(n)) {
                 continue;
             }

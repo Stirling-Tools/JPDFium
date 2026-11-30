@@ -21,7 +21,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.concurrent.Callable;
@@ -43,8 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SaveTransportTest {
 
     private static byte[] pdfBytes() throws IOException {
-        return Objects.requireNonNull(SaveTransportTest.class.getResourceAsStream(
-                "/pdfs/general/minimal.pdf")).readAllBytes();
+        return TestResources.read(SaveTransportTest.class, "/pdfs/general/minimal.pdf");
     }
 
     @Test
@@ -124,7 +122,7 @@ class SaveTransportTest {
         Path tmpdir = Path.of(System.getProperty("java.io.tmpdir"));
         Set<String> before = stagingNames(tmpdir);
         long liveBefore = BridgeAlloc.liveBytes(BridgeAlloc.Tag.SAVE_OUTPUT);
-        WritableByteChannel failing = new WritableByteChannel() {
+        WritableByteChannel failing = new WritableByteChannel() {  // NOPMD - failing test channel is in-memory
             private boolean open = true;
 
             @Override
@@ -181,7 +179,9 @@ class SaveTransportTest {
             assertEquals(posixMode(reference), posixMode(dest),
                     "a new destination must get the same mode a direct write would produce");
         } finally {
-            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
+            try (var entries = Files.newDirectoryStream(dir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
             Files.deleteIfExists(dir);
         }
     }
@@ -204,7 +204,9 @@ class SaveTransportTest {
             assertEquals("rw-rw-rw-", posixMode(dest),
                     "replacing a file must not silently change its permissions");
         } finally {
-            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
+            try (var entries = Files.newDirectoryStream(dir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
             Files.deleteIfExists(dir);
         }
     }
@@ -230,7 +232,9 @@ class SaveTransportTest {
             assertEquals(4, Files.size(real), "the symlink target must receive the output");
         } finally {
             if (Files.isSymbolicLink(link)) Files.delete(link);
-            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
+            try (var entries = Files.newDirectoryStream(dir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
             Files.deleteIfExists(dir);
         }
     }
@@ -324,8 +328,12 @@ class SaveTransportTest {
                         "successful publish must leave no staging file");
             }
         } finally {
-            for (Path p : Files.newDirectoryStream(linkDir)) Files.deleteIfExists(p);
-            for (Path p : Files.newDirectoryStream(realDir)) Files.deleteIfExists(p);
+            try (var entries = Files.newDirectoryStream(linkDir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
+            try (var entries = Files.newDirectoryStream(realDir)) {
+                for (Path p : entries) Files.deleteIfExists(p);
+            }
             Files.deleteIfExists(linkDir);
             Files.deleteIfExists(realDir);
         }

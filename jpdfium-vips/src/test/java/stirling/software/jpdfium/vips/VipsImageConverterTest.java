@@ -180,16 +180,16 @@ class VipsImageConverterTest {
     }
 
     @Test
-    void multiPageTiffDoesNotFallbackAfterCodecWrite() {
+    void multiPageTiffDoesNotFallbackAfterCodecWrite() throws Exception {
         VipsAvailability.State state = VipsAvailability.probe();
         assumeTrue(state.available(), "libvips unavailable: " + VipsAvailability.installMessage(state));
         assumeTrue(VipsAvailability.isFormatAvailable(VipsFormat.TIFF), "tiffsave unavailable");
 
         AtomicBoolean failed = new AtomicBoolean();
-        OutputStream flaky = new OutputStream() {
+        OutputStream flaky = new OutputStream() {  // NOPMD - in-memory test stream
             private void failOnce() {
                 if (failed.compareAndSet(false, true)) {
-                    throw new RuntimeException("simulated stream failure");
+                    throw new IllegalStateException("simulated stream failure");
                 }
             }
 
@@ -210,6 +210,7 @@ class VipsImageConverterTest {
         assertEquals("simulated stream failure", error.getMessage(),
                 "a codec write failure must not be retried on the same stream");
         assertTrue(failed.get());
+        flaky.close();
     }
 
     @Test
@@ -220,7 +221,7 @@ class VipsImageConverterTest {
 
         AtomicInteger bulkWrites = new AtomicInteger();
         AtomicInteger singleByteWrites = new AtomicInteger();
-        OutputStream counting = new OutputStream() {
+        OutputStream counting = new OutputStream() {  // NOPMD - in-memory test stream
             @Override
             public void write(int b) {
                 singleByteWrites.incrementAndGet();
@@ -346,7 +347,8 @@ class VipsImageConverterTest {
 
     /** A synthetic opaque RGBA view, identical to the one NativeProbeTest builds. */
     private static RenderedPageView createTestView() {
-        int w = 64, h = 64;
+        int w = 64;
+        int h = 64;
         byte[] rgba = new byte[w * h * 4];
         for (int i = 0; i < rgba.length; i += 4) {
             rgba[i] = (byte) 200;

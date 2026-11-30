@@ -108,7 +108,7 @@ public final class PathologicalPdfFactory {
             doc.save(out);
             return out.toByteArray();
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            throw new IllegalStateException(e);
         }
     }
 

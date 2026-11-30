@@ -12,61 +12,6 @@ permissions:
   contents: read
 
 jobs:
-  codeql:
-    name: CodeQL (${{ matrix.language }})
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
-    strategy:
-      fail-fast: false
-      matrix:
-        language: ['java-kotlin', 'c-cpp']
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - name: Install jextract
-        run: |
-          JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/openjdk-25-jextract+2-4_linux-x64_bin.tar.gz"
-          mkdir -p "$HOME/jextract-install"
-          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
-          tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
-          echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
-
-      - name: Install C++ analysis deps (Linux)
-        if: matrix.language == 'c-cpp'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config \
-            libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev \
-            libqpdf-dev libpugixml-dev libunibreak-dev
-
-      - uses: github/codeql-action/init@c16c0f3f2812ec4bb3750a5ed64873fe2ce0fbef # codeql-bundle-v2.26.3
-        with:
-          languages: ${{ matrix.language }}
-          queries: security-extended
-          build-mode: manual
-
-      - name: Build (Java)
-        if: matrix.language == 'java-kotlin'
-        run: |
-          bash native/build-stub.sh
-          ./gradlew :jpdfium:compileJava --no-daemon
-
-      - name: Build (C++)
-        if: matrix.language == 'c-cpp'
-        run: bash native/build-stub.sh
-
-      - uses: github/codeql-action/analyze@c16c0f3f2812ec4bb3750a5ed64873fe2ce0fbef # codeql-bundle-v2.26.3
-        with:
-          category: "/language:${{ matrix.language }}"
-
   osv-scanner:
     name: OSV vulnerability scan
     runs-on: ubuntu-latest

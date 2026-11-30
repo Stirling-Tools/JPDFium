@@ -1,0 +1,52 @@
+name: Release signature audit
+
+# Scorecard's Signed-Releases check looks at the last five release assets for
+# a signature or SLSA provenance file. The release workflows attach
+# provenance.intoto.jsonl to new releases; this audit catches a release that
+# ships without either before the five-release lookback hides it.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Audit the last five releases
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check for signatures or provenance
+        run: |
+          set -euo pipefail
+
+          mapfile -t tags < <(gh release list --exclude-drafts --limit 5 --json tagName --jq '.[].tagName')
+          if [ "${#tags[@]}" -eq 0 ]; then
+            echo "No releases found." >&2
+            exit 1
+          fi
+
+          failed=0
+          for tag in "${tags[@]}"; do
+            assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            if grep -qE '\.(intoto\.jsonl|asc|sig|sign|sigstore|sigstore\.json|minisig)$' <<< "$assets"; then
+              echo "OK: $tag"
+            else
+              echo "::error::Release $tag has no signature or provenance asset"
+              failed=1
+            fi
+          done
+
+          exit "$failed"

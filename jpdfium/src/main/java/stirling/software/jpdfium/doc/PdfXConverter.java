@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import java.awt.color.ColorSpace;
 import java.awt.color.ICC_Profile;
 import java.io.IOException;
+import java.util.Objects;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -98,13 +99,13 @@ public final class PdfXConverter {
             throw new IllegalArgumentException("input and output paths are required");
         }
         requireSupported(options);
+        Path parent = Objects.requireNonNull(
+                output.toAbsolutePath().getParent(), "output must not be a filesystem root");
         Path staging = null;
         Path metadata = null;
         try {
-            staging = Files.createTempFile(
-                    output.toAbsolutePath().getParent(), "jpdfium-pdfx-", ".pdf");
-            metadata = Files.createTempFile(
-                    output.toAbsolutePath().getParent(), "jpdfium-pdfx-meta-", ".pdf");
+            staging = Files.createTempFile(parent, "jpdfium-pdfx-", ".pdf");
+            metadata = Files.createTempFile(parent, "jpdfium-pdfx-meta-", ".pdf");
             int pages;
             try (PdfDocument source = PdfDocument.open(input)) {
                 pages = source.pageCount();

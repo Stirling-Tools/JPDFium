@@ -17,3 +17,20 @@ dependencies {
     // xz dependency for consumers.
     implementation("org.tukaani:xz:1.12")
 }
+
+dependencyLocking {
+    lockAllConfigurations()
+}
+
+// Usage: ../gradlew resolveAndLockAll --write-locks
+tasks.register("resolveAndLockAll") {
+    notCompatibleWithConfigurationCache("Resolves every configuration at execution time")
+    doFirst {
+        require(gradle.startParameter.isWriteDependencyLocks) {
+            "Run with --write-locks"
+        }
+    }
+    doLast {
+        configurations.filter { it.isCanBeResolved }.forEach { it.resolve() }
+    }
+}

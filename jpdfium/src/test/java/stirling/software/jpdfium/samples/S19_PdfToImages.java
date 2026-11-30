@@ -9,6 +9,7 @@ import stirling.software.jpdfium.model.PdfToImageOptions;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import java.util.Locale;
 
 /**
  * SAMPLE 19 - Convert PDF pages to images (PNG, JPEG, TIFF, WEBP, BMP).
@@ -24,10 +25,8 @@ import java.util.Set;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         RenderResult result;
- *         synchronized (PdfPipeline.PDFIUM_LOCK) {
- *             try (PdfPage page = doc.page(pageIndex)) {
- *                 result = page.renderAt(dpi);
- *             }
+ *         try (PdfPage page = doc.page(pageIndex)) {
+ *             result = page.renderAt(dpi);
  *         }
  *         // Encode + write in parallel (heavy CPU work)
  *         ImageIO.write(result.toBufferedImage(), format, outFile.toFile());
@@ -71,7 +70,7 @@ public class S19_PdfToImages {
                 System.out.printf("  pages: %d%n", pages);
 
                 for (FormatSpec spec : SPECS) {
-                    String label = spec.format.name().toLowerCase()
+                    String label = spec.format.name().toLowerCase(Locale.ROOT)
                             + (spec.transparent ? "-transparent" : "");
 
                     if (!PdfImageConverter.canWrite(spec.format)) {

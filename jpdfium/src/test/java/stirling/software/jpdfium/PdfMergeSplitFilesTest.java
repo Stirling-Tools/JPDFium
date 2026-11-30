@@ -307,7 +307,8 @@ class PdfMergeSplitFilesTest {
     }
 
     @Test
-    void extractPageRangeToFileMatchesBytesPath(@TempDir Path tmp) throws Exception {        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+    void extractPageRangeToFileMatchesBytesPath(@TempDir Path tmp) throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
         assumeTrue(QpdfLib.isExtractFileSupported(), "needs file-backed qpdf extract symbol");
 
         Path in = tmp.resolve("in.pdf");

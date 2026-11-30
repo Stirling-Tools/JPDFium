@@ -5,6 +5,42 @@ allprojects {
     repositories {
         mavenCentral()
     }
+
+    // Lock every resolved configuration. The lockfiles are checked in and the
+    // Dependency Hygiene workflow rejects drift; this keeps transitive
+    // resolution reproducible across machines and CI.
+    dependencyLocking {
+        lockAllConfigurations()
+    }
+
+    // Static-analysis toolchains are build-time only, but their transitive
+    // dependencies are still resolved and locked. Keep them on patched
+    // versions so the lockfile scan does not report shipped-code findings for
+    // jars that never enter the library or native bundles.
+    configurations.configureEach {
+        if (name in setOf("checkstyle", "spotbugs", "pmd", "jacocoAnt")) {
+            resolutionStrategy.force(
+                "com.google.guava:guava:33.8.0-jre",
+                "org.apache.commons:commons-lang3:3.20.0",
+                "org.apache.logging.log4j:log4j-api:2.25.5",
+                "org.apache.logging.log4j:log4j-core:2.25.5",
+                "org.codehaus.plexus:plexus-utils:3.6.1"
+            )
+        }
+    }
+
+    // Usage: ./gradlew resolveAndLockAll --write-locks
+    tasks.register("resolveAndLockAll") {
+        notCompatibleWithConfigurationCache("Resolves every configuration at execution time")
+        doFirst {
+            require(gradle.startParameter.isWriteDependencyLocks) {
+                "Run with --write-locks"
+            }
+        }
+        doLast {
+            configurations.filter { it.isCanBeResolved }.forEach { it.resolve() }
+        }
+    }
 }
 
 // Task to build the real native bridge (libjpdfium.so with real PDFium)

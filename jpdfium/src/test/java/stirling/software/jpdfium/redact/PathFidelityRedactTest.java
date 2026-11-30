@@ -1,5 +1,9 @@
 package stirling.software.jpdfium.redact;
 
+import org.apache.pdfbox.cos.COSBase;
+import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.cos.COSName;
+
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.junit.jupiter.api.Test;
@@ -53,7 +57,8 @@ class PathFidelityRedactTest {
 
     /** Count dark pixels along a horizontal scanline between x0..x1 (page pts). */
     private static int[] scanDark(BufferedImage img, double pageH, double x0, double x1, double y) {
-        int dark = 0, total = 0;
+        int dark = 0;
+        int total = 0;
         int py = (int) ((pageH - y) * SCALE);
         for (int px = (int) (x0 * SCALE); px <= (int) (x1 * SCALE); px++) {
             if (px < 0 || px >= img.getWidth() || py < 0 || py >= img.getHeight()) continue;
@@ -161,15 +166,15 @@ class PathFidelityRedactTest {
         try (PDDocument doc = Loader.loadPDF(saved)) {
             int images = 0;
             for (var key : doc.getDocument().getXrefTable().keySet()) {
-                org.apache.pdfbox.cos.COSBase base;
+                COSBase base;
                 try {
                     base = doc.getDocument().getObjectFromPool(key).getObject();
                 } catch (Exception _) {
                     continue;
                 }
-                if (base instanceof org.apache.pdfbox.cos.COSStream stream
-                        && org.apache.pdfbox.cos.COSName.IMAGE.equals(stream
-                                .getCOSName(org.apache.pdfbox.cos.COSName.SUBTYPE))) {
+                if (base instanceof COSStream stream
+                        && COSName.IMAGE.equals(stream
+                                .getCOSName(COSName.SUBTYPE))) {
                     images++;
                 }
             }

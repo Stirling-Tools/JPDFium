@@ -26,8 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SpoolTempLeakTest {
 
     private static byte[] pdfBytes() throws Exception {
-        return new String(ConcurrencyTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")
-                .readAllBytes(), StandardCharsets.ISO_8859_1).getBytes(StandardCharsets.ISO_8859_1);
+        return TestResources.read(ConcurrencyTest.class, "/pdfs/general/minimal.pdf");
     }
 
     private static Set<String> spools() throws Exception {

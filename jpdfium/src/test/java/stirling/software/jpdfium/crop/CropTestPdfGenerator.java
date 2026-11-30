@@ -1,5 +1,10 @@
 package stirling.software.jpdfium.crop;
 
+import org.apache.pdfbox.util.Matrix;
+import org.apache.pdfbox.pdmodel.interactive.form.PDTextField;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget;
+import java.util.List;
+
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -444,7 +449,7 @@ public final class CropTestPdfGenerator {
             PDImageXObject img = PDImageXObject.createFromByteArray(doc, twoTonePng(), "rot");
             try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
                 cs.saveGraphicsState();
-                cs.transform(new org.apache.pdfbox.util.Matrix(0, 200, -200, 0, 320, 100));
+                cs.transform(new Matrix(0, 200, -200, 0, 320, 100));
                 cs.drawImage(img, 0, 0, 1, 1);
                 cs.restoreGraphicsState();
             }
@@ -553,23 +558,23 @@ public final class CropTestPdfGenerator {
             acroForm.setDefaultAppearance("/Helv 12 Tf 0 g");
             doc.getDocumentCatalog().setAcroForm(acroForm);
 
-            org.apache.pdfbox.pdmodel.interactive.form.PDTextField field =
-                    new org.apache.pdfbox.pdmodel.interactive.form.PDTextField(acroForm);
+            PDTextField field =
+                    new PDTextField(acroForm);
             field.setPartialName("shared");
 
             // PDFBox 3 getWidgets() returns a detached list: register both
             // widgets through setWidgets so the field's /Kids holds them both.
-            var w0 = new org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget();
+            var w0 = new PDAnnotationWidget();
             w0.setRectangle(new PDRectangle(400, 600, 150, 20));
             w0.setPage(p0);
             p0.getAnnotations().add(w0);
 
-            var w1 = new org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget();
+            var w1 = new PDAnnotationWidget();
             w1.setRectangle(new PDRectangle(400, 600, 150, 20));
             w1.setPage(p1);
             p1.getAnnotations().add(w1);
 
-            field.setWidgets(java.util.List.of(w0, w1));
+            field.setWidgets(List.of(w0, w1));
             acroForm.getFields().add(field);
             field.setValue("SHARED_VALUE");
             return save(doc);
@@ -701,8 +706,9 @@ public final class CropTestPdfGenerator {
 
             if (page.getResources() == null) page.setResources(new PDResources());
             page.getResources().add(outer, "Fm0");
-            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {                cs.saveGraphicsState();
-                cs.transform(new org.apache.pdfbox.util.Matrix(1, 0, 0, 1, 50, 50));
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.saveGraphicsState();
+                cs.transform(new Matrix(1, 0, 0, 1, 50, 50));
                 cs.drawForm(outer);
                 cs.restoreGraphicsState();
             }
@@ -777,8 +783,8 @@ public final class CropTestPdfGenerator {
     private static void addTextField(PDDocument doc, PDPage page, PDAcroForm acroForm,
                                      String name, String value, float x, float y)
             throws IOException {
-        org.apache.pdfbox.pdmodel.interactive.form.PDTextField field =
-                new org.apache.pdfbox.pdmodel.interactive.form.PDTextField(acroForm);
+        PDTextField field =
+                new PDTextField(acroForm);
         field.setPartialName(name);
         var widget = field.getWidgets().get(0);
         widget.setRectangle(new PDRectangle(x, y, 150, 20));

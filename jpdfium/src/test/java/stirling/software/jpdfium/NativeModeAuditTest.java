@@ -63,7 +63,7 @@ class NativeModeAuditTest {
     @Test
     @DisplayName("All binding classes load without missing symbols in FULL mode")
     void allExpectedSymbolsResolveInFullMode() throws Exception {
-        // Touch all binding and helper classes in stirling.software.jpdfium.panama
+        // Touch all binding and helper classes in the panama package
         // to ensure static initializers trigger downcalls for every native symbol.
         Class<?>[] bindingClasses = {
             ActionBindings.class,

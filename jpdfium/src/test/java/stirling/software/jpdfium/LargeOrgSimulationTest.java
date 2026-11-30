@@ -20,7 +20,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.atomic.AtomicReference;
@@ -106,7 +105,7 @@ final class LargeOrgSimulationTest {
             String label, int users, int seconds, List<Path> docs, List<Integer> ops, Path work)
             throws Exception {
         ThreadMXBean bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
-        ExecutorService pool = Executors.newFixedThreadPool(users);
+        ExecutorService pool = Executors.newFixedThreadPool(users);  // NOPMD - shut down in finally
         CountDownLatch start = new CountDownLatch(1);
         AtomicReference<Throwable> firstError = new AtomicReference<>();
         LongAdder opCount = new LongAdder();
@@ -115,41 +114,38 @@ final class LargeOrgSimulationTest {
         ConcurrentLinkedQueue<Long> latencies = new ConcurrentLinkedQueue<>();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
 
-        List<Future<?>> futures = new ArrayList<>(users);
         for (int u = 0; u < users; u++) {
             final long seed = 0x5EEDL + u;
-            futures.add(
-                    pool.submit(
-                            () -> {
-                                Random rnd = new Random(seed);
-                                long id = Thread.currentThread().threadId();
-                                boolean measure = bean.isThreadAllocatedMemoryEnabled();
-                                long before = measure ? bean.getThreadAllocatedBytes(id) : -1;
-                                try {
-                                    start.await();
-                                } catch (InterruptedException ie) {
-                                    Thread.currentThread().interrupt();
-                                    return;
-                                }
-                                while (System.nanoTime() < deadline && firstError.get() == null) {
-                                    Path a = docs.get(rnd.nextInt(docs.size()));
-                                    Path b = docs.get(rnd.nextInt(docs.size()));
-                                    int kind = ops.get(rnd.nextInt(ops.size()));
-                                    long t0 = System.nanoTime();
-                                    try {
-                                        execute(kind, a, b, work, rnd);
-                                        opCount.increment();
-                                        latencies.add(System.nanoTime() - t0);
-                                    } catch (Throwable t) {
-                                        errorCount.increment();
-                                        firstError.compareAndSet(null, t);
-                                    }
-                                }
-                                long after = measure ? bean.getThreadAllocatedBytes(id) : -1;
-                                if (before >= 0 && after >= 0) {
-                                    allocated.add(after - before);
-                                }
-                            }));
+            pool.submit(() -> {
+                Random rnd = new Random(seed);
+                long id = Thread.currentThread().threadId();
+                boolean measure = bean.isThreadAllocatedMemoryEnabled();
+                long before = measure ? bean.getThreadAllocatedBytes(id) : -1;
+                try {
+                    start.await();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                while (System.nanoTime() < deadline && firstError.get() == null) {
+                    Path a = docs.get(rnd.nextInt(docs.size()));
+                    Path b = docs.get(rnd.nextInt(docs.size()));
+                    int kind = ops.get(rnd.nextInt(ops.size()));
+                    long t0 = System.nanoTime();
+                    try {
+                        execute(kind, a, b, work, rnd);
+                        opCount.increment();
+                        latencies.add(System.nanoTime() - t0);
+                    } catch (Throwable t) {
+                        errorCount.increment();
+                        firstError.compareAndSet(null, t);
+                    }
+                }
+                long after = measure ? bean.getThreadAllocatedBytes(id) : -1;
+                if (before >= 0 && after >= 0) {
+                    allocated.add(after - before);
+                }
+            });
         }
 
         long wallStart = System.nanoTime();

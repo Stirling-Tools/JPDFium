@@ -7,17 +7,21 @@ import stirling.software.jpdfium.model.RenderResult;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 /**
- * Query and manipulate Optional Content Groups (Layers) in PDF documents.
+ * Annotation-backed layer groups.
  *
- * <p>Layers (OCGs) are used in CAD exports, legal documents, design files, and
- * maps to organize content into toggleable visibility groups. This class provides
- * read, toggle, render, flatten, and delete operations.
+ * <p>PDFium does not expose Optional Content Group (OCG) creation. JPDFium
+ * therefore represents a layer as marker annotations and stores visibility in
+ * their hidden flag. These groups do not appear in a PDF's {@code /OCProperties}
+ * dictionary and are not interchangeable with OCG layers created by other
+ * tools. The class provides read, toggle, render, flatten, and delete operations
+ * for groups managed through this API.
  *
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(path)) {
@@ -40,49 +44,47 @@ public final class PdfLayers {
     private PdfLayers() {}
 
     /**
-     * Layer record describing an Optional Content Group.
+     * Layer record describing a JPDFium-managed layer.
      *
      * @param name         layer name
      * @param visible      current visibility state
      * @param locked       whether the layer is locked (cannot be toggled by users)
-     * @param objectCount  estimated number of page objects in this layer
+     * @param objectCount  number of marker annotations associated with the layer
      */
     public record Layer(String name, boolean visible, boolean locked, int objectCount) {}
 
     /**
-     * List all Optional Content Groups (layers) in the document.
+     * List all JPDFium-managed layers in the document.
      *
-     * <p>Scans all pages for objects with marked content associated with OCG names.
-     * Returns deduplicated layers with visibility state and object counts.
+     * <p>Scans every page for layer marker annotations and returns deduplicated
+     * names with their hidden state and marker count.
      *
      * @param doc open PDF document
-     * @return list of layers (empty if document has no OCGs)
+     * @return list of layers (empty if the document has no JPDFium markers)
      */
     public static List<Layer> list(PdfDocument doc) {
-        // Scan page objects for OCG-associated content via annotation-based detection
-        // Since PDFium's OCG API is limited, we detect layers via page object analysis
-        Set<String> layerNames = new LinkedHashSet<>();
-        List<Layer> result = new ArrayList<>();
+        Map<String, Boolean> visibility = new LinkedHashMap<>();
+        Map<String, Integer> objectCounts = new LinkedHashMap<>();
 
         for (int p = 0; p < doc.pageCount(); p++) {
             try (PdfPage page = doc.page(p)) {
-                List<Annotation> annots = page.annotations();
-                for (Annotation a : annots) {
-                    if (a.contents().isPresent()) {
-                        String c = a.contents().get();
-                        if (c.startsWith("[OCG:") && c.contains("]")) {
-                            String name = c.substring(5, c.indexOf(']'));
-                            layerNames.add(name);
-                        }
-                    }
+                for (Annotation a : page.annotations()) {
+                    if (a.contents().isEmpty()) continue;
+                    String contents = a.contents().get();
+                    if (!contents.startsWith("[OCG:") || !contents.contains("]")) continue;
+                    String name = contents.substring(5, contents.indexOf(']'));
+                    boolean visible = (a.flags() & 0x02) == 0;
+                    visibility.merge(name, visible, Boolean::logicalAnd);
+                    objectCounts.merge(name, 1, Integer::sum);
                 }
             }
         }
 
-        for (String name : layerNames) {
-            result.add(new Layer(name, true, false, 0));
+        List<Layer> result = new ArrayList<>(visibility.size());
+        for (Map.Entry<String, Boolean> entry : visibility.entrySet()) {
+            result.add(new Layer(entry.getKey(), entry.getValue(), false,
+                    objectCounts.getOrDefault(entry.getKey(), 0)));
         }
-
         return Collections.unmodifiableList(result);
     }
 
@@ -258,12 +260,18 @@ public final class PdfLayers {
     public static void createLayer(PdfDocument doc, String name, boolean defaultVisible) {
         if (doc.pageCount() == 0) return;
         try (PdfPage page = doc.page(0)) {
-            PdfAnnotationBuilder.on(page.rawHandle())
+            int before = PdfAnnotations.count(page.rawHandle());
+            int index = PdfAnnotationBuilder.on(page.rawHandle())
                     .type(AnnotationType.FREETEXT)
                     .rect(0, 0, 0.01f, 0.01f)  // minimal invisible marker
                     .color(0, 0, 0, 0)
                     .contents("[OCG:" + name + "] Layer definition")
                     .build();
+            // build() reports 0 or -1 without creating anything; never touch another annotation.
+            if (!defaultVisible && index >= 0 && PdfAnnotations.count(page.rawHandle()) > before) {
+                int flags = PdfAnnotations.get(page.rawHandle(), index).map(Annotation::flags).orElse(0);
+                PdfAnnotations.setFlags(page.rawHandle(), index, flags | 0x02);
+            }
         }
     }
 

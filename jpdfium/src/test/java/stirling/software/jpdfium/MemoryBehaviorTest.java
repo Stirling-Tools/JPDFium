@@ -19,10 +19,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.nio.charset.StandardCharsets;
@@ -47,8 +47,7 @@ class MemoryBehaviorTest {
             (ThreadMXBean) ManagementFactory.getThreadMXBean();
 
     private static byte[] resource(String name) throws IOException {
-        return Objects.requireNonNull(MemoryBehaviorTest.class.getResourceAsStream(
-                "/pdfs/general/" + name)).readAllBytes();
+        return TestResources.read(MemoryBehaviorTest.class, "/pdfs/general/" + name);
     }
 
     /** Java bytes allocated per operation, after warmup. */
@@ -114,6 +113,17 @@ class MemoryBehaviorTest {
     }
 
     @Test
+    @Timeout(60)
+    void pageStaysUsableAfterItsDocumentCloses() throws Exception {
+        PdfDocument doc = PdfDocument.open(resource("minimal.pdf"));
+        try (PdfPage page = doc.page(0)) {
+            doc.close();
+            assertFalse(page.isClosed(), "document close must not retire caller-owned pages");
+            assertTrue(page.size().width() > 0);
+        }
+    }
+
+    @Test
     @Timeout(120)
     void abandonedDocumentsCurrentlyPinNativeHandles() throws Exception {
         // MEASURED DEFECT, recorded rather than asserted away: opening a
@@ -125,11 +135,8 @@ class MemoryBehaviorTest {
         // that GC reclaims them. A WeakReference variant would test a
         // reclamation path that was tried and reverted (see below).
         //
-        // A document-level Cleaner was tried and reverted: it reclaims the
-        // document handle but cannot decrement the pages opened from that
-        // document, so liveResources().pages() stays elevated, shutdown()
-        // refuses permanently, and the lifecycle tests cascade. Doing this
-        // properly needs per-document page tracking, which is separate work.
+        // A document-level Cleaner was tried and reverted twice: without a
+        // reachabilityFence on every native call it can free a document mid-call.
         List<PdfDocument> abandoned = new ArrayList<>();
         List<PdfPage> openedPages = new ArrayList<>();
         try {
@@ -189,15 +196,15 @@ class MemoryBehaviorTest {
                 try (PdfDocument doc = PdfDocument.open(big)) {
                     assertTrue(doc.pageCount() > 0);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 20, 40);
 
             System.out.printf("MEM open(Path) %.1f MB file -> %.1f KB/op Java heap%n",
-                    fileSize / 1e6, perOpen / 1024);
+                    fileSize / 1e6, perOpen / 1024.0);
             // A copy would cost roughly the file size. Allow generous headroom
             // for the wrapper objects, but nothing close to a full copy.
-            assertTrue(perOpen < fileSize / 4,
+            assertTrue(perOpen < fileSize / 4.0,
                     "open(Path) allocated " + perOpen + " B/op for a " + fileSize
                             + " B file - that looks like a whole-document copy");
         } finally {
@@ -222,12 +229,12 @@ class MemoryBehaviorTest {
                         StorageOptions.defaults())) {
                     assertTrue(merged != null && merged.pageCount() > 0);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 3, 8);
             System.out.printf("MEM mergeFiles(paths) %.1f MB input -> %.1f KB/op Java heap%n",
-                    combined / 1e6, perFileBacked / 1024);
-            assertTrue(perFileBacked < combined / 4,
+                    combined / 1e6, perFileBacked / 1024.0);
+            assertTrue(perFileBacked < combined / 4.0,
                     "file-backed merge allocated " + perFileBacked + " B/op for "
                             + combined + " B of input");
 
@@ -240,11 +247,11 @@ class MemoryBehaviorTest {
                              StorageOptions.builder().memory().build())) {
                     assertTrue(merged != null && merged.pageCount() > 0);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 3, 8);
             System.out.printf("MEM merge(memory) %.1f MB input -> %.1f KB/op Java heap%n",
-                    combined / 1e6, perHeapMode / 1024);
+                    combined / 1e6, perHeapMode / 1024.0);
         } finally {
             Files.deleteIfExists(a);
             Files.deleteIfExists(b);
@@ -276,6 +283,8 @@ class MemoryBehaviorTest {
 
             assertEquals(baseline, PdfiumRuntime.liveResources(),
                     "a large document must not leave live resources behind");
+            assertEquals(buffersBaseline, PdfiumBuffers.liveSharedBytes(),
+                    "a large document must not leave shared render buffers behind");
 
             // Same small operation afterwards: latency must not have regressed
             // materially, which would indicate retained pools or caches.
@@ -340,12 +349,12 @@ class MemoryBehaviorTest {
                 try {
                     PdfMerger.merge(List.of(a, b), out);
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    throw new IllegalStateException(e);
                 }
             }, 3, 8);
             System.out.printf("MEM PdfMerger.merge(paths) %.1f MB input -> %.1f KB/op Java heap%n",
-                    combined / 1e6, perOp / 1024);
-            assertTrue(perOp < combined / 4,
+                    combined / 1e6, perOp / 1024.0);
+            assertTrue(perOp < combined / 4.0,
                     "PdfMerger.merge allocated " + perOp + " B/op for " + combined
                             + " B of input - inputs were materialized before the file merge");
         } finally {
@@ -382,8 +391,8 @@ class MemoryBehaviorTest {
                         }
                     }, 2, 5);
                     System.out.printf("MEM merge(%s) with bookmarks %.1f MB input -> %.1f KB/op Java heap%n",
-                            options.mode(), combined / 1e6, perOp / 1024);
-                    assertTrue(perOp < combined / 4,
+                            options.mode(), combined / 1e6, perOp / 1024.0);
+                    assertTrue(perOp < combined / 4.0,
                             "merge with bookmarks allocated " + perOp + " B/op for " + combined
                                     + " B of input - the merged document was materialized");
                 }
@@ -416,9 +425,9 @@ class MemoryBehaviorTest {
                     }
                 }, 2, 5);
                 System.out.printf("MEM import fallback (%s) with bookmarks %.1f MB -> %.1f KB/op Java heap%n",
-                        options.mode(), size / 1e6, perOp / 1024);
+                        options.mode(), size / 1e6, perOp / 1024.0);
                 if (options.mode() != StorageOptions.Mode.MEMORY) {
-                    assertTrue(perOp < size / 4,
+                    assertTrue(perOp < size / 4.0,
                             "import fallback allocated " + perOp + " B/op for a " + size + " B document");
                 }
             }

@@ -170,8 +170,8 @@ class IccCmykTransformTest {
 
     @Test
     void bundledProfileHasOutputClassTags() {
-        java.awt.color.ICC_Profile profile =
-                java.awt.color.ICC_Profile.getInstance(PdfIccProfiles.compactCmyk());
+        ICC_Profile profile =
+                ICC_Profile.getInstance(PdfIccProfiles.compactCmyk());
         int tagCount = ByteBuffer.wrap(profile.getData()).getInt(128);
         assertTrue(tagCount >= 8,
                 "output profile is missing required tags, tagCount=" + tagCount);

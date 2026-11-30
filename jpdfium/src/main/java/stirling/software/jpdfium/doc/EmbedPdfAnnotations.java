@@ -95,15 +95,15 @@ public final class EmbedPdfAnnotations {
     public static Optional<int[]> getColor(MemorySegment page, int index, int type) {
         MemorySegment annot = openAnnot(page, index);
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment rBuf = arena.allocate(ValueLayout.JAVA_INT);
-            MemorySegment gBuf = arena.allocate(ValueLayout.JAVA_INT);
-            MemorySegment bBuf = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment rBuf = arena.allocate(JAVA_INT);
+            MemorySegment gBuf = arena.allocate(JAVA_INT);
+            MemorySegment bBuf = arena.allocate(JAVA_INT);
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetColor.invokeExact(annot, type, rBuf, gBuf, bBuf);
             if (ok == 0) return Optional.empty();
             return Optional.of(new int[]{
-                    rBuf.get(ValueLayout.JAVA_INT, 0),
-                    gBuf.get(ValueLayout.JAVA_INT, 0),
-                    bBuf.get(ValueLayout.JAVA_INT, 0)
+                    rBuf.get(JAVA_INT, 0),
+                    gBuf.get(JAVA_INT, 0),
+                    bBuf.get(JAVA_INT, 0)
             });
         } catch (Throwable t) { throw new JPDFiumException(t); }
         finally { closeAnnot(annot); }
@@ -238,8 +238,9 @@ public final class EmbedPdfAnnotations {
                     annot, MemorySegment.NULL, 0L);
             if (needed <= 2) return Optional.empty();
             MemorySegment buf = arena.allocate(needed);
-            long _ = (long) EmbedPdfAnnotationBindings.EPDFAnnot_GetOverlayText.invokeExact(annot, buf, needed);
-            String value = FfmHelper.fromWideString(buf, needed);
+            long written = (long) EmbedPdfAnnotationBindings.EPDFAnnot_GetOverlayText.invokeExact(annot, buf, needed);
+            if (written <= 2) return Optional.empty();
+            String value = FfmHelper.fromWideString(buf, written);
             return value.isEmpty() ? Optional.empty() : Optional.of(value);
         } catch (Throwable t) { throw new JPDFiumException(t); }
         finally { closeAnnot(annot); }
@@ -649,7 +650,7 @@ public final class EmbedPdfAnnotations {
             throw new UnsupportedOperationException("EPDFPage_MoveAnnots is not supported by this PDFium build");
         }
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment fromSeg = arena.allocateFrom(ValueLayout.JAVA_INT, fromIndices);
+            MemorySegment fromSeg = arena.allocateFrom(JAVA_INT, fromIndices);
             return (int) move.invokeExact(page, fromSeg, fromIndices.length, toIndex) != 0;
         } catch (Throwable t) { throw new JPDFiumException(t); }
     }

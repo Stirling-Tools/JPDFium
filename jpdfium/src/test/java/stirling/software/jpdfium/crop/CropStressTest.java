@@ -33,7 +33,8 @@ class CropStressTest {
     @Test
     void thousandsOfCropsDoNotCorruptOrLeak() throws Exception {
         byte[] input = CropTestPdfGenerator.textGridPdf();
-        float w, h;
+        float w;
+        float h;
         try (PdfDocument doc = PdfDocument.open(input); PdfPage page = doc.page(0)) {
             w = page.size().width();
             h = page.size().height();

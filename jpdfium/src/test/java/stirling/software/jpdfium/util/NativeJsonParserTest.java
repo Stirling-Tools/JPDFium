@@ -46,6 +46,20 @@ class NativeJsonParserTest {
     }
 
     @Test
+    void intFieldRejectsMalformedAndOverflowingValues() {
+        assertEquals(0, NativeJsonParser.intField("{\"start\":\"nope\"}", "start"));
+        assertEquals(0, NativeJsonParser.intField("{\"start\":999999999999}", "start"));
+        assertEquals(42, NativeJsonParser.intField("{\"start\":42}", "start"));
+    }
+
+    @Test
+    void intFieldMapRejectsMalformedValues() {
+        assertEquals(0, NativeJsonParser.intField(Map.of("start", "nope"), "start"));
+        assertEquals(0, NativeJsonParser.intField(Map.of(), "start"));
+        assertEquals(7, NativeJsonParser.intField(Map.of("start", "7"), "start"));
+    }
+
+    @Test
     void keepsClosingBracesInsideQuotes() {
         // Repair reports carry match text that can itself contain a '}'.
         List<Map<String, String>> rows =

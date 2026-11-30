@@ -152,8 +152,17 @@ rate/retention, native loops, and only then instruction-level tuning.
     in shape (`./gradlew spotlessApply` rewrites, `spotlessCheck` reports, and CI
     runs the check). It does not reflow code, so keep the surrounding style by hand.
     The whole `panama` package is excluded from it. `javac -Werror` and the Javadoc
-    doclint gate cover the rest.
+    doclint gate cover the rest. Checkstyle enforces one statement per line, one
+    variable per declaration, import hygiene, and the dash and whitespace bans;
+    `./gradlew check` fails on any warning.
   - C++: Enforced via `.clang-format` and verified via `.clang-tidy`.
+- **Static analysis**: Checkstyle, PMD, and SpotBugs are gates. Accepted
+  findings live in `config/pmd/ruleset.xml` and `config/spotbugs/excludes.xml`
+  with a written reason. String-append micro-optimizations are not enforced
+  because JMH owns measured hot paths.
+- **Returned arrays and lists**: result records expose their backing arrays,
+  lists, and native segments for zero-copy access. Treat them as read-only; the
+  library does not copy them.
 - **Commits**: Use standard, everyday commit messages with only a title and no body
   (e.g. `Add direct stream rasterization`, `Fix empty page boxes`). No `feat:`/`fix:`
   prefixes. Keep one concern per commit and fold import-only churn into the commit
@@ -181,7 +190,7 @@ Review technical accuracy before style. Prose edits never substitute for verific
 - Treat redaction, signing, and save behavior as security-relevant. Describe the exact
   operation and what it does not change.
 - Distinguish three separate claims: a published coordinate, a nonempty payload, and
-  an executed platform. Publishing a coordinate proves neither of the others — an
+  an executed platform. Publishing a coordinate proves neither of the others: an
   experimental module can publish an empty jar (see the musl note in
   [compatibility.md](docs/compatibility.md)), and no published artifact proves the
   platform was ever run.

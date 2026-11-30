@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.Set;
 import org.tukaani.xz.XZInputStream;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.zip.ZipFile;
 
@@ -151,7 +152,8 @@ final class NativeDownloader {
         // (owner-only permissions enforced below).
         if (cached != null) {
             try {
-                NativeCache.requirePrivateDirectory(cached.getParent());
+                NativeCache.requirePrivateDirectory(Objects.requireNonNull(
+                        cached.getParent(), "cached natives jar has no parent directory"));
             } catch (IOException e) {
                 throw new NativeLoadException(
                         "Cannot create a private natives download directory.", e);
@@ -288,16 +290,18 @@ final class NativeDownloader {
         if (destination == null) {
             throw new NativeLoadException("No writable location for the natives download.");
         }
+        Path parent = Objects.requireNonNull(
+                destination.getParent(), "download destination has no parent directory");
         try {
             // The download holds native code, so tighten the directory before
             // anything is written into it and fail closed if that is impossible.
-            NativeCache.requirePrivateDirectory(destination.getParent());
+            NativeCache.requirePrivateDirectory(parent);
         } catch (IOException e) {
             throw new NativeLoadException("Cannot create a private natives download directory.", e);
         }
         Path staging = null;
         try {
-            staging = Files.createTempFile(destination.getParent(), ".download-", ".jar");
+            staging = Files.createTempFile(parent, ".download-", ".jar");
             // Never follow redirects: repoBase() already allows plain HTTP
             // for loopback test servers, and a redirect from there (or from a
             // compromised mirror) to non-loopback HTTP would deliver native

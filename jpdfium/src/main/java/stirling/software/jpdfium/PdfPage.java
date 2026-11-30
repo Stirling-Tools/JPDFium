@@ -715,7 +715,7 @@ public final class PdfPage implements AutoCloseable {
          *                      the native abandon backstop
          */
         private void retireAll(Retirement retirement, boolean ownerClosing) {
-            try {
+            try {  // NOPMD - custom native teardown order
                 // A stale owner already had its native page freed by the
                 // structural operation that invalidated it, so there is
                 // nothing left to close; every other case (session open,
@@ -727,10 +727,10 @@ public final class PdfPage implements AutoCloseable {
                     JpdfiumLib.renderPageProgressiveClose(rawPage);
                 }
             } finally {
-                try {
+                try {  // NOPMD - custom native teardown order
                     JpdfiumLib.releaseProgressiveSession();
                 } finally {
-                    try {
+                    try {  // NOPMD - lease release order matters
                         if (bufferLease != null) {
                             bufferLease.close();
                         }
@@ -741,7 +741,7 @@ public final class PdfPage implements AutoCloseable {
                             try {
                                 owner.releaseProgressive();
                             } finally {
-                                owner.clearSession(ProgressiveSession.this);
+                                owner.clearSession(this);
                             }
                         }
                     }
@@ -784,7 +784,7 @@ public final class PdfPage implements AutoCloseable {
                         if (written > 1) {
                             return FfmHelper.fromWideString(buf, written * 2L);
                         }
-                    } else if (req <= 1) {
+                    } else {
                         return "";
                     }
                 } catch (Throwable t) {
@@ -1171,7 +1171,7 @@ public final class PdfPage implements AutoCloseable {
     /**
      * Get the embedded thumbnail for this page as a {@link BufferedImage}.
      *
-     * <p>Preferred over {@link #thumbnail()} when you need a viewable image -
+     * <p>Preferred over {@link #thumbnail()} when a viewable image is needed -
      * dimensions are resolved via {@code FPDFPage_GetThumbnailAsBitmap} so the
      * result can be written directly to a PNG/JPEG file.
      *
@@ -1562,7 +1562,7 @@ public final class PdfPage implements AutoCloseable {
             // depending on the abandon backstop. A session failure is
             // aggregated, never silently dropped, but native page retirement
             // still proceeds.
-            ProgressiveSession session = activeSession.getAndSet(null);
+            ProgressiveSession session = activeSession.getAndSet(null);  // NOPMD - closed by closeForOwnerTeardown below
             Throwable sessionFailure = null;
             if (session != null) {
                 try {
