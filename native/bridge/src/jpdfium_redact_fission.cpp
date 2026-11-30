@@ -2139,6 +2139,10 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     if ((!objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased) &&
         core) {
         core->contentRedacted = true;
+        if (std::any_of(allObjs.begin(), allObjs.end(),
+                        [](const auto& ref) { return ref.parentForm != nullptr; })) {
+            core->formContentRedacted = true;
+        }
     }
     return pendingError;
 }

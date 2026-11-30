@@ -509,6 +509,10 @@ int32_t applySanitizeStage(DocWrapper* w, std::vector<uint8_t>& bytes) {
 // (best effort: PDFium's bytes are already complete), then the opt-in
 // sanitize pass. Only the buffered save path uses this; a gray-only file save
 // streams through the file-backed compaction instead.
+bool needsStructureStage(const DocCore& core) {
+    return core.formContentRedacted;
+}
+
 int32_t applySaveStages(DocWrapper* w, std::vector<uint8_t>& bytes) {
     if (!rewriteRedactedStructure(*w->core, bytes)) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
     compactErasedGrayImages(*w->core, bytes);
@@ -519,7 +523,7 @@ int32_t applySaveStages(DocWrapper* w, std::vector<uint8_t>& bytes) {
 // Gray compaction is not a reason: it has a file-to-file path.
 bool needsBufferedSaveStages(const DocCore& core) {
     return (core.contentRedacted && core.sanitizeOnSave) || !core.redactedMcids.empty() ||
-           !core.coverTags.empty();
+           !core.coverTags.empty() || needsStructureStage(core);
 }
 
 }  // namespace
