@@ -163,6 +163,7 @@ struct RedactArea {
 struct DocCore {
     FPDF_DOCUMENT doc = nullptr;
     bool contentRedacted = false;
+    bool formContentRedacted = false;
     bool sanitizeOnSave = false;
     // Pages on which a redaction mutated content and then stopped
     // (JPDFIUM_ERR_REDACT_INCOMPLETE), with the areas those redactions covered:
@@ -500,6 +501,7 @@ void jpdfium_ensure_library();
 // Returns 0 and fills out/reportJson on success; -1 on failure.
 int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& core,
                         std::vector<uint8_t>& out, std::string& reportJson);
+
 
 // Save stage for DocCore::erasedGrayImages (jpdfium_redact_image.cpp): a qpdf
 // pass that rewrites those images in place, losslessly. Returns true when it

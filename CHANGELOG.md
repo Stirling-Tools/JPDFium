@@ -233,7 +233,8 @@ publishing workflows, not library releases, so they are not listed here.
 - QPDF rewrites now write an end-of-line marker before every `endstream`, as
   ISO 19005 (PDF/A) 6.1.7.1-2 requires. Recompressed content and regenerated
   font streams no longer make a conformant PDF/A document fail validation.
-
+- Redacting text inside a tagged form no longer leaves the original form
+  stream, and the text it held, in the saved file through the structure tree.
 - The bundled `JPDFiumCompactCmyk.icc` fallback is now generated only from the
   CC0 `CGATS001Compat-v2-micro.icc` measurements. Its B2A table inverts the same
   CMYK -> Lab data with a strong black-generation preference and a 245% total
