@@ -1,6 +1,7 @@
 // Generated from the Adobe Glyph List (AGL) glyph name to Unicode map.
 // Source: fontTools fontTools/agl.py, derived from Adobe glyphlist.txt.
-// SPDX-License-Identifier: MIT
+// Copyright 2002-2019 Adobe (http://www.adobe.com/).
+// SPDX-License-Identifier: BSD-3-Clause
 struct AdobeGlyphName {
     const char* name;
     uint32_t unicode;
