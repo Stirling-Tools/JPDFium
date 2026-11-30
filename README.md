@@ -33,8 +33,6 @@ JPDFium is a Java 25 library for rendering, editing, and redacting PDFs. It runs
 - **Redaction** - Remove matched page content by pattern, audit the extracted text, and optionally sanitise metadata and form values on save.
 - **Images** - Read and write raster images through ImageIO, with optional libvips support for WebP, HEIC, AVIF, JXL, and JPEG 2000.
 
-JPDFium ships prebuilt PDFium binaries for Linux, macOS, and Windows on x64 and arm64. Package the native module for each target operating system and architecture, or enable runtime download to fetch a missing module and cache it.
-
 ## Quick Start
 
 The checked-in [example project](examples/render-first-page) is a complete Gradle project that renders the first page of a PDF. It requires Java 25, and selects the native module for the machine that runs Gradle. The minimal configuration below pins Linux x64.
@@ -110,7 +108,7 @@ Documents and pages are `AutoCloseable`, so use try-with-resources. The output f
 
 ## Platform artifacts
 
-Declare one native module per platform your application runs on. All are published for `x64` and `arm64`.
+Declare one native module per platform your application runs on. All are published for `x64` and `arm64` under the `com.stirling` group.
 
 | Runtime platform | Native module |
 |---|---|
@@ -119,15 +117,13 @@ Declare one native module per platform your application runs on. All are publish
 | macOS | `jpdfium-natives-darwin-x64`, `jpdfium-natives-darwin-arm64` |
 | Windows | `jpdfium-natives-windows-x64`, `jpdfium-natives-windows-arm64` |
 
-All modules use the `com.stirling` group. Package a native module for each target operating system and architecture.
-
 The musl modules are experimental. They are packaged only when the Alpine PDFium prebuild is available, so a release can publish them without libraries, and loading then fails with `NativeNotFoundException`. Use a glibc base image, or build the natives yourself as described in the [contributing guide](CONTRIBUTING.md).
 
-The `jpdfium` artifact does **not** publish a platform native dependency. Declare exactly the native module for your target platform (as in the example above); this keeps other platforms out of your dependency graph and image.
+The `jpdfium` artifact does **not** publish a platform native dependency, so declare only the module for your target platform (as in the example above); this keeps other platforms out of your dependency graph and image.
 
-Verify that your runtime classpath, application distribution, or container includes the required modules. Missing native modules cause `NativeNotFoundException` unless runtime downloading is enabled.
+Verify that your runtime classpath, application distribution, or container includes the required modules. If none is present, the loader downloads the module when runtime downloading is enabled, then falls back to `System.loadLibrary("jpdfium")`; without a compatible system library it fails with `NativeNotFoundException`.
 
-Optional: `com.stirling:jpdfium-vips` with a matching `jpdfium-natives-vips-<platform>` adds WebP, HEIC, AVIF, JXL, and JPEG 2000. Bundled vips natives are published for Linux (glibc), macOS, and Windows. FreeBSD x64 is prebuild-only until its asset is pinned for release.
+Optional: `com.stirling:jpdfium-vips` with a matching `jpdfium-natives-vips-<platform>` adds those image formats. Bundled vips natives are published for Linux (glibc), macOS, and Windows. FreeBSD x64 is prebuild-only until its asset is pinned for release.
 
 ## Editing and thread safety
 
