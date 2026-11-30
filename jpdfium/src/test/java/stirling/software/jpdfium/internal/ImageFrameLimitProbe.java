@@ -3,6 +3,8 @@ package stirling.software.jpdfium.internal;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -15,10 +17,11 @@ public final class ImageFrameLimitProbe {
     private ImageFrameLimitProbe() {}
 
     public static void main(String[] args) throws Exception {
-        boolean expectRejection = args.length > 0 && "two".equals(args[0]);
+        String mode = args.length > 0 ? args[0] : "";
+        boolean expectRejection = mode.startsWith("two");
         byte[] image = gif(expectRejection ? 2 : 1);
         try {
-            List<byte[]> frames = ImageCodecs.decodeFrames(image);
+            List<byte[]> frames = mode.endsWith("-path") ? decodePath(image) : ImageCodecs.decodeFrames(image);
             if (expectRejection) {
                 throw new AssertionError("two-frame GIF was accepted");
             }
@@ -31,6 +34,16 @@ public final class ImageFrameLimitProbe {
             }
         }
         System.out.println("ok");
+    }
+
+    private static List<byte[]> decodePath(byte[] image) throws IOException {
+        Path file = Files.createTempFile("frame-limit", ".gif");
+        try {
+            Files.write(file, image);
+            return ImageCodecs.decodeFrames(file);
+        } finally {
+            Files.deleteIfExists(file);
+        }
     }
 
     private static byte[] gif(int frameCount) throws IOException {

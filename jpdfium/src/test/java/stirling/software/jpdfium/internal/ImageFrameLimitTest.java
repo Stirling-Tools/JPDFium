@@ -26,6 +26,16 @@ class ImageFrameLimitTest {
         assertProbe("one");
     }
 
+    @Test
+    void rejectsTwoFrameGifFileWhenLimitIsOne() throws Exception {
+        assertProbe("two-path");
+    }
+
+    @Test
+    void acceptsSingleFrameGifFileWhenLimitIsOne() throws Exception {
+        assertProbe("one-path");
+    }
+
     private static void assertProbe(String mode) throws Exception {
         String javaHome = System.getProperty("java.home");
         Path java = Path.of(javaHome, "bin", isWindows() ? "java.exe" : "java");

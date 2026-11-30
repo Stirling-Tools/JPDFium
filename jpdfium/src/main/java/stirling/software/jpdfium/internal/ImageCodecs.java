@@ -76,7 +76,7 @@ public final class ImageCodecs {
 
     /** Decode every frame of an image file (multi-page TIFF/GIF support, codec, ImageIO fallback). */
     public static List<byte[]> decodeFrames(Path path) throws IOException {
-        if (path.getFileSystem() == FileSystems.getDefault()) {
+        if (limitsActive() && path.getFileSystem() == FileSystems.getDefault()) {
             checkPathImageLimits(path);
         }
         ImageCodec codec = Holder.CODEC;
@@ -192,6 +192,9 @@ public final class ImageCodecs {
      * ImageIO.read so its multi-reader fallback behavior is preserved.
      */
     private static void checkFirstImageDimensions(byte[] data) throws IOException {
+        if (MAX_IMAGE_DIMENSION <= 0 && MAX_IMAGE_PIXELS <= 0) {
+            return;
+        }
         try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
             if (iis == null) {
                 return;
@@ -207,6 +210,10 @@ public final class ImageCodecs {
             } finally {
                 reader.dispose();
             }
+        } catch (ImageLimitException limit) {
+            throw limit;
+        } catch (IOException | RuntimeException ignored) {
+            // An unreadable header is left to the decoder, as before the guard.
         }
     }
 
@@ -238,11 +245,21 @@ public final class ImageCodecs {
             try {
                 reader.setInput(iis);
                 checkImageDimensions(reader, 0);
-                checkedFrameCount(reader);
+                if (MAX_FRAMES > 0) {
+                    checkedFrameCount(reader);
+                }
             } finally {
                 reader.dispose();
             }
+        } catch (ImageLimitException limit) {
+            throw limit;
+        } catch (IOException | RuntimeException ignored) {
+            // An unreadable header is left to the decoder, as before the guard.
         }
+    }
+
+    private static boolean limitsActive() {
+        return MAX_FRAMES > 0 || MAX_IMAGE_DIMENSION > 0 || MAX_IMAGE_PIXELS > 0;
     }
 
     /** Reads all frames/images from an input stream using standard ImageIO readers. */
