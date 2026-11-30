@@ -286,8 +286,8 @@ public final class PdfFontEmbedder {
     }
 
     /**
-     * A CID font's codes are tied to its original glyph order. A substitute program cannot
-     * preserve that order, so CID fonts are reported instead of substituted.
+     * A CID font's codes are tied to its original glyph order, so only Identity CID fonts with
+     * a ToUnicode CMap are candidates; the native embedder remaps them or leaves them unresolved.
      */
     static boolean safeToSubstitute(PdfFontAuditor.FontResource resource) {
         if (!resource.cidKnown()) {
@@ -300,11 +300,14 @@ public final class PdfFontEmbedder {
             // and the drawn glyphs because there is no /ToUnicode to preserve.
             return false;
         }
-        // CID codes are font-specific. A substitute program has a different
-        // glyph order, so retaining the original codes would draw the wrong
-        // glyphs. Leave CID fonts unresolved until their CID-to-GID mapping can
-        // be rebuilt from the original font.
-        return !resource.cid();
+        if (!resource.cid()) return true;
+        // Identity CID fonts can be remapped through their ToUnicode CMap when every
+        // drawn CID resolves; predefined CMaps and stream maps cannot.
+        boolean identityEncoding = "Identity-H".equals(resource.encoding())
+                || "Identity-V".equals(resource.encoding());
+        boolean identityMap = resource.cidToGidMap().isEmpty()
+                || "Identity".equals(resource.cidToGidMap());
+        return identityEncoding && identityMap && resource.hasToUnicode();
     }
 
     private static boolean isAscii(String value) {
