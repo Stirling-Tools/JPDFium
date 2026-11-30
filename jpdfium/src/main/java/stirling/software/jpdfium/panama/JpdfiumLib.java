@@ -62,6 +62,8 @@ public final class JpdfiumLib {
     public static final int ERR_UNCOMMITTED_MARKS  =  -6;
     public static final int ERR_REDACT_INCOMPLETE  =  -7;
     public static final int ERR_REDACT_UNVERIFIABLE =  -8;
+    /** Output exceeded the in-memory byte budget; use a file-backed save path. */
+    public static final int ERR_TOO_LARGE          =  -9;
     /** The native call modified content and then failed; the document no longer matches disk. */
     public static final int ERR_CONTENT_MUTATED    = -10;
     public static final int ERR_ALLOC              = -12;
@@ -330,7 +332,13 @@ public final class JpdfiumLib {
                 abiQueryUnguarded(10), abiQueryUnguarded(11));
     }
 
-    static void check(int rc, String ctx) {
+    /**
+     * Translate a native {@code JPDFIUM_ERR_*} result into the matching unchecked exception.
+     *
+     * @param rc native result code, {@link #OK} for success
+     * @param ctx operation name included in the exception message
+     */
+    public static void check(int rc, String ctx) {
         if (rc == OK) return;
         throw switch (rc) {
             case ERR_PASSWORD          -> new PdfPasswordException("Password required/incorrect - " + ctx);
@@ -345,6 +353,9 @@ public final class JpdfiumLib {
                     "Redaction incomplete: the post-redaction audit found content it could not remove - " + ctx);
             case ERR_REDACT_UNVERIFIABLE -> new RedactUnverifiableException(
                     "Redaction could not run or could not be verified; no silent fallback was applied - " + ctx);
+            case ERR_TOO_LARGE         -> new JPDFiumException(
+                    "Output exceeded the in-memory byte budget; use a file-backed save path - " + ctx,
+                    ERR_TOO_LARGE);
             case ERR_CONTENT_MUTATED   -> new JPDFiumException(
                     "Content was modified before the operation failed - " + ctx, ERR_CONTENT_MUTATED);
             case ERR_ALLOC             -> new JPDFiumException(

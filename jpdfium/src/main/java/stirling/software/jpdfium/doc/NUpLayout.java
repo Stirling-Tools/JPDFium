@@ -79,7 +79,9 @@ public final class NUpLayout {
      * <p>The source document must still be open when this method is called.
      *
      * @return PDF bytes of the N-up document
-     * @throws RuntimeException if PDFium fails to produce the layout
+     * @throws RuntimeException if PDFium fails to produce the layout, including
+     *     when the result exceeds the 256 MiB in-memory budget; use
+     *     {@link #saveTo(java.io.OutputStream)} for larger outputs
      */
     public byte[] toBytes() {
         return PdfPageImporter.importNPagesToOne(

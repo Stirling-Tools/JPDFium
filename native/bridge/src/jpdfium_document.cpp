@@ -913,7 +913,8 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
     int ok = FPDF_SaveAsCopy(nupDoc, &bw, FPDF_NO_INCREMENTAL);
     FPDF_CloseDocument(nupDoc);
 
-    if (!ok || bw.overflowed) return JPDFIUM_ERR_IO;
+    if (bw.overflowed) return JPDFIUM_ERR_TOO_LARGE;
+    if (!ok) return JPDFIUM_ERR_IO;
 
     size_t sz = bw.buf.size();
     uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
