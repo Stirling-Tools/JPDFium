@@ -179,6 +179,9 @@ public final class PageEditBindings {
     public static final MethodHandle FPDFPageObj_CreateNewRect = downcall("FPDFPageObj_CreateNewRect",
             FunctionDescriptor.of(ADDRESS, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT));
 
+    public static final MethodHandle FPDFPageObj_Destroy = downcall("FPDFPageObj_Destroy",
+            FunctionDescriptor.ofVoid(ADDRESS));
+
     public static final MethodHandle FPDFPath_SetDrawMode = downcall("FPDFPath_SetDrawMode",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
 

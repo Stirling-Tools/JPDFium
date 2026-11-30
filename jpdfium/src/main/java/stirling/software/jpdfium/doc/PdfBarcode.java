@@ -116,11 +116,14 @@ public final class PdfBarcode {
             int b = argbColor & 0xFF;
 
             int fillOk = (int) PageEditBindings.FPDFPageObj_SetFillColor.invokeExact(rect, r, g, b, a);
-            if (fillOk == 0) throw new JPDFiumException("FPDFPageObj_SetFillColor failed");
-
             // Draw mode: 1 = FPDF_FILLMODE_ALTERNATE with fill, no stroke
-            int modeOk = (int) PageEditBindings.FPDFPath_SetDrawMode.invokeExact(rect, 1, 0);
-            if (modeOk == 0) throw new JPDFiumException("FPDFPath_SetDrawMode failed");
+            int modeOk = fillOk == 0 ? 0 : (int) PageEditBindings.FPDFPath_SetDrawMode.invokeExact(rect, 1, 0);
+            if (modeOk == 0) {
+                // Not yet owned by the page, so free it here.
+                PageEditBindings.FPDFPageObj_Destroy.invokeExact(rect);
+                throw new JPDFiumException(fillOk == 0 ? "FPDFPageObj_SetFillColor failed"
+                        : "FPDFPath_SetDrawMode failed");
+            }
 
             PageEditBindings.FPDFPage_InsertObject.invokeExact(rawPage, rect);
         } catch (Throwable t) {

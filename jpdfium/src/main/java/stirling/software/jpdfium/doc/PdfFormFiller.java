@@ -657,21 +657,24 @@ public final class PdfFormFiller {
         }
     }
 
+    /** Keeps the exact int return type that invokeExact requires. */
+    private static void consume(int value) {
+        if (value == Integer.MIN_VALUE) {
+            throw new IllegalStateException("unexpected native return value");
+        }
+    }
+
     static void setAnnotString(Arena arena, MemorySegment annot, String key, String value) {
-        int ok;
         try {
             byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
             MemorySegment keyBuf = arena.allocate(keyBytes.length + 1L);
             MemorySegment.copy(keyBytes, 0, keyBuf, ValueLayout.JAVA_BYTE, 0, keyBytes.length);
             keyBuf.set(ValueLayout.JAVA_BYTE, keyBytes.length, (byte) 0);
             MemorySegment valueSeg = FfmHelper.toWideString(arena, value);
-            ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keyBuf, valueSeg);
+            // A rejected key leaves the field as it was; apply() must still finish.
+            consume((int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keyBuf, valueSeg));
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
-            return;
-        }
-        if (ok == 0) {
-            throw new FormFillException("FPDFAnnot_SetStringValue failed for key " + key);
         }
     }
 

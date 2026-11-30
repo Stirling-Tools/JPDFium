@@ -260,14 +260,17 @@ public final class PdfLayers {
     public static void createLayer(PdfDocument doc, String name, boolean defaultVisible) {
         if (doc.pageCount() == 0) return;
         try (PdfPage page = doc.page(0)) {
+            int before = PdfAnnotations.count(page.rawHandle());
             int index = PdfAnnotationBuilder.on(page.rawHandle())
                     .type(AnnotationType.FREETEXT)
                     .rect(0, 0, 0.01f, 0.01f)  // minimal invisible marker
                     .color(0, 0, 0, 0)
                     .contents("[OCG:" + name + "] Layer definition")
                     .build();
-            if (!defaultVisible) {
-                PdfAnnotations.setFlags(page.rawHandle(), index, 0x02);
+            // build() reports 0 or -1 without creating anything; never touch another annotation.
+            if (!defaultVisible && index >= 0 && PdfAnnotations.count(page.rawHandle()) > before) {
+                int flags = PdfAnnotations.get(page.rawHandle(), index).map(Annotation::flags).orElse(0);
+                PdfAnnotations.setFlags(page.rawHandle(), index, flags | 0x02);
             }
         }
     }

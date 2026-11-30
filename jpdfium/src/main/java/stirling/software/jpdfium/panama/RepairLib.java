@@ -29,7 +29,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * <p>
  * Wraps the native repair, Brotli, PDFio, lcms2, and OpenJPEG functions
  * declared in {@code jpdfium.h}. All Phase 2 libraries are opt-in:
- * if absent at build time, the native functions return {@code -5}
+ * if absent at build time, the native functions return {@code -99}
  * (JPDFIUM_ERR_NATIVE) and the Java methods return sentinel values.
  */
 public final class RepairLib {
@@ -38,7 +38,7 @@ public final class RepairLib {
     private static final int REPAIR_FIXED = 1;
     private static final int REPAIR_PARTIAL = 2;
     private static final int REPAIR_FAILED = -1;
-    private static final int ERR_NATIVE = -5;
+    private static final int ERR_NATIVE = -99;
 
     /** File-backed repair entry point; {@code null} on natives without it. */
     private static final MethodHandle REPAIR_PDF_FILE = Symbols.downcallOptional(
