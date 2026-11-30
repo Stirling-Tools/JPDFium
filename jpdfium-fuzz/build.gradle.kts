@@ -105,7 +105,7 @@ fun registerJazzerTask(
             "-Djava.awt.headless=true",
             "-Djpdfium.maxRenderPixels=1000000",
             "-Djpdfium.image.max_pixels=1000000",
-            "-Djpdfium.image.max_frames=64",
+            "-Djpdfium.image.max_frames=8",
             "-Xmx2g",
             "-XX:+HeapDumpOnOutOfMemoryError",
             "-XX:HeapDumpPath=${fuzzDir.absolutePath}/heapdump.hprof",

@@ -34,7 +34,7 @@ void appendObject(std::string& pdf, std::vector<size_t>& offsets, int number,
 std::string buildPdf(const uint8_t* data, size_t size, uint8_t selector) {
     static const char* const kFilters[] = {
         "/ASCII85Decode", "/CCITTFaxDecode", "/RunLengthDecode", "/LZWDecode",
-        "/JBIG2Decode",   "/FlateDecode",     "/ASCIIHexDecode",
+        "/JBIG2Decode",   "/FlateDecode",    "/ASCIIHexDecode",
     };
     static const char* const kParms[] = {
         "", "/DecodeParms << /K -1 /Columns 8 /Rows 8 >>", "", "", "", "", "",
@@ -55,15 +55,15 @@ std::string buildPdf(const uint8_t* data, size_t size, uint8_t selector) {
                  "/Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>");
 
     const std::string content = "q\n64 0 0 64 0 0 cm\n/Im0 Do\nQ\n";
-    appendObject(pdf, offsets, 4,
-                 "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content +
-                     "endstream");
+    appendObject(
+        pdf, offsets, 4,
+        "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "endstream");
 
     const std::string imageDict =
         "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 "
         "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter " +
-        filter + " " + parms + " /Length " + std::to_string(payload.size()) +
-        " >>\nstream\n" + payload + "\nendstream";
+        filter + " " + parms + " /Length " + std::to_string(payload.size()) + " >>\nstream\n" +
+        payload + "\nendstream";
     appendObject(pdf, offsets, 5, imageDict);
 
     const size_t xref = pdf.size();
@@ -73,8 +73,7 @@ std::string buildPdf(const uint8_t* data, size_t size, uint8_t selector) {
         std::snprintf(entry, sizeof(entry), "%010zu 00000 n \n", offset);
         pdf += entry;
     }
-    pdf += "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" +
-           std::to_string(xref) + "\n%%EOF\n";
+    pdf += "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
     return pdf;
 }
 

@@ -52,8 +52,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     // PNG/JPEG/auto-detected image to PDF, matching the image codec boundary.
     int64_t doc = 0;
-    if (jpdfium_image_to_pdf(data, static_cast<int64_t>(size), 595.0f, 842.0f, 0.0f, 0, 0,
-                             &doc) == JPDFIUM_OK) {
+    if (jpdfium_image_to_pdf(data, static_cast<int64_t>(size), 595.0f, 842.0f, 0.0f, 0, 0, &doc) ==
+        JPDFIUM_OK) {
         jpdfium_doc_close(doc);
     }
 

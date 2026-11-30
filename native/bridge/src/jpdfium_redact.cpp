@@ -663,34 +663,29 @@ void clearNoViewAnnotations(FPDF_PAGE page) {
 
 // FPDFPage_Flatten dereferences widget appearance objects without checking
 // them. A damaged /AP dictionary (for example empty /D, /N and /R entries)
-// crashes inside CPDF_Object::AsStream. Reject that input before handing it to
-// PDFium; the Java layer performs the same check before calling this entry
-// point.
-bool widgetsHaveUsableAppearance(FPDF_PAGE page) {
+// crashes inside CPDF_Object::AsStream. Widgets without /AP are skipped
+// safely, so only inspect widgets that have one: FPDFAnnot_GetAP returns
+// 0 for malformed data, 2 when no usable normal appearance exists, and a
+// larger UTF-16 length for a usable appearance name.
+bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     const int count = FPDFPage_GetAnnotCount(page);
     for (int i = 0; i < count; ++i) {
         FPDF_ANNOTATION annot = FPDFPage_GetAnnot(page, i);
-        if (!annot) return false;
+        if (!annot) return true;
         const int subtype = FPDFAnnot_GetSubtype(annot);
+        const bool isWidget = subtype == FPDF_ANNOT_WIDGET || subtype == FPDF_ANNOT_XFAWIDGET;
         const bool hasAP = FPDFAnnot_HasKey(annot, "AP") != 0;
-        if ((subtype == FPDF_ANNOT_WIDGET || subtype == FPDF_ANNOT_XFAWIDGET) && !hasAP) {
-            FPDFPage_CloseAnnot(annot);
-            return false;
-        }
-        if (hasAP) {
-            const unsigned long apLen = FPDFAnnot_GetAP(
-                annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr, 0);
-            // Includes the UTF-16 NUL terminator; no normal appearance is 2,
-            // malformed /AP data is 0. Non-widget annotations without /AP are
-            // left alone because flatten can skip them safely.
+        if (isWidget && hasAP) {
+            const unsigned long apLen =
+                FPDFAnnot_GetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr, 0);
             if (apLen <= 2) {
                 FPDFPage_CloseAnnot(annot);
-                return false;
+                return true;
             }
         }
         FPDFPage_CloseAnnot(annot);
     }
-    return true;
+    return false;
 }
 
 #ifdef JPDFIUM_HAS_QPDF
@@ -719,7 +714,9 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
 bool appearanceValueSafe(QPDFObjectHandle value) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
-    for (const std::string& key : value.getKeys()) {
+    const std::set<std::string> keys = value.getKeys();
+    if (keys.empty()) return false;
+    for (const std::string& key : keys) {
         if (!value.getKey(key).isStream()) return false;
     }
     return true;
@@ -736,8 +733,8 @@ bool annotationsHaveSafeAppearance(FPDF_DOCUMENT doc, int32_t pageIndex) {
         QPDF pdf;
         pdf.setSuppressWarnings(true);
         pdf.setAttemptRecovery(true);
-        pdf.processMemoryFile("jpdfium-flatten-guard",
-                              reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        pdf.processMemoryFile("jpdfium-flatten-guard", reinterpret_cast<const char*>(bytes.data()),
+                              bytes.size());
         const std::vector<QPDFObjectHandle> pages = pdf.getAllPages();
         if (pageIndex >= static_cast<int32_t>(pages.size())) return false;
         QPDFObjectHandle annots = pages[static_cast<size_t>(pageIndex)].getKey("/Annots");
@@ -763,7 +760,7 @@ bool annotationsHaveSafeAppearance(FPDF_DOCUMENT doc, int32_t pageIndex) {
 
 int flattenPage(FPDF_PAGE page, bool displayOnly, const std::shared_ptr<DocCore>& core,
                 int32_t pageIndex) {
-    if (!widgetsHaveUsableAppearance(page)) return FLATTEN_FAIL;
+    if (widgetsHaveMalformedAppearance(page)) return FLATTEN_FAIL;
 #ifdef JPDFIUM_HAS_QPDF
     if (core && !annotationsHaveSafeAppearance(core->doc, pageIndex)) return FLATTEN_FAIL;
 #endif

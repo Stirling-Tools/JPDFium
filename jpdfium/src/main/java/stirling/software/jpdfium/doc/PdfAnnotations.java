@@ -49,49 +49,6 @@ public final class PdfAnnotations {
     }
 
     /**
-     * True when every widget annotation has a usable normal appearance stream.
-     *
-     * <p>PDFium's {@code FPDFPage_Flatten} dereferences annotation appearance
-     * objects without checking them. A damaged PDF can therefore crash inside
-     * PDFium. Callers that are about to flatten must fail closed when a widget
-     * has no normal appearance.
-     *
-     * @param page raw FPDF_PAGE segment
-     * @return true when flattening is safe for widget appearances
-     */
-    public static boolean widgetsHaveUsableAppearance(MemorySegment page) {
-        if (AnnotationBindings.FPDFAnnot_GetAP == null) return false;
-        int n = count(page);
-        for (int i = 0; i < n; i++) {
-            MemorySegment annot;
-            try {
-                annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(page, i);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            if (annot.equals(MemorySegment.NULL)) return false;
-            try {
-                int subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
-                if (subtype != AnnotationType.WIDGET.code()
-                        && subtype != AnnotationType.XFA_WIDGET.code()) {
-                    continue;
-                }
-                long apLen = (long) AnnotationBindings.FPDFAnnot_GetAP.invokeExact(
-                        annot, 0, MemorySegment.NULL, 0L);
-                // FPDFAnnot_GetAP includes the UTF-16 NUL terminator; a widget
-                // with no normal appearance returns 2, and malformed /AP data
-                // returns 0.
-                if (apLen <= 2) return false;
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            } finally {
-                closeAnnot(annot);
-            }
-        }
-        return true;
-    }
-
-    /**
      * List all annotations on a page.
      *
      * @param page raw FPDF_PAGE segment
