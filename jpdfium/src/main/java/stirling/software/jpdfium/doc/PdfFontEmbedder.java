@@ -134,14 +134,14 @@ public final class PdfFontEmbedder {
             List.of("dejavuserif", "bookantiqua", "liberationserif"),
             List.of("liberationsans", "myriadpro", "franklingothic", "optima"),
             List.of("liberationserif", "minionpro"),
-            List.of("notosanssc", "simsun", "stsong", "stsongtiscblack", "pmingliu",
+            List.of("droidsansfallbackfull", "notosanssc", "simsun", "stsong", "stsongtiscblack", "pmingliu",
                     "msungstdlightacro", "simsunextb", "songti"),
-            List.of("notosanssc", "xiaobiaosong"),
-            List.of("notosanssc", "ºúìå", "ëîìå", "âëîgb2312", "âëî"),
-            List.of("notosanssc", "arialunicode", "arialunicodems"),
+            List.of("droidsansfallbackfull", "notosanssc", "xiaobiaosong"),
+            List.of("droidsansfallbackfull", "notosanssc", "ºúìå", "ëîìå", "âëîgb2312", "âëî"),
+            List.of("droidsansfallbackfull", "notosanssc", "arialunicode", "arialunicodems"),
             List.of("notosansarabic", "traditionalarabic"),
             List.of("liberationsans", "swiss742"),
-            List.of("notosanssc", "gonotocurrent"));
+            List.of("droidsansfallbackfull", "notosanssc", "gonotocurrent"));
     private static final String FONT_MANIFEST = "/fonts/manifest.tsv";
     private static final String FONT_RESOURCE_ROOT = "/fonts/";
     private static volatile Map<String, Face> BUNDLED_FACES;
@@ -723,7 +723,7 @@ public final class PdfFontEmbedder {
         return names;
     }
 
-    /** XZ dictionary cap in KiB: NotoSansSC uses 16 MiB, every other bundled face 1 MiB. */
+    /** XZ dictionary cap in KiB: Droid Sans Fallback Full uses 16 MiB, every other bundled face 1 MiB. */
     private static final int XZ_DICT_LIMIT_KIB = 17 * 1024;
 
     private static byte[] program(Face face) throws IOException {

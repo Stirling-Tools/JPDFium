@@ -649,6 +649,7 @@ jobs:
         run: |
           ./gradlew \
             :jpdfium:publishAllPublicationsToGithubPackagesRepository \
+            :jpdfium-fonts:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-bom:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-spring:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-natives:jpdfium-natives-linux-x64:publishAllPublicationsToGithubPackagesRepository \

@@ -7,6 +7,7 @@ plugins {
 dependencies {
     constraints {
         api(project(":jpdfium"))
+        api(project(":jpdfium-fonts"))
         api(project(":jpdfium-spring"))
         api(project(":jpdfium-vips"))
         api(project(":jpdfium-natives:jpdfium-natives-linux-x64"))
