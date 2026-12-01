@@ -45,6 +45,7 @@ public final class PdfSplit {
     private PdfSplit() {}
 
     /** Operation counters for split source reuse (reset per test/benchmark). */
+    @SuppressWarnings("deprecation")
     public static final SplitCounters COUNTERS = new SplitCounters();
 
     /** Mutable counters; reset via {@link #resetCounters}. */

@@ -51,7 +51,14 @@ public final class XmpRedactor {
      * @return number of metadata fields that were redacted
      */
     public static int redactPatterns(PdfDocument doc, String... patterns) {
-        return XmpLib.redactPatterns(doc.nativeHandle(), patterns);
+        int redacted = XmpLib.redactPatterns(doc.nativeHandle(), patterns);
+        if (redacted > 0) {
+            // The native side reloads the PDF after rewriting XMP/Info, so the
+            // Java-side cached FPDF_DOCUMENT must be refreshed before the next
+            // metadata or page call.
+            doc.refreshRawHandle();
+        }
+        return redacted;
     }
 
     /**
@@ -66,7 +73,7 @@ public final class XmpRedactor {
         String[] patterns = words.stream()
                 .map(XmpRedactor::escapeRegex)
                 .toArray(String[]::new);
-        return XmpLib.redactPatterns(doc.nativeHandle(), patterns);
+        return redactPatterns(doc, patterns);
     }
 
     /**

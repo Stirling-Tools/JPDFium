@@ -216,6 +216,32 @@ class SanitizeStageRedactTest {
     }
 
     @Test
+    void xmpPatternRedactionBlanksInfoAndXmpValues() throws Exception {
+        Path pdf = testPdf("redact-test-sanitize-remnants.pdf");
+        byte[] saved;
+        int redacted;
+        try (var doc = PdfDocument.open(pdf)) {
+            redacted = XmpRedactor.redactPatterns(doc,
+                    "SECRET-XMP-AUTHOR", "SECRET-XMP-TITLE",
+                    "SECRET-AUTHOR", "SECRET-TITLE", "SECRET-SUBJECT");
+            assertTrue(redacted >= 3, "expected Info and XMP fields to be redacted, got " + redacted);
+            assertFalse(doc.metadata("Author").orElse("").contains("SECRET"),
+                    "Info /Author still contains the secret");
+            saved = doc.saveBytes();
+        }
+
+        // The qpdf rewrite compresses streams; inflate before the byte-level
+        // search so the XMP packet cannot hide the secret from the assertion.
+        byte[] view = inflatedView(saved);
+        assertFalse(indexOf(view, "SECRET-XMP-AUTHOR".getBytes(StandardCharsets.US_ASCII), 0) >= 0,
+                "XMP creator still present");
+        assertFalse(indexOf(view, "SECRET-XMP-TITLE".getBytes(StandardCharsets.US_ASCII), 0) >= 0,
+                "XMP title still present");
+        assertFalse(indexOf(view, "SECRET-AUTHOR".getBytes(StandardCharsets.US_ASCII), 0) >= 0,
+                "Info author still present");
+    }
+
+    @Test
     void redactedSaveReportExposedViaSession() throws Exception {
         Path pdf = testPdf("redact-test-sanitize-remnants.pdf");
         try (var session = RedactionSession.open(pdf)) {

@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: temurin
@@ -40,6 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install analysers
         run: |
           sudo apt-get update
@@ -47,8 +51,8 @@ jobs:
             libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev libqpdf-dev libpugixml-dev libunibreak-dev
       - name: clang-format check
         run: |
-          FILES=$(find native/bridge -type f \( -name "*.cpp" -o -name "*.h" \))
-          clang-format --dry-run --Werror $FILES
+          find native/bridge -type f \( -name "*.cpp" -o -name "*.h" \) -print0 \
+            | xargs -0 clang-format --dry-run --Werror
 
       - name: cppcheck
         run: |

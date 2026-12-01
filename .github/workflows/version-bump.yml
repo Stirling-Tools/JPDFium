@@ -101,6 +101,12 @@ jobs:
             git diff --stat
           fi
 
+      - name: Configure signed commits
+        uses: ./.github/actions/setup-gpg-signing
+        with:
+          gpg-private-key: ${{ secrets.GPG_SIGNING_KEY }}
+          gpg-passphrase: ${{ secrets.GPG_SIGNING_PASSWORD }}
+
       - name: Open the pull request
         if: steps.existing.outputs.found != 'true' && steps.bump.outputs.changed == 'true'
         env:
@@ -109,8 +115,10 @@ jobs:
           BASE: ${{ steps.v.outputs.base }}
           BRANCH: ${{ steps.v.outputs.branch }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$(git config --bool commit.gpgsign 2>/dev/null || true)" != "true" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          fi
           git checkout -b "$BRANCH"
           git add -A
           git commit -m "Update version references to $VERSION"

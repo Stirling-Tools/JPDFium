@@ -1,0 +1,23 @@
+# SHA-256 checksums for the prebuilt PDFium tarballs pinned by native/pdfium.version.
+# Keep this file in lockstep with the pin: the prebuild workflow regenerates it
+# from the release assets before opening the pin-bump PR.
+#
+# Tag: pdfium-20261130-a0b1daa
+e9356d16ee2c90b46fa730f17ef65666e905f94ffeaadb1838e0019c4f1c93d3  pdfium-darwin-arm64-static.tar.gz
+c3792be0a51381f4f9aeb07862b1cfa2377a6cd9d7a6219e09648135c706fd3e  pdfium-darwin-arm64.tar.gz
+e7b569fc4b08fb5fc51e1d2e2534b74e9effdc01b274c4b39e65e967a020d87d  pdfium-darwin-x64-static.tar.gz
+9cfff9cc969fe6b0167969aec897b51c1273fe12d412d8dceb7b83165122b5a6  pdfium-darwin-x64.tar.gz
+a2c7dda35012cd5861bb73cc34c523a5e3b9b1fa37b30b81a19f289b409dca46  pdfium-freebsd-x64-static.tar.gz
+b8607b3120702b4cb65775347653ca476ff2e823d3bf36f8a427bf809c4ac0ae  pdfium-freebsd-x64.tar.gz
+e09f6a2de1a2806db645c613da603fa0c7d36dbf287c06a4b892d7cf38758f70  pdfium-linux-arm64-static.tar.gz
+638a4b3f56603c8ecbbfe13c8ec86cb36aeedb14c27021a4b568acf315737a35  pdfium-linux-arm64.tar.gz
+29ef4c3a2fd854c8490de327cb7fa4aab96e7e173851d6d01ea1b3f255a61bcc  pdfium-linux-musl-arm64-static.tar.gz
+e4b89ea701ce786aca18a0a2c69fb1ab53ec0193c58f1f63721d008c07793f2f  pdfium-linux-musl-arm64.tar.gz
+8d9706ab2675b3c2075616dae0e326e9c0227a319ec9a286106a484fc4401b15  pdfium-linux-musl-x64-static.tar.gz
+0b129cd512b46f02563b798285e0c9dbec434e861f4ccc04932f132de4c53aa8  pdfium-linux-musl-x64.tar.gz
+e115bd71023192b99aaedd48a21703a7934c3b362c30221a47c22abe62e7dbc4  pdfium-linux-x64-static.tar.gz
+fb0e3007eb4dd9681d2fb5e3cb7b515c813084656275c90af29f1cd2ad281d58  pdfium-linux-x64.tar.gz
+bb41db591c05b7e6e9da3a30f6bcdd05bd6b1ff8f48cd222c3d5d5b6c7ac26aa  pdfium-windows-arm64-static.tar.gz
+a928722d130cbae6a64a568a0182dcf99a7a76db3f766d253a40be15c6545808  pdfium-windows-arm64.tar.gz
+27debb7fd22b89dfb291faac0bb99daaf5efce10feef04eed65e74e4ab42f3e9  pdfium-windows-x64-static.tar.gz
+3f9bf97352b217b3c7e102b54a552d4ec169e43141c56283320647fb578d32ae  pdfium-windows-x64.tar.gz

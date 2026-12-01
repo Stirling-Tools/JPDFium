@@ -10,9 +10,11 @@
 #include <cstring>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "jpdfium.h"
@@ -1025,19 +1027,179 @@ int32_t jpdfium_strip_fonts(int64_t, int32_t* fonts_removed) {
 
 // XMP pattern redaction requires pugixml in addition to qpdf
 
-#if defined(JPDFIUM_HAS_PUGIXML) && defined(JPDFIUM_HAS_QPDF)
+#if defined(JPDFIUM_HAS_PUGIXML) && defined(JPDFIUM_HAS_QPDF) && defined(JPDFIUM_HAS_PCRE2)
 
 #include <pugixml.hpp>
 
+namespace {
+
+constexpr size_t kMaxXmpRedactBytes = 8 * 1024 * 1024;
+
+struct CompiledPattern {
+    pcre2_code* code = nullptr;
+    pcre2_match_data* match_data = nullptr;
+
+    ~CompiledPattern() {
+        if (match_data) pcre2_match_data_free(match_data);
+        if (code) pcre2_code_free(code);
+    }
+
+    CompiledPattern(const CompiledPattern&) = delete;
+    CompiledPattern& operator=(const CompiledPattern&) = delete;
+    CompiledPattern() = default;
+    CompiledPattern(CompiledPattern&& other) noexcept
+        : code(other.code), match_data(other.match_data) {
+        other.code = nullptr;
+        other.match_data = nullptr;
+    }
+    CompiledPattern& operator=(CompiledPattern&&) = delete;
+};
+
+bool XmpPatternMatches(const std::string& value, const std::vector<CompiledPattern>& patterns) {
+    if (value.empty()) return false;
+    for (const CompiledPattern& pattern : patterns) {
+        // A match anywhere in the field is enough: the documented contract
+        // blanks the whole metadata value, not just the matching substring.
+        if (pcre2_match(pattern.code, reinterpret_cast<PCRE2_SPTR>(value.data()), value.size(), 0,
+                        0, pattern.match_data, nullptr) >= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsRedactableXmpAttribute(const char* name) {
+    if (!name) return false;
+    const std::string attr(name);
+    // Structural RDF/XML attributes are not metadata values. Blanking a
+    // namespace URI or rdf:about because a user pattern happens to match it
+    // would corrupt the packet instead of removing PII.
+    if (attr.rfind("xmlns", 0) == 0 || attr.rfind("xml:", 0) == 0) return false;
+    return attr != "rdf:about" && attr != "rdf:parseType" && attr != "rdf:resource" &&
+           attr != "rdf:ID" && attr != "rdf:nodeID" && attr != "rdf:datatype";
+}
+
+int RedactXmpNode(pugi::xml_node node, const std::vector<CompiledPattern>& patterns) {
+    int redacted = 0;
+    for (pugi::xml_attribute attr = node.first_attribute(); attr; attr = attr.next_attribute()) {
+        if (IsRedactableXmpAttribute(attr.name()) && XmpPatternMatches(attr.value(), patterns)) {
+            attr.set_value("");
+            ++redacted;
+        }
+    }
+    for (pugi::xml_node child = node.first_child(); child; child = child.next_sibling()) {
+        if (child.type() == pugi::node_pcdata || child.type() == pugi::node_cdata) {
+            if (XmpPatternMatches(child.value(), patterns)) {
+                child.set_value("");
+                ++redacted;
+            }
+        }
+        redacted += RedactXmpNode(child, patterns);
+    }
+    return redacted;
+}
+
+}  // namespace
+
 int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t pattern_count,
                                     int32_t* fields_redacted) {
-    try {
-        (void)doc;
-        (void)patterns;
-        (void)pattern_count;
-        if (fields_redacted) *fields_redacted = 0;
-        return JPDFIUM_OK;
+    if (fields_redacted) *fields_redacted = 0;
+    if (!fields_redacted || !patterns || pattern_count <= 0) return JPDFIUM_ERR_INVALID;
 
+    DocWrapper* w = decodeDoc(doc);
+    if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+
+    std::vector<CompiledPattern> compiled;
+    compiled.reserve(static_cast<size_t>(pattern_count));
+    for (int32_t i = 0; i < pattern_count; ++i) {
+        if (!patterns[i] || patterns[i][0] == '\0') return JPDFIUM_ERR_INVALID;
+        int errcode = 0;
+        PCRE2_SIZE erroffset = 0;
+        CompiledPattern pattern;
+        pattern.code =
+            pcre2_compile(reinterpret_cast<PCRE2_SPTR>(patterns[i]), PCRE2_ZERO_TERMINATED,
+                          PCRE2_UTF | PCRE2_UCP, &errcode, &erroffset, nullptr);
+        if (!pattern.code) return JPDFIUM_ERR_INVALID;
+        pattern.match_data = pcre2_match_data_create_from_pattern(pattern.code, nullptr);
+        if (!pattern.match_data) return JPDFIUM_ERR_ALLOC;
+        compiled.push_back(std::move(pattern));
+    }
+
+    std::vector<uint8_t> pdf_bytes;
+    if (!qpdf_save_fpdf(w->core->doc, pdf_bytes)) return JPDFIUM_ERR_IO;
+
+    try {
+        QPDF pdf;
+        pdf.setSuppressWarnings(true);
+        pdf.setAttemptRecovery(true);
+        pdf.processMemoryFile("jpdfium-xmp-redact", reinterpret_cast<const char*>(pdf_bytes.data()),
+                              pdf_bytes.size());
+
+        int redacted = 0;
+        QPDFObjectHandle root = pdf.getRoot();
+        if (root.hasKey("/Metadata")) {
+            QPDFObjectHandle metadata = root.getKey("/Metadata");
+            if (metadata.isStream()) {
+                std::shared_ptr<Buffer> buffer = metadata.getStreamData(qpdf_dl_all);
+                if (buffer && buffer->getSize() > 0) {
+                    if (static_cast<size_t>(buffer->getSize()) > kMaxXmpRedactBytes) {
+                        return JPDFIUM_ERR_NATIVE;
+                    }
+                    std::string xml(reinterpret_cast<const char*>(buffer->getBuffer()),
+                                    static_cast<size_t>(buffer->getSize()));
+                    pugi::xml_document document;
+                    const pugi::xml_parse_result parsed =
+                        document.load_buffer(xml.data(), xml.size(),
+                                             pugi::parse_default | pugi::parse_pi |
+                                                 pugi::parse_declaration | pugi::parse_comments,
+                                             pugi::encoding_auto);
+                    if (!parsed) return JPDFIUM_ERR_NATIVE;
+
+                    const int xmp_redacted = RedactXmpNode(document, compiled);
+                    if (xmp_redacted > 0) {
+                        std::ostringstream serialized;
+                        document.save(serialized, "",
+                                      pugi::format_raw | pugi::format_no_declaration,
+                                      pugi::encoding_utf8);
+                        QPDFObjectHandle replacement =
+                            QPDFObjectHandle::newStream(&pdf, serialized.str());
+                        replacement.getDict().replaceKey("/Type",
+                                                         QPDFObjectHandle::newName("/Metadata"));
+                        replacement.getDict().replaceKey("/Subtype",
+                                                         QPDFObjectHandle::newName("/XML"));
+                        root.replaceKey("/Metadata", replacement);
+                        redacted += xmp_redacted;
+                    }
+                }
+            }
+        }
+
+        QPDFObjectHandle info = pdf.getTrailer().getKey("/Info");
+        if (info.isDictionary()) {
+            if (!info.isIndirect()) info = pdf.makeIndirectObject(info);
+            for (const std::string& key : info.getKeys()) {
+                QPDFObjectHandle value = info.getKey(key);
+                if (!value.isString()) continue;
+                std::string text = value.getUTF8Value();
+                if (XmpPatternMatches(text, compiled)) {
+                    info.replaceKey(key, QPDFObjectHandle::newUnicodeString(""));
+                    ++redacted;
+                }
+            }
+            pdf.getTrailer().replaceKey("/Info", info);
+        }
+
+        if (redacted == 0) return JPDFIUM_OK;
+
+        std::vector<uint8_t> output = qpdf_write(pdf);
+        if (output.empty()) return JPDFIUM_ERR_NATIVE;
+        const int32_t reload = docwrapper_reload(w, output);
+        if (reload != JPDFIUM_OK) return reload;
+        // A metadata-only redaction still appends a recoverable revision when
+        // saved incrementally, so treat it as content redaction for save gating.
+        w->core->contentRedacted = true;
+        *fields_redacted = redacted;
+        return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }

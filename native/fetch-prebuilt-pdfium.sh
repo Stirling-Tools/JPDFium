@@ -91,12 +91,70 @@ asset_exists() {
         "https://github.com/${repo}/releases/download/${TAG}/${ASSET}" >/dev/null
 }
 
+# Verify the downloaded tarball before extracting it. The release carries a
+# SHA256SUMS manifest and GitHub build provenance; both are checked when the
+# tooling is available, and a missing/mismatched manifest fails closed.
+verify_prebuilt_asset() {
+    local repo="$1"
+    local pinned="${SCRIPT_DIR}/pdfium-checksums.txt"
+    local sums="${TMP}/SHA256SUMS"
+    local expected actual
+
+    rm -f "$sums"
+    if command -v gh >/dev/null 2>&1; then
+        if ! gh attestation verify "${TMP}/${ASSET}" --repo "$repo" >/dev/null 2>&1; then
+            if [ "${JPDFIUM_REQUIRE_ATTESTATION:-0}" = "1" ]; then
+                echo "ERROR: build provenance verification failed for ${ASSET} from ${repo}." >&2
+                return 1
+            fi
+            echo "WARNING: no verifiable build provenance for ${ASSET}; using pinned checksum." >&2
+        fi
+    fi
+
+    # Prefer the checksum committed with the pin. It is the trust anchor that
+    # does not depend on downloading a manifest from the same release origin.
+    if [ -f "$pinned" ]; then
+        expected="$(awk -v asset="$ASSET" '$2 == asset { print $1; exit }' "$pinned")"
+    fi
+    if [ -z "${expected:-}" ]; then
+        if command -v gh >/dev/null 2>&1; then
+            gh release download "$TAG" --repo "$repo" --pattern SHA256SUMS --dir "$TMP" 2>/dev/null || true
+        fi
+        if [ ! -f "$sums" ]; then
+            curl -fL --retry 3 --retry-delay 3 \
+                "https://github.com/${repo}/releases/download/${TAG}/SHA256SUMS" \
+                -o "$sums" 2>/dev/null || true
+        fi
+        if [ ! -f "$sums" ]; then
+            echo "ERROR: checksum manifest is missing for release ${TAG}; refusing to extract ${ASSET}." >&2
+            return 1
+        fi
+        expected="$(awk -v asset="$ASSET" '$2 == asset { print $1; exit }' "$sums")"
+    fi
+    if [ -z "$expected" ]; then
+        echo "ERROR: ${ASSET} is not listed in SHA256SUMS; refusing to extract it." >&2
+        return 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "${TMP}/${ASSET}" | awk '{ print $1 }')"
+    else
+        actual="$(shasum -a 256 "${TMP}/${ASSET}" | awk '{ print $1 }')"
+    fi
+    if [ "$expected" != "$actual" ]; then
+        echo "ERROR: checksum mismatch for ${ASSET} from ${repo}." >&2
+        return 1
+    fi
+}
+
 for repo in "${REPOS[@]}"; do
     if ! asset_exists "$repo"; then
         continue
     fi
     if ! download_from_repo "$repo" || [ ! -f "${TMP}/${ASSET}" ]; then
         echo "ERROR: $ASSET exists in $repo release $TAG but could not be downloaded." >&2
+        exit 1
+    fi
+    if ! verify_prebuilt_asset "$repo"; then
         exit 1
     fi
     tar -xzf "$TMP/$ASSET" -C "$TARGET_DIR"

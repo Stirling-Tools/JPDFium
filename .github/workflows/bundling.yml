@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: temurin
@@ -51,7 +53,7 @@ jobs:
         continue-on-error: true
         run: |
           ./gradlew cyclonedxBom --no-daemon || echo "cyclonedx plugin not configured — add org.cyclonedx.bom when ready"
-          ls -R build/reports/cyclonedx 2>/dev/null | head -n 40 || true
+          find build/reports/cyclonedx -maxdepth 3 -print 2>/dev/null | head -n 40 || true
       - name: Binary size report
         run: |
           find ~/.m2/repository/com/stirling -name "*.jar" ! -name "*-sources*" ! -name "*-javadoc*" -exec ls -lh {} \; | awk '{print $5, $9}' | sort -k2
@@ -74,6 +76,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: temurin
@@ -127,7 +131,9 @@ jobs:
             echo "::error::libjpdfium.so was not staged - the bundle cannot be validated"
             exit 1
           }
-          COUNT=$(ls native/dist/linux-x64/lib*.so* | wc -l | tr -d ' ')
+          shopt -s nullglob
+          libs=(native/dist/linux-x64/lib*.so*)
+          COUNT=${#libs[@]}
           echo "staged $COUNT shared libraries"
           [ "$COUNT" -gt 0 ] || {
             echo "::error::no shared libraries staged in native/dist/linux-x64"

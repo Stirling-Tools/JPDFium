@@ -2248,12 +2248,15 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
         auto qpdf = QPDF::create();
         load(*qpdf);
 
+        // Reject signed documents before touching any object: incremental
+        // saves and signature byte ranges cannot survive a font rewrite.
         auto hasSignatureValue = [](QPDFObjectHandle const& field) {
             if (!field.isDictionary()) return false;
             auto value = field.getKey("/V");
             return field.hasKey("/ByteRange") ||
                    (value.isDictionary() && value.hasKey("/ByteRange"));
         };
+        // Index every font resource and the streams that can draw it.
         std::vector<QPDFObjectHandle> fonts;
         std::vector<std::pair<QPDFObjectHandle, std::string>> fontNames;
         std::vector<QPDFObjectHandle> contents;
@@ -2284,6 +2287,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             if (type.isName() && type.getName() == "/Font" && !cidDescendant) fonts.push_back(dict);
             collectFromResources(dict.getKey("/Resources"));
         }
+        // AcroForm /DR fonts are live resources too, and signed fields abort.
         auto acroForm = qpdf->getRoot().getKey("/AcroForm");
         std::vector<QPDFObjectHandle> pendingFields{acroForm};
         std::set<QPDFObjGen> visitedFields;
@@ -2310,6 +2314,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             collectFromResources(acroForm.getKey("/DR"));
         }
 
+        // Parse each supplied program once. Unusable programs are fatal unless
+        // the caller asked for best-effort missing-only embedding.
         for (size_t i = 0; i < sources.size(); ++i) {
             programs[i].usable = loadProgram(lib, sources[i].data, programs[i]);
             if (!programs[i].usable && mode <= 0) {
@@ -2328,6 +2334,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             }
             return utf8;
         };
+        // Lazily scan content streams for the CIDs actually drawn. A failed
+        // scan means unknown coverage, so glyph-order remapping is refused.
         std::optional<std::map<std::string, std::set<uint32_t>>> drawnByName;
         bool drawnScanFailed = false;
         auto drawnCids = [&](QPDFObjectHandle const& font) -> std::optional<std::set<uint32_t>> {
@@ -2351,6 +2359,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             }
             return drawn;
         };
+        // Rewrite matching fonts in place. Each mutation stays local to the
+        // target descriptor/font pair so shared objects are never aliased.
         int embedded = 0;
         bool openType = false;
         std::set<QPDFObjGen> seen;
@@ -2474,6 +2484,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                     target.replaceKey("/CIDToGIDMap", QPDFObjectHandle::newName("/Identity"));
                 if (!cid && glyf) pinTrueTypeMapping(*qpdf, target, program.face, symbolic);
             }
+            // Identity CID fonts need a CIDToGIDMap that follows the donor's
+            // glyph order plus a ToUnicode CMap that keeps extraction stable.
             if (cid && glyf && !hasProgram &&
                 (font.getKey("/Encoding").isNameAndEquals("/Identity-H") ||
                  font.getKey("/Encoding").isNameAndEquals("/Identity-V")) &&
@@ -2500,6 +2512,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 }
                 setToUnicode(*qpdf, font, codes, true);
             }
+            // Reuse the generated program stream for fonts with identical kind,
+            // CID mode and glyph subset.
             auto& stream = program.streams[{kind, cid, glyphs}];
             if (!stream.isInitialized())
                 stream = makeProgramStream(*qpdf, program, kind, cid, subset);
@@ -2523,6 +2537,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
         }
         if (embedded == 0) return {nullptr, "no matching font", 1};
 
+        // Write once, after every matching font has been updated.
         QPDFWriter writer{*qpdf};
         writer.setCompressStreams(true);
         writer.setDecodeLevel(qpdf_dl_none);

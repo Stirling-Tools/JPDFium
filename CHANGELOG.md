@@ -189,6 +189,29 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Fixed
 
+- XMP and `/Info` pattern redaction now actually rewrites the document. The
+  native `jpdfium_xmp_redact_patterns` entry point was an empty stub that
+  returned success with zero redacted fields, so `redactMetadata(true)` silently
+  left author, title, subject and XMP values in place. The implementation now
+  compiles the requested patterns with PCRE2, blanks matching XML attributes and
+  text nodes plus matching `/Info` strings, reloads the document, and refreshes
+  the Java handle. A regression test checks the saved bytes and the `/Info`
+  lookup.
+
+- `PdfAnnotationBuilder` no longer returns annotation index `0` when
+  `FPDFPage_CreateAnnot` is unavailable; it throws instead of silently dropping
+  the annotation. `uri(...)` rejects `javascript:`, `vbscript:` and `data:`
+  targets while retaining normal links.
+
+- Prebuilt PDFium tarballs are verified against a checked-in
+  `native/pdfium-checksums.txt` manifest before extraction. The prebuild
+  workflow now generates and uploads `SHA256SUMS`, and pin bumps update the
+  manifest. Build provenance is verified when available.
+
+- The C/C++ CodeQL job in `security.yml` now builds the real bridge instead of
+  the stub, and the PR corpus workflow runs the security-critical redaction and
+  annotation integration tests against the real bridge.
+
 - The bundled `JPDFiumCompactCmyk.icc` fallback is now generated only from the
   CC0 `CGATS001Compat-v2-micro.icc` measurements. Its B2A table inverts the same
   CMYK -> Lab data with a strong black-generation preference and a 245% total

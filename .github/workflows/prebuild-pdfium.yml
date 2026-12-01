@@ -62,9 +62,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORCE: ${{ inputs.force }}
+          INPUTS_SHA: ${{ inputs.sha }}
         run: |
-          if [ -n "${{ inputs.sha }}" ]; then
-            SHA="${{ inputs.sha }}"
+          if [ -n "${INPUTS_SHA}" ]; then
+            SHA="${INPUTS_SHA}"
           else
             SHA=$(git ls-remote https://github.com/embedpdf/pdfium.git refs/heads/embedpdf/main | awk '{print $1}')
           fi
@@ -82,10 +83,12 @@ jobs:
             echo "Release $TAG already exists - skipping build. Pass force=true to rebuild."
           fi
 
-          echo "sha=$SHA"     >> "$GITHUB_OUTPUT"
-          echo "short=$SHORT" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG"     >> "$GITHUB_OUTPUT"
-          echo "skip=$SKIP"   >> "$GITHUB_OUTPUT"
+          {
+            echo "sha=$SHA"
+            echo "short=$SHORT"
+            echo "tag=$TAG"
+            echo "skip=$SKIP"
+          } >> "$GITHUB_OUTPUT"
           echo "SHA  : $SHA"
           echo "Tag  : $TAG"
           echo "Skip : $SKIP"
@@ -160,6 +163,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install build deps (Linux)
         if: ((startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'freebsd-')) && matrix.libc != 'musl') && (matrix.mode != 'v8' && matrix.mode != 'xfa' || inputs.build-experimental == true)
@@ -205,6 +210,7 @@ jobs:
             # include/ also holds non-version directories (for example "wdf"),
             # and "wdf" sorts last under `sort -V`, so filter down to real 10.x
             # SDK version directories before picking the newest one.
+            # shellcheck disable=SC2010  # The SDK root is a trusted, fixed path.
             newest_sdk="$(ls -1 "$sdk_root" | grep -E '^10\.' | sort -V | tail -n 1)"
             echo "JPDFIUM_WIN_SDK=$newest_sdk" >> "$GITHUB_ENV"
           fi
@@ -312,6 +318,8 @@ jobs:
       id-token: write         # keyless attestation signing
       attestations: write     # persist build provenance
     steps:
+      # The pin-bump step below pushes a commit, so this checkout keeps the
+      # repository token instead of disabling credential persistence.
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
 
       - name: Download prebuilt artifacts
@@ -350,6 +358,12 @@ jobs:
           # V8/XFA variants are experimental: warn, never block.
           test -f ".prebuild/pdfium-linux-x64-v8.tar.gz"  || echo "WARNING: missing linux-x64 (v8) - experimental";
           test -f ".prebuild/pdfium-linux-x64-xfa.tar.gz" || echo "WARNING: missing linux-x64 (xfa) - experimental";
+
+      - name: Generate prebuild checksums
+        run: |
+          cd .prebuild
+          sha256sum pdfium-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Create GitHub Release
         env:
@@ -397,13 +411,14 @@ jobs:
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists. Uploading/updating assets..."
-            gh release upload "$TAG" --clobber .prebuild/pdfium-*.tar.gz
+            gh release upload "$TAG" --clobber .prebuild/pdfium-*.tar.gz .prebuild/SHA256SUMS
           else
             gh release create "$TAG" \
               --title "PDFium prebuild $TAG" \
               --notes "$NOTES" \
               --prerelease \
-              .prebuild/pdfium-*.tar.gz
+              .prebuild/pdfium-*.tar.gz \
+              .prebuild/SHA256SUMS
           fi
 
       - name: Attest prebuild assets
@@ -424,6 +439,12 @@ jobs:
           jq -r '.dsseEnvelope.payload' "$BUNDLE" | base64 -d > provenance.intoto.jsonl
           gh release upload "$TAG" provenance.intoto.jsonl --clobber
 
+      - name: Configure signed commits
+        uses: ./.github/actions/setup-gpg-signing
+        with:
+          gpg-private-key: ${{ secrets.GPG_SIGNING_KEY }}
+          gpg-passphrase: ${{ secrets.GPG_SIGNING_PASSWORD }}
+
       - name: Update the pin
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -431,39 +452,82 @@ jobs:
           SHA:      ${{ needs.resolve-sha.outputs.sha }}
           SRC_REF:  ${{ github.ref_name }}
         run: |
-          # If the pin already matches (e.g. manual re-run of the same SHA), nothing to do.
           CURRENT=$(grep -v '^#' native/pdfium.version | grep -v '^$' | head -n1 || true)
-          if [ "$CURRENT" = "$TAG" ]; then
-            echo "Pin already at $TAG - nothing to commit."
+          PIN_CHANGED=false
+          if [ "$CURRENT" != "$TAG" ]; then
+            PIN_CHANGED=true
+          fi
+
+          if [ "$(git config --bool commit.gpgsign 2>/dev/null || true)" != "true" ]; then
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          fi
+
+          if [ "$PIN_CHANGED" = "true" ]; then
+            # Rewrite pin file: preserve comments, append new tag.
+            {
+              grep '^#' native/pdfium.version || true
+              echo ""
+              echo "$TAG"
+            } > native/pdfium.version.new
+            mv native/pdfium.version.new native/pdfium.version
+          fi
+
+          # Regenerate the checked-in checksum manifest on every prebuild, not
+          # only when the tag changes. A re-run of the same SHA can clobber the
+          # release assets, and a stale manifest would fail the fetch closed.
+          {
+            echo "# SHA-256 checksums for the prebuilt PDFium tarballs pinned by native/pdfium.version."
+            echo "# Generated by .github/workflows/prebuild-pdfium.yml."
+            echo "#"
+            echo "# Tag: $TAG"
+            echo
+            cat .prebuild/SHA256SUMS
+          } > native/pdfium-checksums.txt
+
+          if git diff --quiet -- native/pdfium.version native/pdfium-checksums.txt; then
+            echo "Pin and checksums already at $TAG - nothing to commit."
             exit 0
           fi
 
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$PIN_CHANGED" = "true" ]; then
+            COMMIT_MSG="Bump PDFium pin to $TAG"
+            PR_TITLE="Bump PDFium pin to $TAG"
+            BRANCH="pdfium-pin-bump/$TAG"
+            PR_BODY="Automated bump from prebuild-pdfium workflow.
 
-          # Rewrite pin file: preserve comments, append new tag.
-          {
-            grep '^#' native/pdfium.version || true
-            echo ""
-            echo "$TAG"
-          } > native/pdfium.version.new
-          mv native/pdfium.version.new native/pdfium.version
+          - New tag: [$TAG](../../releases/tag/$TAG)
+          - EmbedPDF SHA: [\`$SHA\`](https://github.com/embedpdf/pdfium/commit/$SHA)
 
-          # On the test branch, push the bump directly so the next push triggers
+          Merging this PR will make all subsequent JPDFium publishes consume this prebuild.
+          Previous pins remain as GitHub Releases - safe to revert if needed."
+          else
+            COMMIT_MSG="Refresh PDFium checksums for $TAG"
+            PR_TITLE="Refresh PDFium checksums for $TAG"
+            BRANCH="pdfium-checksums/$TAG-$SHORT"
+            PR_BODY="Automated checksum refresh from prebuild-pdfium workflow.
+
+          - Existing tag: [$TAG](../../releases/tag/$TAG)
+          - EmbedPDF SHA: [\`$SHA\`](https://github.com/embedpdf/pdfium/commit/$SHA)
+
+          The pin is unchanged; this only updates \`native/pdfium-checksums.txt\`
+          after the release assets were rebuilt or re-uploaded."
+          fi
+
+          # On the test branch, push the change directly so the next push triggers
           # publish workflows with a valid pin. On main / any other branch,
           # open an auto-PR for human review.
           if [ "$SRC_REF" = "publishing-setup" ]; then
             git fetch origin "$SRC_REF"
             git checkout "$SRC_REF"
-            git add native/pdfium.version
-            git commit -m "Bump PDFium pin to $TAG [skip ci]"
+            git add native/pdfium.version native/pdfium-checksums.txt
+            git commit -m "$COMMIT_MSG [skip ci]"
             git push origin "$SRC_REF"
-            echo "Pushed pin bump directly to $SRC_REF."
+            echo "Pushed pin/checksum update directly to $SRC_REF."
           else
-            BRANCH="pdfium-pin-bump/$TAG"
             git checkout -B "$BRANCH"
-            git add native/pdfium.version
-            git commit -m "Bump PDFium pin to $TAG"
+            git add native/pdfium.version native/pdfium-checksums.txt
+            git commit -m "$COMMIT_MSG"
             git push --force -u origin "$BRANCH"
             gh label create pin-bump --color 1d76db \
               --description "Automated prebuild pin bump" >/dev/null 2>&1 || true
@@ -472,14 +536,8 @@ jobs:
                 --base "$SRC_REF" \
                 --head "$BRANCH" \
                 --label pin-bump \
-                --title "Bump PDFium pin to $TAG" \
-                --body "Automated bump from prebuild-pdfium workflow.
-
-          - New tag: [$TAG](../../releases/tag/$TAG)
-          - EmbedPDF SHA: [\`$SHA\`](https://github.com/embedpdf/pdfium/commit/$SHA)
-
-          Merging this PR will make all subsequent JPDFium publishes consume this prebuild.
-          Previous pins remain as GitHub Releases - safe to revert if needed." || {
+                --title "$PR_TITLE" \
+                --body "$PR_BODY" || {
                 echo "WARNING: gh pr create failed, continuing..."
               }
             else
