@@ -802,6 +802,11 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 
 #include "jpdfium_qpdf_writer_lock.h"
 
+// Bound the byte buffer used by FPDF_SaveAsCopy. A malformed document can
+// expand far beyond its input size; rejecting the save keeps fuzzing and
+// in-process callers from buffering unbounded output.
+constexpr size_t kMaxBufferedFpdfSaveBytes = 256u * 1024u * 1024u;
+
 // Save an FPDF_DOCUMENT to a byte vector.
 static bool qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct BufWriter : FPDF_FILEWRITE {
@@ -809,6 +814,10 @@ static bool qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
             try {
+                if (size > kMaxBufferedFpdfSaveBytes ||
+                    bw->buf->size() > kMaxBufferedFpdfSaveBytes - size) {
+                    return 0;
+                }
                 const auto* src = static_cast<const uint8_t*>(data);
                 bw->buf->insert(bw->buf->end(), src, src + size);
                 return 1;

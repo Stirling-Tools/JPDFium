@@ -81,6 +81,9 @@ class DomainConsistencyTest {
         hits.addAll(grep(root, "ReentrantLock"));
         // PdfiumRuntime owns the lock.
         hits.removeIf(hit -> hit.contains("panama/PdfiumRuntime.java"));
+        // The instance pool lock guards its free list only and never wraps a PDFium call.
+        hits.removeIf(hit -> hit.contains("instance/PdfiumInstancePool.java")
+                && hit.contains("ReentrantLock"));
         // Opt-in slot bounding (QpdfLib/Vips) is admission control, not
         // PDFium serialization. Allowed only inside the slot helpers.
         hits.removeIf(hit -> (hit.contains("panama/QpdfLib.java")
