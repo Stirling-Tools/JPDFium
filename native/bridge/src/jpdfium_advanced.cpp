@@ -603,7 +603,7 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 // Bound the byte buffer used by FPDF_SaveAsCopy. A malformed document can
 // expand far beyond its input size; rejecting the save keeps fuzzing and
 // in-process callers from buffering unbounded output.
-constexpr size_t kMaxBufferedFpdfSaveBytes = 256u * 1024u * 1024u;
+constexpr size_t kMaxBufferedFpdfSaveBytes = static_cast<size_t>(256) * 1024 * 1024;
 
 namespace jpdfium::qpdf_detail {
 

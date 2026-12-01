@@ -708,7 +708,7 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     return FPDF_SaveAsCopy(doc, &writer, FPDF_NO_INCREMENTAL) != 0;
 }
 
-bool appearanceValueSafe(QPDFObjectHandle value) {
+bool appearanceValueSafe(QPDFObjectHandle const& value) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
     const std::set<std::string> keys = value.getKeys();

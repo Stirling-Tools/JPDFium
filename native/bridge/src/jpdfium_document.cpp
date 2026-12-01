@@ -736,7 +736,7 @@ int32_t jpdfium_doc_save(int64_t doc, const char* path) {
     return jpdfium_doc_save_to_file(doc, path, 0, nullptr);
 }
 
-constexpr size_t kMaxBufferedSaveBytes = 256u * 1024u * 1024u;
+constexpr size_t kMaxBufferedSaveBytes = static_cast<size_t>(256) * 1024 * 1024;
 
 int32_t jpdfium_doc_save_bytes(int64_t doc, uint8_t** data, int64_t* len) {
     DocWrapper* w = decodeDoc(doc);
