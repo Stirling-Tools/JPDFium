@@ -142,6 +142,16 @@ jobs:
       - name: Build real bridge
         run: bash native/build-real.sh
 
+      # The default unit-test gate uses the stub bridge, so run the
+      # security-critical save/redaction tests against the real bridge here,
+      # where the native artifact already exists.
+      - name: Security-critical real-bridge tests
+        run: |
+          ./gradlew :jpdfium:integrationTest \
+            --tests "stirling.software.jpdfium.redact.SanitizeStageRedactTest" \
+            --tests "stirling.software.jpdfium.doc.PdfAnnotationBuilderTest" \
+            --no-daemon --stacktrace
+
       - name: Stage natives
         run: |
           mkdir -p native/dist/linux-x64
