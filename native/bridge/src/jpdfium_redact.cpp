@@ -224,7 +224,7 @@ FPDF_PAGEOBJECTMARK markRedactionCover(FPDF_PAGEOBJECT cover, const FS_RECTF& ar
         return shared;
     }
     const int anchor = anchors && core && anchors->pageObjNum ? anchorMcidIn(*anchors, area) : -1;
-    if (anchor < 0 || core->nextCoverMcid[anchors->pageObjNum] == std::numeric_limits<int>::max())
+    if (anchor < 0 || core->nextCoverMcid[anchors->pageObjNum] > kMaxRedactionCoverMcid)
         return FPDFPageObj_AddMark(cover, "Artifact");
     FPDF_PAGEOBJECTMARK mark = FPDFPageObj_AddMark(cover, "Figure");
     if (!mark) return nullptr;

@@ -779,7 +779,9 @@ bool refersToMcid(QPDFObjectHandle kid, int mcid) {
            kid.getKey("/MCID").getIntValue() == mcid && !kid.hasKey("/Stm");
 }
 
-void addCoverFigures(QPDF& q, QPDFObjectHandle page, QPDFObjectHandle owners,
+// False when a cover MCID cannot get its own ParentTree slot. The content
+// stream already carries that MCID, so the caller must refuse the save.
+bool addCoverFigures(QPDF& q, QPDFObjectHandle page, QPDFObjectHandle owners,
                      std::vector<RedactionCoverTag> tags) {
     std::stable_sort(
         tags.begin(), tags.end(),
@@ -797,8 +799,10 @@ void addCoverFigures(QPDF& q, QPDFObjectHandle page, QPDFObjectHandle owners,
     for (size_t i = 0; i < rows.size(); ++i) tags[i] = rows[i].second;
     std::map<int, int> insertedAfter;
     for (const RedactionCoverTag& tag : tags) {
+        if (tag.mcid < 0 || tag.mcid > kMaxRedactionCoverMcid) return false;
+        if (tag.mcid < owners.getArrayNItems() && !owners.getArrayItem(tag.mcid).isNull())
+            return false;
         if (tag.anchorMcid >= owners.getArrayNItems()) continue;
-        if (tag.mcid < owners.getArrayNItems() && !owners.getArrayItem(tag.mcid).isNull()) continue;
         QPDFObjectHandle owner = owners.getArrayItem(tag.anchorMcid);
         if (!owner.isDictionary() || !owner.hasKey("/S")) continue;
 
@@ -831,6 +835,7 @@ void addCoverFigures(QPDF& q, QPDFObjectHandle page, QPDFObjectHandle owners,
         while (owners.getArrayNItems() <= tag.mcid) owners.appendItem(QPDFObjectHandle::newNull());
         owners.setArrayItem(tag.mcid, figure);
     }
+    return true;
 }
 
 }  // namespace
@@ -860,7 +865,10 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
                         dropReplacementTextFromBranch(owners.getArrayItem(mcid), visited);
                 }
             }
-            if (covers != core.coverTags.end()) addCoverFigures(q, page, owners, covers->second);
+            if (covers != core.coverTags.end() &&
+                !addCoverFigures(q, page, owners, covers->second)) {
+                return false;
+            }
         }
         QPDFWriter writer(q);
         writer.setOutputMemory();
