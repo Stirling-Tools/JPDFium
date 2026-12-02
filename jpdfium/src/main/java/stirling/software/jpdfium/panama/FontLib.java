@@ -52,6 +52,10 @@ public final class FontLib {
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS, ADDRESS),
                     Linker.Option.critical(true));
 
+    // jpdfium_shaped_glyph: six int32 fields per glyph.
+    private static final int SHAPED_GLYPH_INTS = 6;
+    private static final int SHAPED_GLYPH_BYTES = SHAPED_GLYPH_INTS * Integer.BYTES;
+
     private FontLib() {}
 
     /**
@@ -121,10 +125,12 @@ public final class FontLib {
                         }
                         MemorySegment packedPtr = outSeg.get(ADDRESS, 0);
                         try {
-                            int[] v = packedPtr.reinterpret((long) count * 24L).toArray(JAVA_INT);
+                            int[] v = packedPtr.reinterpret((long) count * SHAPED_GLYPH_BYTES)
+                                    .toArray(JAVA_INT);
                             List<ShapedGlyph> out = new ArrayList<>(count);
                             for (int i = 0; i < count; i++) {
-                                int o = i * 6;
+                                // Packed order: glyph, cluster, ax, ay, dx, dy.
+                                int o = i * SHAPED_GLYPH_INTS;
                                 out.add(new ShapedGlyph(
                                         v[o],
                                         v[o + 2] / 64f,

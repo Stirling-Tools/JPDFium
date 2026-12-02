@@ -525,6 +525,7 @@ int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len, const int32_t
 int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const char* utf8_text,
                            float font_size, char** json) {
 #ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    if (!json) return JPDFIUM_ERR_INVALID;
     char* out = jpdfium_rust_text_shape(font_data, font_len, utf8_text, font_size);
     if (!out) return JPDFIUM_ERR_INVALID;
     *json = out;

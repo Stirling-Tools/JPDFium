@@ -1749,6 +1749,8 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
         out.assign(reinterpret_cast<const char*>(outPtr), static_cast<size_t>(outLen));
     }
     jpdfium_rust_free(outPtr);
+    // An empty result makes the caller keep the original program, which is
+    // the required fallback for bare CFF/Type1 fonts skera cannot parse.
     return out;
 #else
     if (p.bytes.size() > std::numeric_limits<unsigned int>::max()) return {};
