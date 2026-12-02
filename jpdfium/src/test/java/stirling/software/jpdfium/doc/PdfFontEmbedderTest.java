@@ -12,6 +12,7 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSFloat;
 import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
@@ -34,6 +35,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -643,6 +645,28 @@ class PdfFontEmbedderTest {
                 assertEquals(4, bytes.length, "CID 1 needs a two-byte glyph entry");
                 int gid = ((bytes[2] & 0xFF) << 8) | (bytes[3] & 0xFF);
                 assertEquals(36, gid, "CID 1 must select A in ArialMT");
+                COSBase file2 = descriptor.getDictionaryObject(COSName.FONT_FILE2);
+                assertTrue(file2 instanceof COSStream);
+                byte[] installed;
+                try (var in = ((COSStream) file2).createInputStream()) {
+                    installed = in.readAllBytes();
+                }
+                assertTrue(installed.length < source.data().length,
+                        "CID program must be subset, got " + installed.length + " of "
+                                + source.data().length);
+
+                COSBase cidSet = descriptor.getDictionaryObject(COSName.getPDFName("CIDSet"));
+                assertTrue(cidSet instanceof COSStream,
+                        "CID embedding must synthesize a /CIDSet stream");
+                byte[] cidSetBytes;
+                try (var in = ((COSStream) cidSet).createInputStream()) {
+                    cidSetBytes = in.readAllBytes();
+                }
+                assertTrue(cidSetBytes.length > 0, "/CIDSet must not be empty");
+                assertEquals(0x80, cidSetBytes[0] & 0x80,
+                        "CID 0 (.notdef) must be marked in /CIDSet");
+                assertEquals(0x80 >> (1 & 7), cidSetBytes[1 / 8] & (0x80 >> (1 & 7)),
+                        "CID 1 must be marked in /CIDSet");
             }
         } finally {
             try (var files = Files.list(dir)) {
@@ -727,6 +751,79 @@ class PdfFontEmbedderTest {
                 for (Path file : files.toList()) Files.deleteIfExists(file);
             }
             Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test
+    void explicitCidReplacementGeneratesToUnicode() throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        FontProgram source = findEmbeddedFont(
+                Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
+                        .getResource("/pdfs/general/basic-text.pdf").toURI())), "ArialMT");
+        assertNotNull(source, "fixture must contain ArialMT");
+        byte[] input = identityCidPdf(source.baseName(), null);
+        byte[] output = PdfFontEmbedder.embed(input, Map.of(source.baseName(), source.data()));
+        try (PDDocument pdf = Loader.loadPDF(output)) {
+            COSDictionary font = identityCidFont(pdf);
+            COSBase toUnicode = font.getDictionaryObject(COSName.TO_UNICODE);
+            assertTrue(toUnicode instanceof COSStream,
+                    "explicit replacement of a CID font without /ToUnicode must generate one");
+            String cmap;
+            try (var in = ((COSStream) toUnicode).createInputStream()) {
+                cmap = new String(in.readAllBytes(), StandardCharsets.ISO_8859_1);
+            }
+            assertTrue(cmap.contains("<0024> <0041>") || cmap.contains("<0024><0041>"),
+                    "glyph 36 is A in ArialMT: " + cmap);
+        }
+    }
+
+    @Test
+    void cidSubsettingPreservesFontSelectionAcrossPageContentStreamArray() throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        String toUnicode = """
+                3 beginbfchar
+                <0024> <0041>
+                <0025> <0042>
+                <0026> <0043>
+                endbfchar
+                """;
+        byte[] input = contentArrayCidPdf("ArialMT", toUnicode);
+
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input);
+
+        assertTrue(result.embedded().contains("ArialMT"),
+                "both content streams select /F1 in different text objects: " + result);
+        try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
+            COSDictionary descendant = identityCidDescendant(pdf);
+            COSBase mapping = descendant.getDictionaryObject(COSName.CID_TO_GID_MAP);
+            assertTrue(mapping instanceof COSStream,
+                    "a subset with an explicit glyph order needs a /CIDToGIDMap stream");
+            byte[] bytes;
+            try (var in = ((COSStream) mapping).createInputStream()) {
+                bytes = in.readAllBytes();
+            }
+            assertTrue(bytes.length >= 0x26 * 2,
+                    "/CIDToGIDMap must cover both drawn CIDs: " + bytes.length);
+            int fromFirstStream = ((bytes[0x24 * 2] & 0xFF) << 8) | (bytes[0x24 * 2 + 1] & 0xFF);
+            int fromSecondStream = ((bytes[0x25 * 2] & 0xFF) << 8) | (bytes[0x25 * 2 + 1] & 0xFF);
+            assertTrue(fromFirstStream > 0,
+                    "CID 0x24 drawn in the first content stream must keep its glyph");
+            assertTrue(fromSecondStream > 0,
+                    "CID 0x25 drawn in the second content stream must keep its glyph");
+        }
+    }
+
+    @Test
+    void auditAllDoesNotLetType3MaskUnembeddedFontWithSameBaseFont() throws Exception {
+        assumeTrue(PdfFontAuditor.inventoryAvailable(), "native font inventory unavailable");
+        byte[] input = sharedType3AndTrueTypePdf();
+
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            PdfFontAuditor.AuditReport report = PdfFontAuditor.auditAll(doc);
+            assertTrue(report.nonEmbeddedFonts().stream()
+                            .anyMatch(font -> "SharedFont".equals(font.baseName())),
+                    "an unembedded TrueType sharing a Type 3 /BaseFont must stay non-embedded: "
+                            + report.nonEmbeddedFonts());
         }
     }
 
@@ -838,6 +935,68 @@ class PdfFontEmbedderTest {
         }
     }
 
+    private static byte[] contentArrayCidPdf(String baseFont, String toUnicodeEntries)
+            throws Exception {
+        try (PDDocument pdf = new PDDocument()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            pdf.addPage(page);
+            COSDictionary font = identityCidFont(baseFont);
+            COSDictionary descendant = (COSDictionary) ((COSArray) font.getDictionaryObject(
+                    COSName.DESCENDANT_FONTS)).getObject(0);
+            COSArray widths = new COSArray();
+            for (int cid : new int[] {0x24, 0x25, 0x26}) {
+                widths.add(COSInteger.get(cid));
+                COSArray range = new COSArray();
+                range.add(COSInteger.get(500));
+                widths.add(range);
+            }
+            descendant.setItem(COSName.W, widths);
+
+            String entries = toUnicodeEntries.strip();
+            String body = entries.contains("beginbfchar") || entries.contains("beginbfrange")
+                    ? entries
+                    : ("%d beginbfchar\n%s\nendbfchar")
+                            .formatted(entries.split("\\s*\n\\s*").length, entries);
+            COSStream toUnicode = new COSStream();
+            try (OutputStream out = toUnicode.createOutputStream()) {
+                out.write(("""
+                        /CIDInit /ProcSet findresource begin
+                        12 dict begin
+                        begincmap
+                        /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+                        /CMapName /Adobe-Identity-UCS def
+                        /CMapType 2 def
+                        1 begincodespacerange
+                        <0000> <FFFF>
+                        endcodespacerange
+                        %s
+                        endcmap
+                        CMapName currentdict /CMap defineresource pop
+                        end
+                        end
+                        """.formatted(body)).getBytes(StandardCharsets.US_ASCII));
+            }
+            font.setItem(COSName.TO_UNICODE, toUnicode);
+
+            COSDictionary fonts = new COSDictionary();
+            fonts.setItem("F1", font);
+            COSDictionary resources = new COSDictionary();
+            resources.setItem(COSName.FONT, fonts);
+            page.setResources(new PDResources(resources));
+
+            COSArray contents = new COSArray();
+            contents.add(new PDStream(pdf, new ByteArrayInputStream(
+                    "BT /F1 12 Tf <0024> Tj".getBytes(StandardCharsets.US_ASCII))).getCOSObject());
+            contents.add(new PDStream(pdf, new ByteArrayInputStream(
+                    "<0025> Tj ET".getBytes(StandardCharsets.US_ASCII))).getCOSObject());
+            page.getCOSObject().setItem(COSName.CONTENTS, contents);
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            return out.toByteArray();
+        }
+    }
+
     private static COSDictionary identityCidFont(String baseFont) {
         COSDictionary descriptor = new COSDictionary();
         descriptor.setItem(COSName.TYPE, COSName.FONT_DESC);
@@ -881,6 +1040,56 @@ class PdfFontEmbedderTest {
         COSArray descendants = (COSArray) identityCidFont(pdf)
                 .getDictionaryObject(COSName.DESCENDANT_FONTS);
         return (COSDictionary) descendants.getObject(0);
+    }
+
+    private static byte[] sharedType3AndTrueTypePdf() throws Exception {
+        try (PDDocument pdf = new PDDocument()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            pdf.addPage(page);
+
+            COSDictionary type3 = new COSDictionary();
+            type3.setItem(COSName.TYPE, COSName.FONT);
+            type3.setItem(COSName.SUBTYPE, COSName.TYPE3);
+            type3.setName(COSName.BASE_FONT, "SharedFont");
+            type3.setItem(COSName.CHAR_PROCS, new COSDictionary());
+            COSDictionary encoding = new COSDictionary();
+            encoding.setItem(COSName.TYPE, COSName.ENCODING);
+            encoding.setItem(COSName.DIFFERENCES, new COSArray());
+            type3.setItem(COSName.ENCODING, encoding);
+            type3.setInt(COSName.FIRST_CHAR, 0);
+            type3.setInt(COSName.LAST_CHAR, 0);
+            COSArray widths = new COSArray();
+            widths.add(COSInteger.get(0));
+            type3.setItem(COSName.WIDTHS, widths);
+            COSArray bbox = new COSArray();
+            for (int value : new int[] {0, 0, 0, 0}) bbox.add(COSInteger.get(value));
+            type3.setItem(COSName.FONT_BBOX, bbox);
+            COSArray matrix = new COSArray();
+            matrix.add(new COSFloat(0.001f));
+            matrix.add(COSInteger.get(0));
+            matrix.add(COSInteger.get(0));
+            matrix.add(new COSFloat(0.001f));
+            matrix.add(COSInteger.get(0));
+            matrix.add(COSInteger.get(0));
+            type3.setItem(COSName.FONT_MATRIX, matrix);
+
+            COSDictionary trueType = new COSDictionary();
+            trueType.setItem(COSName.TYPE, COSName.FONT);
+            trueType.setItem(COSName.SUBTYPE, COSName.TRUE_TYPE);
+            trueType.setName(COSName.BASE_FONT, "SharedFont");
+            trueType.setItem(COSName.ENCODING, COSName.WIN_ANSI_ENCODING);
+
+            COSDictionary fonts = new COSDictionary();
+            fonts.setItem(COSName.getPDFName("F1"), type3);
+            fonts.setItem(COSName.getPDFName("F2"), trueType);
+            COSDictionary resources = new COSDictionary();
+            resources.setItem(COSName.FONT, fonts);
+            page.setResources(new PDResources(resources));
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            return out.toByteArray();
+        }
     }
 
     private static byte[] sharedBaseFontPdf(String baseFont, byte[] program) throws Exception {
@@ -1126,6 +1335,7 @@ class PdfFontEmbedderTest {
         assertEquals("helvetica", PdfFontEmbedder.key("/Helvetica"));
         assertEquals("helvetica", PdfFontEmbedder.key("ABCDEF+Helvetica"));
         assertEquals("arialbold", PdfFontEmbedder.key("Arial-BoldMT"));
+        assertEquals("arialbold", PdfFontEmbedder.key("Arial-Boldmt"));
         assertEquals("arialbolditalic", PdfFontEmbedder.key("Arial-BoldItalicPS"));
         assertEquals("arialitalic", PdfFontEmbedder.key("Arial-Oblique"));
         assertEquals("timesnewroman", PdfFontEmbedder.key("TimesNewRomanPSMT"));
@@ -1229,6 +1439,292 @@ class PdfFontEmbedderTest {
         assumeTrue(result.embedded().contains("Times-Roman"), "no Times substitute installed");
         assertFalse(result.unresolved().contains("Times-Roman"),
                 "inherited Times-Roman must be embedded");
+    }
+
+    @Test
+    void restrictedFsTypeFontIsRejected(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        Path dir = Files.createDirectories(temp.resolve("restricted"));
+        Path font = dir.resolve("LiberationSans-Regular.ttf");
+        try (InputStream in = liberationSansStream()) {
+            Files.write(font, withFsType(in.readAllBytes(), 2));
+        }
+
+        PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose("LiberationSans", dir);
+        assertFalse(status.resolved(), "an fsType 2 font must not be embeddable");
+        assertTrue(status.reason().contains("fsType"), status.reason());
+        assertTrue(status.reason().contains("2"), status.reason());
+
+        Path input = helveticaPage(temp.resolve("input.pdf"));
+        PdfFontEmbedder.Result inMemory =
+                PdfFontEmbedder.embedMissing(Files.readAllBytes(input), dir);
+        assertTrue(inMemory.embedded().isEmpty(), inMemory.embedded().toString());
+        assertTrue(inMemory.statuses().stream().anyMatch(s ->
+                        "Helvetica".equals(s.baseName()) && !s.resolved()
+                                && s.reason().contains("fsType")),
+                "embedMissing must report the restricted match: " + inMemory.statuses());
+
+        Path output = temp.resolve("output.pdf");
+        PdfFontEmbedder.FileResult result = PdfFontEmbedder.embedMissingTo(input, output, dir);
+        assertArrayEquals(Files.readAllBytes(input), Files.readAllBytes(output));
+        assertTrue(result.embedded().isEmpty(), result.embedded().toString());
+        assertTrue(result.unresolved().contains("Helvetica"), result.unresolved().toString());
+    }
+
+    @Test
+    void replacedFontFileRechecksEmbeddingPermission(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        Path dir = Files.createDirectories(temp.resolve("fonts"));
+        Path font = dir.resolve("LiberationSans-Regular.ttf");
+        try (InputStream in = liberationSansStream()) {
+            Files.write(font, in.readAllBytes());
+        }
+        Path input = helveticaPage(temp.resolve("input.pdf"));
+        PdfFontEmbedder.Result allowed =
+                PdfFontEmbedder.embedMissing(Files.readAllBytes(input), dir);
+        assertTrue(allowed.embedded().contains("Helvetica"), allowed.statuses().toString());
+
+        try (InputStream in = liberationSansStream()) {
+            Files.write(font, withFsType(in.readAllBytes(), 2));
+        }
+        PdfFontEmbedder.Result restricted =
+                PdfFontEmbedder.embedMissing(Files.readAllBytes(input), dir);
+        assertTrue(restricted.embedded().isEmpty(),
+                "the replacement font's fsType must be rechecked: " + restricted.embedded());
+        assertTrue(restricted.statuses().stream().anyMatch(s ->
+                        !s.resolved() && s.reason().contains("fsType")),
+                restricted.statuses().toString());
+    }
+
+    @Test
+    void fileBackedEmbeddingEmbedsResourceOnlyFonts(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        assumeTrue(PdfFontAuditor.inventoryAvailable(), "native font inventory unavailable");
+        Path input = temp.resolve("input.pdf");
+        Files.write(input, acroFormResourceOnlyPdf());
+        Path output = temp.resolve("output.pdf");
+
+        PdfFontEmbedder.FileResult result = PdfFontEmbedder.embedMissingTo(input, output);
+
+        assertTrue(result.embedded().contains("Times-Roman"),
+                "resource-only Times-Roman must be embedded: " + result);
+        assertTrue(result.unresolved().isEmpty(), "nothing should remain unresolved: " + result);
+        try (PdfDocument doc = PdfDocument.open(output)) {
+            assertTrue(PdfFontAuditor.auditAll(doc).nonEmbeddedFonts().isEmpty(),
+                    "every font resource must carry a program after embedding");
+        }
+    }
+
+    @Test
+    void fileBackedEmbeddingRefusesUnsafeCidFonts(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        byte[] input = Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
+                .getResource("/pdfs/general/90ms_rksj_h_sample.pdf").toURI()));
+        Path source = temp.resolve("input.pdf");
+        Files.write(source, input);
+        Path output = temp.resolve("output.pdf");
+
+        PdfFontEmbedder.FileResult result = PdfFontEmbedder.embedMissingTo(source, output);
+
+        assertFalse(result.embedded().contains("HeiseiMin-W3"),
+                "predefined-CMap CID fonts must not be substituted: " + result);
+        assertTrue(result.unresolved().contains("HeiseiMin-W3"),
+                "the unsafe CID font must stay unresolved: " + result);
+        try (PdfDocument doc = PdfDocument.open(output)) {
+            assertTrue(PdfFontAuditor.inventory(doc).stream().anyMatch(font ->
+                            "HeiseiMin-W3".equals(font.baseName()) && !font.embedded()),
+                    "the unsafe CID font must remain unembedded");
+        }
+    }
+
+    @Test
+    void cidGlyphsFromAnnotationAppearanceSurviveSubsetting(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        FontProgram source = findEmbeddedFont(
+                Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
+                        .getResource("/pdfs/general/basic-text.pdf").toURI())), "ArialMT");
+        assertNotNull(source, "fixture must contain ArialMT");
+        Path dir = Files.createDirectories(temp.resolve("fonts"));
+        Files.write(dir.resolve(source.baseName() + ".ttf"), source.data());
+        String toUnicode = """
+                2 beginbfchar
+                <0001> <0041>
+                <0002> <0053>
+                endbfchar
+                """;
+        byte[] input = annotationCidPdf(source.baseName(), toUnicode, 1, 2);
+
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
+
+        assertTrue(result.embedded().contains(source.baseName()),
+                "CID substitute must be embedded: embedded=" + result.embedded()
+                        + " unresolved=" + result.unresolved() + " statuses=" + result.statuses());
+        try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
+            COSDictionary descendant = identityCidDescendant(pdf);
+            COSBase mapping = descendant.getDictionaryObject(COSName.CID_TO_GID_MAP);
+            assertTrue(mapping instanceof COSStream,
+                    "subsetting must leave an explicit /CIDToGIDMap stream");
+            byte[] bytes;
+            try (var in = ((COSStream) mapping).createInputStream()) {
+                bytes = in.readAllBytes();
+            }
+            assertEquals(6, bytes.length,
+                    "CIDs 1 and 2 from the page and annotation need glyph entries");
+            int pageGlyph = ((bytes[2] & 0xFF) << 8) | (bytes[3] & 0xFF);
+            int annotationGlyph = ((bytes[4] & 0xFF) << 8) | (bytes[5] & 0xFF);
+            assertEquals(36, pageGlyph, "CID 1 must select A in ArialMT");
+            assertTrue(annotationGlyph > 0 && annotationGlyph != pageGlyph,
+                    "CID 2 from the annotation must retain its own glyph: " + annotationGlyph);
+        }
+    }
+
+    @Test
+    void toUnicodeCommentsDoNotBreakCidSubstitution(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        FontProgram source = findEmbeddedFont(
+                Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
+                        .getResource("/pdfs/general/basic-text.pdf").toURI())), "ArialMT");
+        assertNotNull(source, "fixture must contain ArialMT");
+        Path dir = Files.createDirectories(temp.resolve("fonts"));
+        Files.write(dir.resolve(source.baseName() + ".ttf"), source.data());
+        String toUnicode = """
+                % beginbfchar endbfchar belong to this comment
+                1 beginbfchar
+                <0001> <0041>
+                endbfchar
+                % trailing comment with endbfchar
+                """;
+        byte[] input = identityCidPdf(source.baseName(), toUnicode);
+
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
+
+        assertTrue(result.embedded().contains(source.baseName()),
+                "a commented CMap must still embed: " + result.unresolved());
+        try (PdfDocument doc = PdfDocument.open(result.pdf())) {
+            assertTrue(doc.page(0).extractText().contains("A"),
+                    "the commented CMap must keep extraction working");
+        }
+    }
+
+    private static InputStream liberationSansStream() {
+        InputStream font = PDDocument.class.getResourceAsStream(
+                "/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf");
+        assertNotNull(font, "PDFBox no longer bundles LiberationSans");
+        return font;
+    }
+
+    private static byte[] withFsType(byte[] font, int fsType) {
+        byte[] copy = font.clone();
+        ByteBuffer buffer = ByteBuffer.wrap(copy).order(ByteOrder.BIG_ENDIAN);
+        int tables = buffer.getShort(4) & 0xFFFF;
+        for (int i = 0; i < tables; i++) {
+            int record = 12 + 16 * i;
+            if (buffer.getInt(record) == 0x4F532F32) {
+                buffer.putShort(buffer.getInt(record + 8) + 8, (short) fsType);
+                return copy;
+            }
+        }
+        throw new IllegalArgumentException("font has no OS/2 table");
+    }
+
+    private static byte[] acroFormResourceOnlyPdf() throws IOException {
+        try (PDDocument pdf = new PDDocument()) {
+            PDPage page = new PDPage();
+            pdf.addPage(page);
+            PDResources resources = new PDResources();
+            resources.put(COSName.getPDFName("Used"),
+                    new PDType1Font(Standard14Fonts.FontName.HELVETICA));
+            page.setResources(resources);
+            PDAcroForm acroForm = new PDAcroForm(pdf);
+            PDResources defaultResources = new PDResources();
+            defaultResources.put(COSName.getPDFName("Unused"),
+                    new PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN));
+            acroForm.setDefaultResources(defaultResources);
+            pdf.getDocumentCatalog().setAcroForm(acroForm);
+            try (var content = new PDPageContentStream(pdf, page)) {
+                content.beginText();
+                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                content.showText("used");
+                content.endText();
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    private static byte[] annotationCidPdf(
+            String baseFont, String toUnicodeEntries, int pageCid, int annotationCid)
+            throws Exception {
+        try (PDDocument pdf = new PDDocument()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            pdf.addPage(page);
+            COSDictionary font = identityCidFont(baseFont);
+            COSDictionary descendant = (COSDictionary) ((COSArray) font.getDictionaryObject(
+                    COSName.DESCENDANT_FONTS)).getObject(0);
+            COSArray widths = new COSArray();
+            for (int cid : new int[] {pageCid, annotationCid}) {
+                widths.add(COSInteger.get(cid));
+                COSArray range = new COSArray();
+                range.add(COSInteger.get(500));
+                widths.add(range);
+            }
+            descendant.setItem(COSName.W, widths);
+            String entries = toUnicodeEntries.strip();
+            String body = entries.contains("beginbfchar") || entries.contains("beginbfrange")
+                    ? entries
+                    : ("%d beginbfchar\n%s\nendbfchar")
+                            .formatted(entries.split("\\s*\n\\s*").length, entries);
+            COSStream toUnicode = new COSStream();
+            try (OutputStream out = toUnicode.createOutputStream()) {
+                out.write(("""
+                        /CIDInit /ProcSet findresource begin
+                        12 dict begin
+                        begincmap
+                        /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+                        /CMapName /Adobe-Identity-UCS def
+                        /CMapType 2 def
+                        1 begincodespacerange
+                        <0000> <FFFF>
+                        endcodespacerange
+                        %s
+                        endcmap
+                        CMapName currentdict /CMap defineresource pop
+                        end
+                        end
+                        """.formatted(body)).getBytes(StandardCharsets.US_ASCII));
+            }
+            font.setItem(COSName.TO_UNICODE, toUnicode);
+            COSDictionary fonts = new COSDictionary();
+            fonts.setItem("F1", font);
+            COSDictionary resources = new COSDictionary();
+            resources.setItem(COSName.FONT, fonts);
+            page.setResources(new PDResources(resources));
+            page.setContents(new PDStream(pdf, new ByteArrayInputStream(
+                    ("BT /F1 12 Tf 72 700 Td <" + String.format("%04X", pageCid) + "> Tj ET")
+                            .getBytes(StandardCharsets.US_ASCII))));
+
+            COSStream appearance = new COSStream();
+            try (OutputStream out = appearance.createOutputStream()) {
+                out.write(("BT /F1 12 Tf 72 100 Td <"
+                        + String.format("%04X", annotationCid) + "> Tj ET")
+                        .getBytes(StandardCharsets.US_ASCII));
+            }
+            appearance.setItem(COSName.RESOURCES, resources);
+            COSDictionary ap = new COSDictionary();
+            ap.setItem(COSName.getPDFName("N"), appearance);
+            COSDictionary annot = new COSDictionary();
+            annot.setItem(COSName.TYPE, COSName.getPDFName("Annot"));
+            annot.setItem(COSName.SUBTYPE, COSName.getPDFName("Square"));
+            annot.setItem(COSName.RECT, new PDRectangle(72, 72, 200, 200).getCOSObject());
+            annot.setItem(COSName.getPDFName("AP"), ap);
+            COSArray annots = new COSArray();
+            annots.add(annot);
+            page.getCOSObject().setItem(COSName.ANNOTS, annots);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            return out.toByteArray();
+        }
     }
 
     private static Map<String, byte[]> findAllEmbeddedFonts(byte[] input) throws Exception {
