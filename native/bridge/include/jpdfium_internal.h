@@ -486,6 +486,10 @@ void jpdfium_ensure_library();
 int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& core,
                         std::vector<uint8_t>& out, std::string& reportJson);
 
+// File-backed form of the same stage. The caller owns |output|; on anything
+// but Rewritten it is incomplete and must be discarded.
+enum class StructurePrune { Unchanged, Rewritten, Failed };
+StructurePrune dropUnusedStructureFormsFile(const char* inputPath, std::FILE* output);
 
 // Save stage for DocCore::erasedGrayImages (jpdfium_redact_image.cpp): a qpdf
 // pass that rewrites those images in place, losslessly. Returns true when it
