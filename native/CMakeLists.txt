@@ -446,9 +446,21 @@ if(JPDFIUM_USE_PDFIUM)
     # dylibs) and the bundler then copied - about 2.6 MB per darwin bundle for
     # no symbols. Linux and Windows already dropped it; with lld and MSVC the
     # unused library never reaches the load commands.
-    pkg_check_modules(ICU REQUIRED IMPORTED_TARGET icu-uc)
-    target_link_libraries(jpdfium PRIVATE PkgConfig::ICU)
-    target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_ICU)
+    # Text pipeline backend. The ICU4C path has been the default since the
+    # bridge gained NFC/NFKC, sentence and BiDi helpers. `rust` swaps those
+    # calls for the unicode-normalization/-segmentation/-bidi crates already
+    # linked into libjpdfium_rust.a, removing the bridge's own ICU copy from
+    # the native bundle. Kept selectable so both paths stay buildable.
+    set(JPDFIUM_TEXT_BACKEND "icu" CACHE STRING
+        "Text pipeline backend: icu (ICU4C) or rust (unicode-* crates)")
+    set_property(CACHE JPDFIUM_TEXT_BACKEND PROPERTY STRINGS icu rust)
+    if(JPDFIUM_TEXT_BACKEND STREQUAL "rust")
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_RUST_TEXT)
+    else()
+        pkg_check_modules(ICU REQUIRED IMPORTED_TARGET icu-uc)
+        target_link_libraries(jpdfium PRIVATE PkgConfig::ICU)
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_ICU)
+    endif()
 
     # qpdf - PDF structure manipulation, stream replacement
     pkg_check_modules(QPDF REQUIRED libqpdf)

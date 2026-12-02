@@ -13,10 +13,18 @@
 // All functions use libc::malloc for output allocation so the Java side can
 // free them with jpdfium_rust_free regardless of Rust's internal allocator.
 
+use std::borrow::Cow;
+use std::ffi::CStr;
+use std::os::raw::c_char;
+
 use std::io::{Cursor, Read};
 use std::slice;
 
 use std::cell::RefCell;
+
+use unicode_bidi::BidiInfo;
+use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
 
 thread_local! {
     /// Reused encoding buffer. JPEG output is copied into a libc allocation
@@ -1064,6 +1072,202 @@ unsafe fn encode_jbig2(
         *globals_len = globals.len() as i64;
     }
     JPDFIUM_OK
+}
+
+// ---------------------------------------------------------------------------
+// Text pipeline (ICU4C replacements)
+//
+// These functions back the jpdfium_icu_* ABI when the bridge is built with
+// JPDFIUM_TEXT_BACKEND=rust. They keep the same allocation contract as the
+// other Rust FFI entry points: outputs come from libc::malloc and are freed
+// by the caller with free()/jpdfium_rust_free.
+// ---------------------------------------------------------------------------
+
+/// Borrow a NUL-terminated C string as UTF-8. Invalid sequences become
+/// U+FFFD, matching ICU's `UnicodeString::fromUTF8` replacement behaviour.
+unsafe fn cstr_utf8<'a>(input: *const c_char) -> Option<Cow<'a, str>> {
+    if input.is_null() {
+        return None;
+    }
+    let bytes = unsafe { CStr::from_ptr(input) }.to_bytes();
+    Some(String::from_utf8_lossy(bytes))
+}
+
+/// Copy `s` into a libc allocation with a trailing NUL.
+fn malloc_cstring(s: &str) -> *mut c_char {
+    let len = s.len();
+    let raw = unsafe { libc::malloc(len + 1) } as *mut u8;
+    if raw.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(s.as_ptr(), raw, len);
+        *raw.add(len) = 0;
+    }
+    raw as *mut c_char
+}
+
+fn push_json_escaped(json: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch {
+            '"' => json.push_str("\\\""),
+            '\\' => json.push_str("\\\\"),
+            '\n' => json.push_str("\\n"),
+            '\r' => json.push_str("\\r"),
+            '\t' => json.push_str("\\t"),
+            _ => json.push(ch),
+        }
+    }
+}
+
+/// Unicode NFC normalisation. Returns a NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_nfc(input: *const c_char) -> *mut c_char {
+    let Some(text) = (unsafe { cstr_utf8(input) }) else {
+        return std::ptr::null_mut();
+    };
+    let normalized: String = text.nfc().collect();
+    malloc_cstring(&normalized)
+}
+
+/// UAX #29 sentence segmentation, returned as the same JSON array the ICU
+/// BreakIterator path emitted. `start`/`end` are UTF-16 code-unit offsets to
+/// match ICU's UnicodeString indices.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_break_sentences(input: *const c_char) -> *mut c_char {
+    let Some(text) = (unsafe { cstr_utf8(input) }) else {
+        return std::ptr::null_mut();
+    };
+    if text.is_empty() {
+        return malloc_cstring("[]");
+    }
+
+    let mut json = String::from("[");
+    let mut start_utf16 = 0usize;
+    let mut first = true;
+    for segment in text.split_sentence_bounds() {
+        let end_utf16 = start_utf16 + segment.encode_utf16().count();
+        if !first {
+            json.push(',');
+        }
+        first = false;
+        json.push_str("{\"start\":");
+        json.push_str(&start_utf16.to_string());
+        json.push_str(",\"end\":");
+        json.push_str(&end_utf16.to_string());
+        json.push_str(",\"text\":\"");
+        push_json_escaped(&mut json, segment);
+        json.push_str("\"}");
+        start_utf16 = end_utf16;
+    }
+    json.push(']');
+    malloc_cstring(&json)
+}
+
+/// UAX #9 visual reordering: emit runs in visual order, reversing RTL runs.
+/// The paragraph level follows the first strong character with an LTR
+/// default, matching `ubidi_setPara(..., UBIDI_DEFAULT_LTR, ...)`.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_bidi_reorder(input: *const c_char) -> *mut c_char {
+    let Some(text) = (unsafe { cstr_utf8(input) }) else {
+        return std::ptr::null_mut();
+    };
+    if text.is_empty() {
+        return malloc_cstring("");
+    }
+
+    let bidi = BidiInfo::new(&text, None);
+    let mut out = String::with_capacity(text.len());
+    if let Some(para) = bidi.paragraphs.first() {
+        let (levels, runs) = bidi.visual_runs(para, para.range.clone());
+        for run in runs {
+            let level = levels[run.start];
+            if level.is_rtl() {
+                let mut chars: Vec<char> = bidi.text[run.clone()].chars().collect();
+                chars.reverse();
+                out.extend(chars);
+            } else {
+                out.push_str(&bidi.text[run]);
+            }
+        }
+    }
+    malloc_cstring(&out)
+}
+
+/// NFKC-normalise a single Unicode scalar value. Writes up to `cap` UTF-32
+/// code points to `out` and returns the number of code points in the full
+/// mapping (which may exceed `cap`; call again with a larger buffer).
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_nfkc_codepoint(cp: u32, out: *mut u32, cap: i32) -> i32 {
+    let Some(ch) = char::from_u32(cp) else {
+        return -1;
+    };
+    let mapped: String = std::iter::once(ch).nfkc().collect();
+    let codepoints: Vec<char> = mapped.chars().collect();
+    let needed = codepoints.len() as i32;
+    if !out.is_null() && cap >= needed {
+        for (i, c) in codepoints.iter().enumerate() {
+            unsafe {
+                *out.add(i) = *c as u32;
+            }
+        }
+    }
+    needed
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    use std::ffi::CString;
+
+    fn take(ptr: *mut c_char) -> String {
+        assert!(!ptr.is_null());
+        let value = unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { libc::free(ptr as *mut libc::c_void) };
+        value
+    }
+
+    fn call<F>(text: &str, f: F) -> String
+    where
+        F: FnOnce(*const c_char) -> *mut c_char,
+    {
+        let c = CString::new(text).unwrap();
+        take(f(c.as_ptr()))
+    }
+
+    #[test]
+    fn nfc_composes_combining_marks() {
+        assert_eq!(call("e\u{301}", |p| unsafe { jpdfium_rust_nfc(p) }), "é");
+        assert_eq!(call("A\u{30a}", |p| unsafe { jpdfium_rust_nfc(p) }), "Å");
+    }
+
+    #[test]
+    fn nfkc_maps_ligatures_and_compatibility_characters() {
+        let mut out = [0u32; 8];
+        let n = unsafe { jpdfium_rust_nfkc_codepoint(0xFB01, out.as_mut_ptr(), 8) };
+        assert_eq!(n, 2);
+        assert_eq!(&out[..2], &[0x66, 0x69]); // "fi"
+        let n = unsafe { jpdfium_rust_nfkc_codepoint(0xFF71, out.as_mut_ptr(), 8) };
+        assert_eq!(n, 1);
+        assert_eq!(out[0], 0x30A2);
+    }
+
+    #[test]
+    fn sentence_offsets_are_utf16_units() {
+        let json = call("Hello world. Next!", |p| unsafe {
+            jpdfium_rust_break_sentences(p)
+        });
+        assert_eq!(
+            json,
+            r#"[{"start":0,"end":13,"text":"Hello world. "},{"start":13,"end":18,"text":"Next!"}]"#
+        );
+        assert_eq!(
+            call("", |p| unsafe { jpdfium_rust_break_sentences(p) }),
+            "[]"
+        );
+    }
 }
 
 #[cfg(test)]

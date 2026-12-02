@@ -150,6 +150,24 @@ JPDFIUM_EXPORT int32_t jpdfium_rust_encode_jbig2(const uint8_t* pixels, int64_t 
 // Safe to call with a nullptr pointer.
 JPDFIUM_EXPORT void jpdfium_rust_free(uint8_t* ptr);
 
+// Text pipeline replacements for the ICU4C calls. Used when the bridge is
+// built with JPDFIUM_TEXT_BACKEND=rust. All returned strings are allocated
+// with libc::malloc and freed with free()/jpdfium_rust_free.
+
+// Unicode NFC normalisation of a NUL-terminated UTF-8 string.
+JPDFIUM_EXPORT char* jpdfium_rust_nfc(const char* input);
+
+// UAX #29 sentence segmentation as the ICU-shaped JSON array
+// [{"start":0,"end":42,"text":"..."}], with UTF-16 code-unit offsets.
+JPDFIUM_EXPORT char* jpdfium_rust_break_sentences(const char* input);
+
+// UAX #9 visual reordering (RTL runs reversed), LTR paragraph default.
+JPDFIUM_EXPORT char* jpdfium_rust_bidi_reorder(const char* input);
+
+// NFKC-normalise one Unicode scalar value into up to `cap` UTF-32 code points.
+// Returns the full mapping length; call again with a larger buffer if needed.
+JPDFIUM_EXPORT int32_t jpdfium_rust_nfkc_codepoint(uint32_t cp, uint32_t* out, int32_t cap);
+
 #ifdef __cplusplus
 }
 #endif

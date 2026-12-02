@@ -37,6 +37,13 @@ mozjpeg-rs = "0.9.2"
 fax = "0.3"
 # Pure-Rust JBIG2 encoder with PDF fragment support (MIT/Apache-2.0).
 jbig2enc-rust = { version = "0.6.0", default-features = false, features = ["encode", "symboldict"] }
+# Text pipeline replacements for the bridge's ICU4C calls: NFC/NFKC
+# normalisation, UAX #29 sentence segmentation and UAX #9 BiDi reordering.
+# unicode-normalization and unicode-bidi are already in the graph through
+# lopdf/resvg, so only the segmentation crate is a new dependency.
+unicode-normalization = "0.1.25"
+unicode-segmentation = "1.12.0"
+unicode-bidi = "0.3.18"
 
 [dev-dependencies]
 # The decoder is only needed by the round-trip test; release builds keep it out

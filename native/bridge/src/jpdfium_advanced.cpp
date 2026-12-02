@@ -17,6 +17,7 @@
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_rust.h"
 
 // PCRE2 JIT Pattern Engine
 
@@ -744,11 +745,9 @@ int32_t jpdfium_font_subset(const uint8_t*, int64_t, const uint32_t*, int32_t, i
 
 // Glyph-Level Redaction
 
-#if defined(JPDFIUM_HAS_HARFBUZZ) && defined(JPDFIUM_HAS_ICU)
+#if defined(JPDFIUM_HAS_HARFBUZZ) && (defined(JPDFIUM_HAS_ICU) || defined(JPDFIUM_HAS_RUST_TEXT))
 
 #include <hb.h>
-#include <unicode/ubidi.h>
-#include <unicode/unistr.h>
 
 int32_t jpdfium_redact_glyph_aware(int64_t page, const char** words, int32_t word_count,
                                    uint32_t argb, float padding, uint32_t flags,
@@ -1207,6 +1206,32 @@ int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
+}
+
+#elif defined(JPDFIUM_HAS_RUST_TEXT)
+
+int32_t jpdfium_icu_normalize_nfc(const char* text, char** result) {
+    if (!text || !result) return JPDFIUM_ERR_INVALID;
+    char* out = jpdfium_rust_nfc(text);
+    if (!out) return JPDFIUM_ERR_ALLOC;
+    *result = out;
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
+    if (!text || !json_result) return JPDFIUM_ERR_INVALID;
+    char* out = jpdfium_rust_break_sentences(text);
+    if (!out) return JPDFIUM_ERR_ALLOC;
+    *json_result = out;
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
+    if (!text || !result) return JPDFIUM_ERR_INVALID;
+    char* out = jpdfium_rust_bidi_reorder(text);
+    if (!out) return JPDFIUM_ERR_ALLOC;
+    *result = out;
+    return JPDFIUM_OK;
 }
 
 #else  // !JPDFIUM_HAS_ICU

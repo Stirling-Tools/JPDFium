@@ -36,6 +36,7 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
+#include "jpdfium_rust.h"
 
 #ifdef JPDFIUM_HAS_ICU
 #include <unicode/normalizer2.h>
@@ -234,6 +235,36 @@ void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& no
                 for (int32_t k = 0; k < n32; k++) mapped += static_cast<char32_t>(buf[k]);
             }
             if (mapped.empty()) mapped = in;
+            it = cache.emplace(uni, std::move(mapped)).first;
+        }
+        for (char32_t c : it->second) {
+            norm += c;
+            normIdxMap.push_back(i);
+        }
+    }
+    return;
+#elif defined(JPDFIUM_HAS_RUST_TEXT)
+    static thread_local std::unordered_map<uint32_t, std::u32string> cache;
+    norm.reserve(static_cast<size_t>(count) + 16);
+    normIdxMap.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        unsigned int uni = FPDFText_GetUnicode(textPage, i);
+        if (uni == 0 || isLineEndHyphen(textPage, i, uni)) continue;
+        if (uni > 0x10FFFF || (uni >= 0xD800 && uni <= 0xDFFF)) {
+            uni = 0xFFFD;
+        }
+        auto it = cache.find(uni);
+        if (it == cache.end()) {
+            std::u32string mapped;
+            int32_t needed = jpdfium_rust_nfkc_codepoint(uni, nullptr, 0);
+            if (needed > 0) {
+                std::vector<uint32_t> buf(static_cast<size_t>(needed));
+                needed = jpdfium_rust_nfkc_codepoint(uni, buf.data(), needed);
+                for (int32_t k = 0; k < needed; ++k) {
+                    mapped += static_cast<char32_t>(buf[static_cast<size_t>(k)]);
+                }
+            }
+            if (mapped.empty()) mapped.assign(1, static_cast<char32_t>(uni));
             it = cache.emplace(uni, std::move(mapped)).first;
         }
         for (char32_t c : it->second) {
