@@ -23,7 +23,7 @@ use std::slice;
 use std::cell::RefCell;
 
 use unicode_bidi::BidiInfo;
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
 use unicode_segmentation::UnicodeSegmentation;
 
 use harfrust::{
@@ -1099,7 +1099,10 @@ unsafe fn cstr_utf8<'a>(input: *const c_char) -> Option<Cow<'a, str>> {
         return None;
     }
     let bytes = unsafe { CStr::from_ptr(input) }.to_bytes();
-    Some(String::from_utf8_lossy(bytes))
+    Some(match std::str::from_utf8(bytes) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => String::from_utf8_lossy(bytes),
+    })
 }
 
 /// Copy `s` into a libc allocation with a trailing NUL.
@@ -1135,7 +1138,11 @@ pub unsafe extern "C" fn jpdfium_rust_nfc(input: *const c_char) -> *mut c_char {
     let Some(text) = (unsafe { cstr_utf8(input) }) else {
         return std::ptr::null_mut();
     };
-    let normalized: String = text.nfc().collect();
+    if is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        return malloc_cstring(&text);
+    }
+    let mut normalized = String::with_capacity(text.len());
+    normalized.extend(text.as_ref().nfc());
     malloc_cstring(&normalized)
 }
 
@@ -1186,15 +1193,16 @@ pub unsafe extern "C" fn jpdfium_rust_bidi_reorder(input: *const c_char) -> *mut
     }
 
     let bidi = BidiInfo::new(&text, None);
+    if !bidi.has_rtl() {
+        return malloc_cstring(&text);
+    }
     let mut out = String::with_capacity(text.len());
     if let Some(para) = bidi.paragraphs.first() {
         let (levels, runs) = bidi.visual_runs(para, para.range.clone());
         for run in runs {
             let level = levels[run.start];
             if level.is_rtl() {
-                let mut chars: Vec<char> = bidi.text[run.clone()].chars().collect();
-                chars.reverse();
-                out.extend(chars);
+                out.extend(bidi.text[run.clone()].chars().rev());
             } else {
                 out.push_str(&bidi.text[run]);
             }
