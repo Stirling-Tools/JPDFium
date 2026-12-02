@@ -71,6 +71,16 @@ struct RedactZone {
     float left = 0, bottom = 0, right = 0, top = 0;
 };
 
+// Covers past this MCID are artifacts, so a crafted MCID cannot grow the
+// page's ParentTree array without bound at save time.
+constexpr int kMaxRedactionCoverMcid = 1 << 16;
+
+struct RedactionCoverTag {
+    int mcid = -1;
+    int anchorMcid = -1;
+    float top = 0, left = 0;
+};
+
 // Reusable raster frame: the bitmap owns its pixels and the geometry it was
 // allocated for travels with it, so reuse and byte accounting cannot drift.
 class RasterFrame {
@@ -167,6 +177,8 @@ struct DocCore {
     std::vector<FPDF_FONT> loadedFonts{};
     std::vector<ErasedGrayImage> erasedGrayImages{};
     std::map<unsigned int, std::set<int>> redactedMcids{};
+    std::map<unsigned int, std::vector<RedactionCoverTag>> coverTags{};
+    std::map<unsigned int, int> nextCoverMcid{};
 
     // Filesystem path this document was opened from, or empty for in-memory
     // documents. Retained only so save can refuse to write over its own input:
