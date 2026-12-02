@@ -26,7 +26,7 @@
 #ifdef JPDFIUM_HAS_PUGIXML
 #include <pugixml.hpp>
 #endif
-#ifdef JPDFIUM_HAS_HARFBUZZ
+#if defined(JPDFIUM_HAS_HARFBUZZ) && !defined(JPDFIUM_HAS_RUST_HARFBUZZ)
 #include <hb.h>
 #endif
 

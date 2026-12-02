@@ -26,6 +26,13 @@ use unicode_bidi::BidiInfo;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
+use harfrust::{
+    Buffer as HarfBuffer, Font as HarfFont, ShapeOptions, ShaperFont as HarfShaperFont,
+};
+use read_fonts::collections::IntSet;
+use read_fonts::types::{GlyphId, NameId, Tag};
+use skera::{subset_font, Plan, SubsetFlags, DEFAULT_LAYOUT_FEATURES};
+
 thread_local! {
     /// Reused encoding buffer. JPEG output is copied into a libc allocation
     /// for the C ABI, but the scratch Vec keeps its capacity between images.
@@ -44,6 +51,8 @@ const JPDFIUM_ERR_INVALID: i32 = -1;
 const JPDFIUM_ERR_GENERIC: i32 = -1;
 /// Native output allocation failed (matches jpdfium.h JPDFIUM_ERR_ALLOC).
 const JPDFIUM_ERR_ALLOC: i32 = -12;
+/// Native text/font operation failed (matches jpdfium.h JPDFIUM_ERR_NATIVE).
+const JPDFIUM_ERR_NATIVE: i32 = -99;
 const JPDFIUM_REPAIR_FIXED: i32 = 1;
 const JPDFIUM_REPAIR_FAILED: i32 = -1;
 
@@ -1213,6 +1222,239 @@ pub unsafe extern "C" fn jpdfium_rust_nfkc_codepoint(cp: u32, out: *mut u32, cap
         }
     }
     needed
+}
+
+// ---------------------------------------------------------------------------
+// HarfBuzz replacements (harfrust shaping + skera subsetting)
+// ---------------------------------------------------------------------------
+
+/// Shape a UTF-8 run and return the same JSON array `jpdfium_text_shape`
+/// produced through HarfBuzz. One buffer is one run; mixed direction/script
+/// must be split by the caller.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_text_shape(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+) -> *mut c_char {
+    if font_data.is_null() || font_len <= 0 || utf8_text.is_null() || !font_size.is_finite() {
+        return std::ptr::null_mut();
+    }
+    let scaled = font_size as f64 * 64.0;
+    if font_size <= 0.0 || scaled > i32::MAX as f64 {
+        return std::ptr::null_mut();
+    }
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let Some(font) = HarfFont::new(data, 0) else {
+        return std::ptr::null_mut();
+    };
+    let mut shaper = HarfShaperFont::new(&font);
+    shaper.set_scale(scaled as i32);
+
+    let raw_text = unsafe { CStr::from_ptr(utf8_text) }.to_bytes();
+    let text = String::from_utf8_lossy(raw_text);
+    let mut buffer = HarfBuffer::new();
+    buffer.push_str(text.as_ref());
+    buffer.guess_segment_properties();
+    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()).is_err() {
+        return std::ptr::null_mut();
+    }
+
+    let infos = buffer.glyph_infos();
+    let positions = buffer.glyph_positions();
+    let mut json = String::from("[");
+    for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!(
+            "{{\"g\":{},\"ax\":{},\"ay\":{},\"dx\":{},\"dy\":{},\"cluster\":{}}}",
+            info.glyph_id, pos.x_advance, pos.y_advance, pos.x_offset, pos.y_offset, info.cluster
+        ));
+    }
+    json.push(']');
+    malloc_cstring(&json)
+}
+
+/// Shape a run of UTF-32 code points with LTR direction and monotone-grapheme
+/// clusters, then fill `out[p]` with the first codepoint of the cluster that
+/// contains position `p`. Returns the number of positions, or a negative error.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
+    font_data: *const u8,
+    font_len: i64,
+    codepoints: *const u32,
+    count: i32,
+    out: *mut i32,
+    cap: i32,
+) -> i32 {
+    if font_data.is_null()
+        || font_len <= 0
+        || codepoints.is_null()
+        || count <= 0
+        || out.is_null()
+        || cap < count
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
+    let Some(font) = HarfFont::new(data, 0) else {
+        return JPDFIUM_ERR_INVALID;
+    };
+    let shaper = HarfShaperFont::new(&font);
+    let mut buffer = HarfBuffer::new();
+    buffer.set_direction(harfrust::Direction::LeftToRight);
+    buffer.set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
+    buffer.push_codepoints(cps);
+    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()).is_err() {
+        return JPDFIUM_ERR_NATIVE;
+    }
+
+    let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
+    for (i, slot) in slots.iter_mut().enumerate() {
+        *slot = i as i32;
+    }
+    let infos = buffer.glyph_infos();
+    for g in 0..infos.len() {
+        let cluster = infos[g].cluster as usize;
+        let next = if g + 1 < infos.len() {
+            infos[g + 1].cluster as usize
+        } else {
+            cps.len()
+        };
+        if cluster >= cps.len() {
+            continue;
+        }
+        for slot in slots.iter_mut().take(next.min(cps.len())).skip(cluster) {
+            *slot = cluster as i32;
+        }
+    }
+    count
+}
+
+fn subset_font_bytes(
+    data: &[u8],
+    glyphs: &[u32],
+    unicodes: &[u32],
+    flags: SubsetFlags,
+) -> Option<Vec<u8>> {
+    let font = read_fonts::FontRef::new(data).ok()?;
+    let mut glyph_set = IntSet::<GlyphId>::empty();
+    for &g in glyphs {
+        glyph_set.insert(GlyphId::new(g));
+    }
+    let mut unicode_set = IntSet::<u32>::empty();
+    for &u in unicodes {
+        unicode_set.insert(u);
+    }
+    let mut features = IntSet::<Tag>::empty();
+    features.extend_unsorted(DEFAULT_LAYOUT_FEATURES.iter().copied());
+    // Match hb-subset's default name retention: IDs 0-6 in the Windows
+    // English record. Keeping every localized name (IntSet::all()) bloats
+    // CJK font subsets by tens of KB with no PDF-embedding benefit.
+    let mut name_ids = IntSet::<NameId>::empty();
+    name_ids.insert_range(NameId::from(0)..=NameId::from(6));
+    let mut name_languages = IntSet::<u16>::empty();
+    name_languages.insert(0x0409);
+    let plan = Plan::new(
+        &glyph_set,
+        &unicode_set,
+        &font,
+        flags,
+        &IntSet::<Tag>::empty(),
+        &IntSet::<Tag>::all(),
+        &features,
+        &name_ids,
+        &name_languages,
+    );
+    subset_font(&font, &plan).ok()
+}
+
+unsafe fn write_subset(subset: Option<Vec<u8>>, out_ptr: *mut *mut u8, out_len: *mut i64) -> i32 {
+    let Some(bytes) = subset else {
+        return JPDFIUM_ERR_NATIVE;
+    };
+    if bytes.is_empty() {
+        return JPDFIUM_ERR_NATIVE;
+    }
+    let ptr = malloc_copy(&bytes);
+    if ptr.is_null() {
+        return JPDFIUM_ERR_ALLOC;
+    }
+    unsafe {
+        *out_ptr = ptr;
+        *out_len = bytes.len() as i64;
+    }
+    JPDFIUM_OK
+}
+
+/// Subset a font to the given Unicode codepoints, keeping GIDs when requested.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_font_subset(
+    font_data: *const u8,
+    font_len: i64,
+    codepoints: *const u32,
+    count: i32,
+    retain_gids: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if font_data.is_null()
+        || font_len <= 0
+        || codepoints.is_null()
+        || count <= 0
+        || out_ptr.is_null()
+        || out_len.is_null()
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
+    let mut flags = SubsetFlags::SUBSET_FLAGS_DEFAULT;
+    if retain_gids != 0 {
+        flags = flags | SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS;
+    }
+    let subset = subset_font_bytes(data, &[], cps, flags);
+    unsafe { write_subset(subset, out_ptr, out_len) }
+}
+
+/// Subset a font to an explicit glyph set plus its Unicode mappings. Used by
+/// the qpdf font stripper, which must keep GIDs and glyph names stable.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_font_subset_glyphs(
+    font_data: *const u8,
+    font_len: i64,
+    glyphs: *const u32,
+    glyph_count: i32,
+    unicodes: *const u32,
+    unicode_count: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if font_data.is_null()
+        || font_len <= 0
+        || glyphs.is_null()
+        || glyph_count <= 0
+        || (unicode_count > 0 && unicodes.is_null())
+        || out_ptr.is_null()
+        || out_len.is_null()
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let gids = unsafe { slice::from_raw_parts(glyphs, glyph_count as usize) };
+    let ucs = if unicode_count > 0 {
+        unsafe { slice::from_raw_parts(unicodes, unicode_count as usize) }
+    } else {
+        &[]
+    };
+    let flags = SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS
+        | SubsetFlags::SUBSET_FLAGS_GLYPH_NAMES
+        | SubsetFlags::SUBSET_FLAGS_NOTDEF_OUTLINE;
+    let subset = subset_font_bytes(data, gids, ucs, flags);
+    unsafe { write_subset(subset, out_ptr, out_len) }
 }
 
 #[cfg(test)]

@@ -434,10 +434,21 @@ if(JPDFIUM_USE_PDFIUM)
     target_link_libraries(jpdfium PRIVATE Freetype::Freetype)
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_FREETYPE)
 
-    # HarfBuzz - text shaping + hb-subset for font subsetting
-    pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz harfbuzz-subset)
-    target_link_libraries(jpdfium PRIVATE PkgConfig::HARFBUZZ)
-    target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
+    # HarfBuzz - text shaping + hb-subset for font subsetting.
+    # `rust` swaps those calls for harfrust (shaping) and skera (subsetting),
+    # both pure Rust, dropping the static libharfbuzz/libharfbuzz-subset link
+    # on macOS/Linux and the two DLLs on Windows. Kept selectable for A/B.
+    set(JPDFIUM_HARFBUZZ_BACKEND "system" CACHE STRING
+        "HarfBuzz backend: system (libharfbuzz) or rust (harfrust + skera)")
+    set_property(CACHE JPDFIUM_HARFBUZZ_BACKEND PROPERTY STRINGS system rust)
+    if(JPDFIUM_HARFBUZZ_BACKEND STREQUAL "rust")
+        target_compile_definitions(jpdfium PRIVATE
+            JPDFIUM_HAS_HARFBUZZ JPDFIUM_HAS_RUST_HARFBUZZ)
+    else()
+        pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz harfbuzz-subset)
+        target_link_libraries(jpdfium PRIVATE PkgConfig::HARFBUZZ)
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
+    endif()
 
     # ICU4C - Unicode normalization, BiDi, sentence segmentation. All of those
     # live in libicuuc: the bridge references u_init, u_setDataDirectory and the
