@@ -71,6 +71,10 @@ struct RedactZone {
     float left = 0, bottom = 0, right = 0, top = 0;
 };
 
+// Covers past this MCID are artifacts, so a crafted MCID cannot grow the
+// page's ParentTree array without bound at save time.
+constexpr int kMaxRedactionCoverMcid = 1 << 16;
+
 struct RedactionCoverTag {
     int mcid = -1;
     int anchorMcid = -1;
