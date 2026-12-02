@@ -40,9 +40,17 @@ public final class FontLib {
             Symbols.downcallOptional("jpdfium_font_covers_text",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS));
 
+    // critical(true) lets the linker pin a heap byte[] for the call instead of
+    // copying the whole font program into a confined arena on every shape.
     private static final MethodHandle jpdfium_text_shape =
             Symbols.downcallOptional("jpdfium_text_shape",
-                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS));
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS),
+                    Linker.Option.critical(true));
+
+    private static final MethodHandle jpdfium_text_shape_packed =
+            Symbols.downcallOptional("jpdfium_rust_text_shape_packed",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS, ADDRESS),
+                    Linker.Option.critical(true));
 
     private FontLib() {}
 
@@ -100,10 +108,41 @@ public final class FontLib {
         }
         return PdfiumRuntime.execute(() -> {
             try {
+                if (jpdfium_text_shape_packed != null) {
+                    try (Arena a = Arena.ofConfined()) {
+                        MemorySegment outSeg = a.allocate(ADDRESS);
+                        MemorySegment countSeg = a.allocate(JAVA_INT);
+                        JpdfiumLib.check((int) jpdfium_text_shape_packed.invokeExact(
+                                MemorySegment.ofArray(fontData), (long) fontData.length,
+                                a.allocateFrom(text), fontSize, outSeg, countSeg), "textShape");
+                        int count = countSeg.get(JAVA_INT, 0);
+                        if (count <= 0) {
+                            return List.of();
+                        }
+                        MemorySegment packedPtr = outSeg.get(ADDRESS, 0);
+                        try {
+                            int[] v = packedPtr.reinterpret((long) count * 24L).toArray(JAVA_INT);
+                            List<ShapedGlyph> out = new ArrayList<>(count);
+                            for (int i = 0; i < count; i++) {
+                                int o = i * 6;
+                                out.add(new ShapedGlyph(
+                                        v[o],
+                                        v[o + 2] / 64f,
+                                        v[o + 3] / 64f,
+                                        v[o + 4] / 64f,
+                                        v[o + 5] / 64f,
+                                        v[o + 1]));
+                            }
+                            return out;
+                        } finally {
+                            JpdfiumH.jpdfium_free_buffer(packedPtr);
+                        }
+                    }
+                }
                 try (Arena a = Arena.ofConfined()) {
                     MemorySegment ptrSeg = a.allocate(ADDRESS);
                     JpdfiumLib.check((int) jpdfium_text_shape.invokeExact(
-                            a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
+                            MemorySegment.ofArray(fontData), (long) fontData.length,
                             a.allocateFrom(text), fontSize, ptrSeg), "textShape");
                     MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
                     String json;

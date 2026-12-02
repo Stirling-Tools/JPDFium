@@ -155,6 +155,22 @@ JPDFIUM_EXPORT void jpdfium_rust_free(uint8_t* ptr);
 JPDFIUM_EXPORT char* jpdfium_rust_text_shape(const uint8_t* font_data, int64_t font_len,
                                              const char* utf8_text, float font_size);
 
+// Packed shaped-glyph ABI: 24 bytes per glyph (glyph, cluster, ax, ay, dx,
+// dy as int32; advances/offsets in 26.6). `*out` is freed with
+// jpdfium_free_buffer. Avoids JSON encoding/parsing on the hot path.
+typedef struct jpdfium_shaped_glyph {
+    int32_t glyph;
+    int32_t cluster;
+    int32_t ax;
+    int32_t ay;
+    int32_t dx;
+    int32_t dy;
+} jpdfium_shaped_glyph;
+
+JPDFIUM_EXPORT int32_t jpdfium_rust_text_shape_packed(
+    const uint8_t* font_data, int64_t font_len, const char* utf8_text, float font_size,
+    jpdfium_shaped_glyph** out, int32_t* count);
+
 // Shape UTF-32 codepoints with LTR direction and fill `out[p]` with the first
 // codepoint index of the cluster containing position `p`. Returns the number
 // of positions on success, or a negative error code.
@@ -163,8 +179,9 @@ JPDFIUM_EXPORT int32_t jpdfium_rust_shape_clusters(const uint8_t* font_data, int
                                                    int32_t* out, int32_t cap);
 
 // Reusable per-font shaping session for repeated cluster runs. Create once per
-// font, call `..._clusters` for each run, then destroy. The session copies the
-// font bytes and caches the parsed Font, ShaperFont, LTR plan and Buffer.
+// font, call `..._clusters` for each run, then destroy. The session borrows
+// font_data (keep it alive until destroy) and caches the parsed Font,
+// ShaperFont, LTR plan and Buffer.
 JPDFIUM_EXPORT void* jpdfium_rust_shape_session_create(const uint8_t* font_data,
                                                        int64_t font_len);
 JPDFIUM_EXPORT int32_t jpdfium_rust_shape_session_clusters(void* session,
