@@ -30,3 +30,16 @@ opt-level = 3
 [profile.release.package.zopfli]
 opt-level = 3
 
+# Font shaping/subsetting is latency-sensitive in redaction and font
+# embedding. These crates are built at the workspace's size-first "s" level
+# by default; bumping them back to 3 closes most of the gap to HarfBuzz,
+# especially skera's table serialization and harfrust's shaping loops.
+# Shaping and subsetting are latency-sensitive in redaction and font
+# embedding. harfrust at 3 restores the shaping loop speed; skera at 2 gets
+# nearly all of its serialization speed for ~17 KB less compressed code.
+[profile.release.package.harfrust]
+opt-level = 3
+
+[profile.release.package.skera]
+opt-level = 2
+

@@ -1191,6 +1191,25 @@ pub unsafe extern "C" fn jpdfium_rust_bidi_reorder(input: *const c_char) -> *mut
     if text.is_empty() {
         return malloc_cstring("");
     }
+    // Avoid the full UAX #9 pass for the overwhelmingly common LTR run.
+    // These are the Unicode blocks that carry R/AL bidi classes; explicit
+    // RTL controls are covered by the FE70-FEFF range below.
+    let may_reorder = text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x0590..=0x08FF      // Hebrew, Arabic, Syriac, Thaana, NKo, ...
+                | 0x200F..=0x200F // RLM
+                | 0x202B..=0x202E // RLE, RLO, PDF (embeddings/override)
+                | 0x2066..=0x2069 // LRI/RLI/FSI/PDI
+                | 0xFB1D..=0xFDFF // Hebrew/Arabic presentation forms
+                | 0xFE70..=0xFEFF // Arabic presentation forms-B
+                | 0x10800..=0x10FFF // Ancient RTL scripts, Rohingya, Sogdian, ...
+                | 0x1E800..=0x1EFFF // Mende Kikakui, Adlam, Arabic math
+        )
+    });
+    if !may_reorder {
+        return malloc_cstring(&text);
+    }
 
     let bidi = BidiInfo::new(&text, None);
     if !bidi.has_rtl() {
@@ -1387,15 +1406,34 @@ unsafe fn write_subset(subset: Option<Vec<u8>>, out_ptr: *mut *mut u8, out_len: 
     if bytes.is_empty() {
         return JPDFIUM_ERR_NATIVE;
     }
-    let ptr = malloc_copy(&bytes);
-    if ptr.is_null() {
-        return JPDFIUM_ERR_ALLOC;
+    // On Unix Rust's global allocator is libc malloc, so the caller's
+    // jpdfium_free_buffer/free can release the Vec allocation directly. Avoid
+    // copying potentially hundreds of KB (large CID font subsets) on every
+    // call. Windows uses its own heap via std, so keep the libc copy there.
+    #[cfg(not(windows))]
+    {
+        let mut bytes = bytes;
+        let len = bytes.len();
+        let ptr = bytes.as_mut_ptr();
+        std::mem::forget(bytes);
+        unsafe {
+            *out_ptr = ptr;
+            *out_len = len as i64;
+        }
+        return JPDFIUM_OK;
     }
-    unsafe {
-        *out_ptr = ptr;
-        *out_len = bytes.len() as i64;
+    #[cfg(windows)]
+    {
+        let ptr = malloc_copy(&bytes);
+        if ptr.is_null() {
+            return JPDFIUM_ERR_ALLOC;
+        }
+        unsafe {
+            *out_ptr = ptr;
+            *out_len = bytes.len() as i64;
+        }
+        JPDFIUM_OK
     }
-    JPDFIUM_OK
 }
 
 /// Subset a font to the given Unicode codepoints, keeping GIDs when requested.
