@@ -16,6 +16,22 @@ https://maven.stirlingpdf.com and mirrored to Maven Central.
 Infrastructure tags such as `pdfium-*` and `vips-*` are prebuild inputs for the
 publishing workflows, not library releases, so they are not listed here.
 
+## [1.3.3] - 2026-12-02
+
+### Fixed
+
+- On a tagged page, each visible redaction cover box is tagged as a `Figure`
+  with the alternate text "Redacted", placed inside the structure element whose
+  text it hides, right after that text, so a screen reader announces the
+  redaction. A fully transparent `boxColor` paints no cover, so nothing is
+  announced. Covers over untagged content are written inside `/Artifact`
+  marked content, so neither adds untagged content to a tagged PDF.
+- Text and paths that object fission rebuilds around a redaction keep the
+  marked content of the object they came from, instead of becoming untagged.
+- Redaction drops `/ActualText`, `/Alt` and `/E` from the marked content and
+  structure elements of content it removes or cuts, so a region redaction no
+  longer leaves the removed text readable there.
+
 ## [Unreleased]
 
 ### Added
@@ -145,18 +161,6 @@ publishing workflows, not library releases, so they are not listed here.
   99,000 matches redacts in about 4 s instead of 16 s; output text is unchanged.
 
 ### Fixed
-
-- On a tagged page, each visible redaction cover box is tagged as a `Figure`
-  with the alternate text "Redacted", placed inside the structure element whose
-  text it hides, right after that text, so a screen reader announces the
-  redaction. A fully transparent `boxColor` paints no cover, so nothing is
-  announced. Covers over untagged content are written inside `/Artifact`
-  marked content, so neither adds untagged content to a tagged PDF.
-- Text and paths that object fission rebuilds around a redaction keep the
-  marked content of the object they came from, instead of becoming untagged.
-- Redaction drops `/ActualText`, `/Alt` and `/E` from the marked content and
-  structure elements of content it removes or cuts, so a region redaction no
-  longer leaves the removed text readable there.
 
 - The bundled `JPDFiumCompactCmyk.icc` fallback is now generated only from the
   CC0 `CGATS001Compat-v2-micro.icc` measurements. Its B2A table inverts the same
