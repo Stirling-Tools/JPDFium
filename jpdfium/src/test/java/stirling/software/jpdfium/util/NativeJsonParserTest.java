@@ -154,6 +154,14 @@ class NativeJsonParserTest {
     }
 
     @Test
+    void rejectsOverflowingIntegers() {
+        assertEquals(0, NativeJsonParser.intField("{\"c\":2147483648}", "c"));
+        assertEquals(0, NativeJsonParser.intField("{\"c\":-2147483649}", "c"));
+        assertEquals(0L, NativeJsonParser.longField("{\"size\":9223372036854775808}", "size"));
+        assertEquals(0L, NativeJsonParser.longField("{\"size\":-9223372036854775809}", "size"));
+    }
+
+    @Test
     void parsesLongLargerThanInt() {
         assertEquals(9_223_372_036_854_775_807L, NativeJsonParser.longField("{\"size\":9223372036854775807}", "size"));
         assertEquals(4_294_967_296L, NativeJsonParser.longField("{\"size\":4294967296}", "size"));
