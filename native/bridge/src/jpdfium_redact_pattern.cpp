@@ -1219,24 +1219,26 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         run.chars.push_back(ci);
     }
 
+    // Reused across runs; reserving only grows the buffer.
+    std::vector<uint32_t> cps;
     for (FPDF_PAGEOBJECT o : ordered) {
         ShapeRun& run = runs[o];
         if (run.chars.empty()) continue;
 
-        std::vector<uint32_t> cps;
+        cps.clear();
         cps.reserve(run.chars.size());
         for (int ci : run.chars) cps.push_back(FPDFText_GetUnicode(tp, ci));
 
 #ifdef JPDFIUM_HAS_RUST_HARFBUZZ
         FontEntry* fontEntry = loadFontEntry(o);
         if (!fontEntry || !fontEntry->session) continue;
-        std::vector<int> clusterStart(cps.size(), 0);
+        run.clusterOf.resize(cps.size());
         if (jpdfium_rust_shape_session_clusters(
                 fontEntry->session, cps.data(), static_cast<int32_t>(cps.size()),
-                clusterStart.data(), static_cast<int32_t>(clusterStart.size())) < 0) {
+                run.clusterOf.data(), static_cast<int32_t>(run.clusterOf.size())) < 0) {
+            run.clusterOf.clear();
             continue;
         }
-        run.clusterOf = std::move(clusterStart);
 #else
         hb_font_t* hf = shapeFont(o);
         if (!hf) continue;
@@ -1251,17 +1253,16 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         unsigned nGlyphs = 0;
         hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buf, &nGlyphs);
         // For each buffer position, the start position of its cluster.
-        std::vector<int> clusterStart(cps.size(), 0);
-        for (int p = 0; p < static_cast<int>(cps.size()); p++) clusterStart[p] = p;
+        run.clusterOf.resize(cps.size());
+        for (int p = 0; p < static_cast<int>(cps.size()); p++) run.clusterOf[p] = p;
         for (unsigned g = 0; g < nGlyphs; g++) {
             unsigned cluster = infos[g].cluster;  // first codepoint of the cluster
             unsigned next =
                 (g + 1 < nGlyphs) ? infos[g + 1].cluster : static_cast<unsigned>(cps.size());
             if (cluster >= cps.size()) continue;
             for (unsigned p = cluster; p < next && p < cps.size(); p++)
-                clusterStart[p] = static_cast<int>(cluster);
+                run.clusterOf[p] = static_cast<int>(cluster);
         }
-        run.clusterOf = std::move(clusterStart);
         hb_buffer_destroy(buf);
 #endif
     }
