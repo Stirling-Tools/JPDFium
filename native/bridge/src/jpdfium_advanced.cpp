@@ -838,6 +838,9 @@ static std::vector<uint8_t> qpdf_write(QPDF& pdf) {
     writer.setOutputMemory();
     writer.setLinearization(false);
     writer.setCompressStreams(true);
+    // Keep regenerated font streams PDF/A compliant: ISO 19005 6.1.7.1-2
+    // requires an EOL before the endstream keyword.
+    writer.setNewlineBeforeEndstream(true);
     jpdfium_qpdf_internal::WriterLock lock{-1};
     writer.write();
     std::shared_ptr<Buffer> buf = writer.getBufferSharedPointer();
