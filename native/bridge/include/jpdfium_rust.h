@@ -150,6 +150,33 @@ JPDFIUM_EXPORT int32_t jpdfium_rust_encode_jbig2(const uint8_t* pixels, int64_t 
 // Safe to call with a nullptr pointer.
 JPDFIUM_EXPORT void jpdfium_rust_free(uint8_t* ptr);
 
+// Shape a UTF-8 run with harfrust and return the same JSON array
+// [{"g":..,"ax":..,"ay":..,"dx":..,"dy":..,"cluster":..}] as the HarfBuzz path.
+JPDFIUM_EXPORT char* jpdfium_rust_text_shape(const uint8_t* font_data, int64_t font_len,
+                                             const char* utf8_text, float font_size);
+
+// Shape UTF-32 codepoints with LTR direction and fill `out[p]` with the first
+// codepoint index of the cluster containing position `p`. Returns the number
+// of positions on success, or a negative error code.
+JPDFIUM_EXPORT int32_t jpdfium_rust_shape_clusters(const uint8_t* font_data, int64_t font_len,
+                                                   const uint32_t* codepoints, int32_t count,
+                                                   int32_t* out, int32_t cap);
+
+// Subset a font to the given Unicode codepoints with skera. When retain_gids
+// is non-zero, original glyph IDs are preserved.
+JPDFIUM_EXPORT int32_t jpdfium_rust_font_subset(const uint8_t* font_data, int64_t font_len,
+                                                const uint32_t* codepoints, int32_t count,
+                                                int32_t retain_gids, uint8_t** out_ptr,
+                                                int64_t* out_len);
+
+// Subset a font to explicit glyphs + Unicode mappings, keeping GIDs, glyph
+// names and the .notdef outline (the qpdf font-stripping contract).
+JPDFIUM_EXPORT int32_t jpdfium_rust_font_subset_glyphs(const uint8_t* font_data, int64_t font_len,
+                                                       const uint32_t* glyphs, int32_t glyph_count,
+                                                       const uint32_t* unicodes,
+                                                       int32_t unicode_count, uint8_t** out_ptr,
+                                                       int64_t* out_len);
+
 #ifdef __cplusplus
 }
 #endif
