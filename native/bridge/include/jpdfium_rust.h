@@ -162,6 +162,17 @@ JPDFIUM_EXPORT int32_t jpdfium_rust_shape_clusters(const uint8_t* font_data, int
                                                    const uint32_t* codepoints, int32_t count,
                                                    int32_t* out, int32_t cap);
 
+// Reusable per-font shaping session for repeated cluster runs. Create once per
+// font, call `..._clusters` for each run, then destroy. The session copies the
+// font bytes and caches the parsed Font, ShaperFont, LTR plan and Buffer.
+JPDFIUM_EXPORT void* jpdfium_rust_shape_session_create(const uint8_t* font_data,
+                                                       int64_t font_len);
+JPDFIUM_EXPORT int32_t jpdfium_rust_shape_session_clusters(void* session,
+                                                           const uint32_t* codepoints,
+                                                           int32_t count, int32_t* out,
+                                                           int32_t cap);
+JPDFIUM_EXPORT void jpdfium_rust_shape_session_destroy(void* session);
+
 // Subset a font to the given Unicode codepoints with skera. When retain_gids
 // is non-zero, original glyph IDs are preserved.
 JPDFIUM_EXPORT int32_t jpdfium_rust_font_subset(const uint8_t* font_data, int64_t font_len,

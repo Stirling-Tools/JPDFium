@@ -1129,17 +1129,19 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
     std::vector<FPDF_PAGEOBJECT> ordered;
 
 #ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-    // Font bytes cache: FPDF_FONT pointer -> embedded font program.
+    // Font bytes cache: FPDF_FONT pointer -> embedded font program plus a
+    // cached Rust shaping session (parsed font + LTR plan + reusable buffer).
     struct FontBytes {
         std::vector<uint8_t> data;
+        void* session = nullptr;
     };
     std::unordered_map<uintptr_t, FontBytes> fontCache;
 
-    auto loadFont = [&](FPDF_PAGEOBJECT textObj) -> const std::vector<uint8_t>* {
+    auto loadFont = [&](FPDF_PAGEOBJECT textObj) -> FontBytes* {
         FPDF_FONT f = FPDFTextObj_GetFont(textObj);
         if (!f) return nullptr;
         auto it = fontCache.find(reinterpret_cast<uintptr_t>(f));
-        if (it != fontCache.end()) return it->second.data.empty() ? nullptr : &it->second.data;
+        if (it != fontCache.end()) return it->second.data.empty() ? nullptr : &it->second;
         size_t buflen = 0;
         if (!FPDFFont_GetFontData(f, nullptr, 0, &buflen) || buflen == 0) {
             fontCache[reinterpret_cast<uintptr_t>(f)] = {};
@@ -1154,7 +1156,9 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         fontData.resize(actual);
         auto& entry = fontCache[reinterpret_cast<uintptr_t>(f)];
         entry.data = std::move(fontData);
-        return &entry.data;
+        entry.session = jpdfium_rust_shape_session_create(
+            entry.data.data(), static_cast<int64_t>(entry.data.size()));
+        return &entry;
     };
 #else
     // Shape font cache: FPDF_FONT pointer -> hb_font (owns its face).
@@ -1224,13 +1228,12 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         for (int ci : run.chars) cps.push_back(FPDFText_GetUnicode(tp, ci));
 
 #ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-        const std::vector<uint8_t>* fontBytes = loadFont(o);
-        if (!fontBytes) continue;
+        FontBytes* fontBytes = loadFont(o);
+        if (!fontBytes || !fontBytes->session) continue;
         std::vector<int> clusterStart(cps.size(), 0);
-        if (jpdfium_rust_shape_clusters(fontBytes->data(), static_cast<int64_t>(fontBytes->size()),
-                                        cps.data(), static_cast<int32_t>(cps.size()),
-                                        clusterStart.data(),
-                                        static_cast<int32_t>(clusterStart.size())) < 0) {
+        if (jpdfium_rust_shape_session_clusters(
+                fontBytes->session, cps.data(), static_cast<int32_t>(cps.size()),
+                clusterStart.data(), static_cast<int32_t>(clusterStart.size())) < 0) {
             continue;
         }
         run.clusterOf = std::move(clusterStart);
@@ -1370,6 +1373,11 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         }
     }
 
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    for (auto& [k, e] : fontCache) {
+        if (e.session) jpdfium_rust_shape_session_destroy(e.session);
+    }
+#endif
 #ifndef JPDFIUM_HAS_RUST_HARFBUZZ
     for (auto& [k, e] : hbCache) {
         if (e.font) hb_font_destroy(e.font);
