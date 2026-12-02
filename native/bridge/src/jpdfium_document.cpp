@@ -518,7 +518,8 @@ int32_t applySaveStages(DocWrapper* w, std::vector<uint8_t>& bytes) {
 // True when a save needs the whole serialization for an in-memory stage.
 // Gray compaction is not a reason: it has a file-to-file path.
 bool needsBufferedSaveStages(const DocCore& core) {
-    return (core.contentRedacted && core.sanitizeOnSave) || !core.redactedMcids.empty();
+    return (core.contentRedacted && core.sanitizeOnSave) || !core.redactedMcids.empty() ||
+           !core.coverTags.empty();
 }
 
 }  // namespace

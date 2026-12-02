@@ -118,6 +118,15 @@ struct ImageDataKey {
     uint64_t hash = 0;
 };
 
+static void inheritContentMarks(FPDF_PAGEOBJECT from, FPDF_PAGEOBJECT to) {
+    if (!from || !to) return;
+    const int count = FPDFPageObj_CountMarks(from);
+    for (int i = 0; i < count; ++i) {
+        FPDF_PAGEOBJECTMARK mark = FPDFPageObj_GetMark(from, static_cast<unsigned long>(i));
+        if (mark) FPDFPageObj_AddExistingMark(to, mark);
+    }
+}
+
 static constexpr const char* kReplacementTextKeys[] = {"ActualText", "Alt", "E"};
 
 static void dropMarkReplacementText(FPDF_PAGEOBJECT obj, std::set<int>* mcids) {
@@ -172,6 +181,10 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                             std::vector<FPDF_PAGEOBJECT>* paintedCovers, const FS_RECTF* cropRect,
                             bool skipTextObjects, bool* refusedUnmodified) {
     if (matches.empty()) return JPDFIUM_OK;
+
+    const CoverAnchors coverAnchors =
+        cropRect ? CoverAnchors{}
+                 : snapshotCoverAnchors(doc, page, textPage, pageIndex, core.get());
 
     unsigned int alf = (argb >> 24) & 0xFF;
     unsigned int red = (argb >> 16) & 0xFF;
@@ -1481,6 +1494,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
 
                     // Deferred insertion at the original's index keeps paint
                     // order (applied together with fission fragments below).
+                    inheritContentMarks(obj, newPath);
                     insertions.push_back({newPath, i, 0, 0});
                     objsToDestroy.insert(obj);
                 } else {
@@ -1862,6 +1876,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                 allOk = false;
                 break;
             }
+            inheritContentMarks(plan.parentForm ? plan.topFormObj : plan.originalObj, fragObj);
             createdObjs.push_back(fragObj);
         }
 
@@ -2108,6 +2123,8 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
             if (!rect) continue;
             FPDFPageObj_SetFillColor(rect, red, grn, blu, alf);
             FPDFPath_SetDrawMode(rect, FPDF_FILLMODE_ALTERNATE, 0);
+            markRedactionCover(rect, makePageRect(m.bboxL, m.bboxB, m.bboxR, m.bboxT),
+                               &coverAnchors, core.get(), nullptr);
             FPDFPage_InsertObject(page, rect);
             if (paintedCovers) paintedCovers->push_back(rect);
         }
