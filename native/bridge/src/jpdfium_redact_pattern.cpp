@@ -1129,15 +1129,15 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
     std::vector<FPDF_PAGEOBJECT> ordered;
 
 #ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-    // Font bytes cache: FPDF_FONT pointer -> embedded font program plus a
-    // cached Rust shaping session (parsed font + LTR plan + reusable buffer).
-    struct FontBytes {
+    // Per-font cache: the embedded program plus the Rust shaping session that
+    // borrows it. The session is destroyed before the cache goes out of scope.
+    struct FontEntry {
         std::vector<uint8_t> data;
         void* session = nullptr;
     };
-    std::unordered_map<uintptr_t, FontBytes> fontCache;
+    std::unordered_map<uintptr_t, FontEntry> fontCache;
 
-    auto loadFont = [&](FPDF_PAGEOBJECT textObj) -> FontBytes* {
+    auto loadFontEntry = [&](FPDF_PAGEOBJECT textObj) -> FontEntry* {
         FPDF_FONT f = FPDFTextObj_GetFont(textObj);
         if (!f) return nullptr;
         auto it = fontCache.find(reinterpret_cast<uintptr_t>(f));
@@ -1228,11 +1228,11 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         for (int ci : run.chars) cps.push_back(FPDFText_GetUnicode(tp, ci));
 
 #ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-        FontBytes* fontBytes = loadFont(o);
-        if (!fontBytes || !fontBytes->session) continue;
+        FontEntry* fontEntry = loadFontEntry(o);
+        if (!fontEntry || !fontEntry->session) continue;
         std::vector<int> clusterStart(cps.size(), 0);
         if (jpdfium_rust_shape_session_clusters(
-                fontBytes->session, cps.data(), static_cast<int32_t>(cps.size()),
+                fontEntry->session, cps.data(), static_cast<int32_t>(cps.size()),
                 clusterStart.data(), static_cast<int32_t>(clusterStart.size())) < 0) {
             continue;
         }
@@ -1374,11 +1374,12 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
     }
 
 #ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-    for (auto& [k, e] : fontCache) {
-        if (e.session) jpdfium_rust_shape_session_destroy(e.session);
+    // Sessions borrow the cached font bytes; destroy them while the cache is
+    // still alive.
+    for (auto& entry : fontCache) {
+        if (entry.second.session) jpdfium_rust_shape_session_destroy(entry.second.session);
     }
-#endif
-#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
+#else
     for (auto& [k, e] : hbCache) {
         if (e.font) hb_font_destroy(e.font);
         if (e.face) hb_face_destroy(e.face);

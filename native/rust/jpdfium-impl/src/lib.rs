@@ -13,7 +13,7 @@
 // All functions use libc::malloc for output allocation so the Java side can
 // free them with jpdfium_rust_free regardless of Rust's internal allocator.
 
-use std::ffi::CStr;
+use std::ffi::{c_void, CStr};
 use std::fmt::Write as _;
 use std::io::{Cursor, Read};
 use std::mem::ManuallyDrop;
@@ -1093,13 +1093,51 @@ fn malloc_cstring(s: &str) -> *mut c_char {
     raw as *mut c_char
 }
 
-// ---------------------------------------------------------------------------
-// HarfBuzz replacements (harfrust shaping + skera subsetting)
-// ---------------------------------------------------------------------------
+/// Shape one UTF-8 run with harfrust.
+///
+/// # Safety
+///
+/// `font_data` must point to `font_len` readable bytes and `utf8_text` must be
+/// a NUL-terminated string, both valid for the duration of the call.
+unsafe fn shape_utf8(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+) -> Result<HarfBuffer, i32> {
+    if font_data.is_null() || font_len <= 0 || utf8_text.is_null() || !font_size.is_finite() {
+        return Err(JPDFIUM_ERR_INVALID);
+    }
+    let scaled = font_size as f64 * 64.0;
+    if font_size <= 0.0 || scaled > i32::MAX as f64 {
+        return Err(JPDFIUM_ERR_INVALID);
+    }
 
-/// Shape a UTF-8 run and return the same JSON array `jpdfium_text_shape`
-/// produced through HarfBuzz. One buffer is one run; mixed direction/script
-/// must be split by the caller.
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let Some(font) = HarfFont::new(data, 0) else {
+        return Err(JPDFIUM_ERR_INVALID);
+    };
+    let mut shaper = HarfShaperFont::new(&font);
+    shaper.set_scale(scaled as i32);
+
+    let text = unsafe { CStr::from_ptr(utf8_text) }.to_bytes();
+    let text = String::from_utf8_lossy(text);
+    let mut buffer = HarfBuffer::new();
+    buffer.push_str(text.as_ref());
+    buffer.guess_segment_properties();
+    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()).is_err() {
+        return Err(JPDFIUM_ERR_NATIVE);
+    }
+    Ok(buffer)
+}
+
+/// Shape a UTF-8 run and return the JSON glyph array consumed by the bridge.
+/// One buffer is one run; mixed direction or script must be split by the
+/// caller.
+///
+/// # Safety
+///
+/// The pointers must satisfy the contract of [`shape_utf8`].
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_text_shape(
     font_data: *const u8,
@@ -1107,36 +1145,17 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape(
     utf8_text: *const c_char,
     font_size: f32,
 ) -> *mut c_char {
-    if font_data.is_null() || font_len <= 0 || utf8_text.is_null() || !font_size.is_finite() {
-        return std::ptr::null_mut();
-    }
-    let scaled = font_size as f64 * 64.0;
-    if font_size <= 0.0 || scaled > i32::MAX as f64 {
-        return std::ptr::null_mut();
-    }
-    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
-    let Some(font) = HarfFont::new(data, 0) else {
+    let Ok(buffer) = (unsafe { shape_utf8(font_data, font_len, utf8_text, font_size) }) else {
         return std::ptr::null_mut();
     };
-    let mut shaper = HarfShaperFont::new(&font);
-    shaper.set_scale(scaled as i32);
-
-    let raw_text = unsafe { CStr::from_ptr(utf8_text) }.to_bytes();
-    let text = String::from_utf8_lossy(raw_text);
-    let mut buffer = HarfBuffer::new();
-    buffer.push_str(text.as_ref());
-    buffer.guess_segment_properties();
-    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()).is_err() {
-        return std::ptr::null_mut();
-    }
 
     let infos = buffer.glyph_infos();
     let positions = buffer.glyph_positions();
-    // Formatting into one preallocated String avoids a temporary allocation
-    // per glyph; this is ~15-20% of the Latin shaping call.
+    // One preallocated string avoids a temporary allocation per glyph; this
+    // was ~15-20% of the Latin shaping call.
     let mut json = String::with_capacity(infos.len() * 64 + 2);
     json.push('[');
-    for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
+    for (i, (info, pos)) in infos.iter().zip(positions).enumerate() {
         if i > 0 {
             json.push(',');
         }
@@ -1150,8 +1169,8 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape(
     malloc_cstring(&json)
 }
 
-/// One shaped glyph in the packed ABI. All values except the glyph/cluster
-/// indices are 26.6 fixed-point, matching the JSON text-shape ABI.
+/// One glyph in the packed ABI. The layout matches `jpdfium_shaped_glyph` in
+/// `jpdfium_rust.h`; advances and offsets are 26.6 fixed point.
 #[repr(C)]
 pub struct JpdfiumShapedGlyph {
     pub glyph: i32,
@@ -1162,9 +1181,14 @@ pub struct JpdfiumShapedGlyph {
     pub dy: i32,
 }
 
-/// Packed variant of `jpdfium_rust_text_shape`: avoids building and parsing a
-/// JSON document across the FFM boundary. `*out` is a libc allocation freed
-/// with `jpdfium_free_buffer`/free; `*count` is the number of glyphs.
+/// Packed variant of [`jpdfium_rust_text_shape`]. `*out` receives a libc
+/// allocation freed with `jpdfium_free_buffer`; `*count` receives the glyph
+/// count. Both are cleared on entry, so error paths leave a safe result.
+///
+/// # Safety
+///
+/// The font/text pointers must satisfy the contract of [`shape_utf8`]; `out`
+/// and `count` must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
     font_data: *const u8,
@@ -1174,53 +1198,38 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
     out: *mut *mut JpdfiumShapedGlyph,
     count: *mut i32,
 ) -> i32 {
-    if font_data.is_null()
-        || font_len <= 0
-        || utf8_text.is_null()
-        || out.is_null()
-        || count.is_null()
-        || !font_size.is_finite()
-    {
+    if out.is_null() || count.is_null() {
         return JPDFIUM_ERR_INVALID;
     }
-    let scaled = font_size as f64 * 64.0;
-    if font_size <= 0.0 || scaled > i32::MAX as f64 {
-        return JPDFIUM_ERR_INVALID;
+    unsafe {
+        *out = std::ptr::null_mut();
+        *count = 0;
     }
-    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
-    let Some(font) = HarfFont::new(data, 0) else {
-        return JPDFIUM_ERR_INVALID;
+
+    let buffer = match unsafe { shape_utf8(font_data, font_len, utf8_text, font_size) } {
+        Ok(buffer) => buffer,
+        Err(code) => return code,
     };
-    let mut shaper = HarfShaperFont::new(&font);
-    shaper.set_scale(scaled as i32);
-
-    let raw_text = unsafe { CStr::from_ptr(utf8_text) }.to_bytes();
-    let text = String::from_utf8_lossy(raw_text);
-    let mut buffer = HarfBuffer::new();
-    buffer.push_str(text.as_ref());
-    buffer.guess_segment_properties();
-    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()).is_err() {
-        return JPDFIUM_ERR_NATIVE;
-    }
-
     let infos = buffer.glyph_infos();
     let positions = buffer.glyph_positions();
-    let n = infos.len();
-    if n == 0 {
-        unsafe {
-            *out = std::ptr::null_mut();
-            *count = 0;
-        }
+    let Ok(glyph_count) = i32::try_from(infos.len()) else {
+        return JPDFIUM_ERR_INVALID;
+    };
+    if glyph_count == 0 {
         return JPDFIUM_OK;
     }
-    let bytes = n * std::mem::size_of::<JpdfiumShapedGlyph>();
+    let Some(bytes) = (glyph_count as usize).checked_mul(std::mem::size_of::<JpdfiumShapedGlyph>())
+    else {
+        return JPDFIUM_ERR_ALLOC;
+    };
+    // SAFETY: malloc returns uninitialized storage for `glyph_count` records.
+    // Every record is written before the pointer is exposed.
     let ptr = unsafe { libc::malloc(bytes) } as *mut JpdfiumShapedGlyph;
     if ptr.is_null() {
         return JPDFIUM_ERR_ALLOC;
     }
-    for i in 0..n {
-        let info = &infos[i];
-        let pos = &positions[i];
+    for (i, (info, pos)) in infos.iter().zip(positions).enumerate() {
+        // SAFETY: `i` is within the allocation of `glyph_count` records.
         unsafe {
             ptr.add(i).write(JpdfiumShapedGlyph {
                 glyph: info.glyph_id as i32,
@@ -1234,7 +1243,7 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
     }
     unsafe {
         *out = ptr;
-        *count = n as i32;
+        *count = glyph_count;
     }
     JPDFIUM_OK
 }
@@ -1242,6 +1251,11 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
 /// Shape a run of UTF-32 code points with LTR direction and monotone-grapheme
 /// clusters, then fill `out[p]` with the first codepoint of the cluster that
 /// contains position `p`. Returns the number of positions, or a negative error.
+///
+/// # Safety
+///
+/// `font_data` and `codepoints` must be readable for their stated lengths and
+/// `out` must be writable for `count` entries.
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
     font_data: *const u8,
@@ -1301,9 +1315,11 @@ fn fill_cluster_starts(cps_len: usize, infos: &[harfrust::GlyphInfo], slots: &mu
     }
 }
 
-/// Cached shaping state for one font. `Font` requires 'static font data, so
-/// the bytes are copied into an owned box; plan and shaper borrow the boxed
-/// Font and must be dropped before it. The buffer is reused between runs.
+/// Cached shaping state for one font.
+///
+/// `ShapePlan` and `ShaperFont` borrow the boxed font, so they are dropped
+/// before it. The session borrows the caller's font bytes; see
+/// [`jpdfium_rust_shape_session_create`].
 struct ShapeSession {
     buffer: ManuallyDrop<HarfBuffer>,
     plan: ManuallyDrop<ShapePlan>,
@@ -1313,6 +1329,8 @@ struct ShapeSession {
 
 impl Drop for ShapeSession {
     fn drop(&mut self) {
+        // SAFETY: every field is initialized by `create`. The buffer is
+        // independent; plan and shaper borrow the font and must drop first.
         unsafe {
             ManuallyDrop::drop(&mut self.buffer);
             ManuallyDrop::drop(&mut self.plan);
@@ -1323,24 +1341,28 @@ impl Drop for ShapeSession {
 }
 
 /// Parse a font once and cache its LTR shaping plan. Returns null for an
-/// unparseable font. Destroy with `jpdfium_rust_shape_session_destroy`.
+/// unparseable font. Destroy with [`jpdfium_rust_shape_session_destroy`].
 ///
-/// The session BORROWS `font_data`: it must stay alive and unmodified until
-/// the session is destroyed. This avoids a second copy of multi-megabyte CJK
-/// fonts; the C++ caller keeps the bytes in its per-page font cache.
+/// # Safety
+///
+/// `font_data` must point to `font_len` readable bytes that stay alive and
+/// unchanged until the returned session is destroyed.
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_shape_session_create(
     font_data: *const u8,
     font_len: i64,
-) -> *mut std::ffi::c_void {
+) -> *mut c_void {
     if font_data.is_null() || font_len <= 0 {
         return std::ptr::null_mut();
     }
+    // SAFETY: the caller guarantees the bytes outlive the session.
     let data: &'static [u8] = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
     let Some(font) = HarfFont::new(data, 0) else {
         return std::ptr::null_mut();
     };
     let font = Box::new(font);
+    // SAFETY: `font` is boxed, so the reference targets an allocation that
+    // stays fixed until the session is destroyed.
     let font_ref: &'static HarfFont = unsafe { &*(font.as_ref() as *const HarfFont) };
     let shaper = HarfShaperFont::new(font_ref);
     let plan = ShapePlan::new(font_ref, harfrust::Direction::LeftToRight, None, None, &[]);
@@ -1350,14 +1372,20 @@ pub unsafe extern "C" fn jpdfium_rust_shape_session_create(
         shaper: ManuallyDrop::new(shaper),
         font: ManuallyDrop::new(font),
     });
-    Box::into_raw(session) as *mut std::ffi::c_void
+    Box::into_raw(session) as *mut c_void
 }
 
 /// Shape codepoints through a cached session. Same LTR/monotone-grapheme
-/// contract and output as `jpdfium_rust_shape_clusters`.
+/// contract and output as [`jpdfium_rust_shape_clusters`].
+///
+/// # Safety
+///
+/// `session` must be a live pointer from [`jpdfium_rust_shape_session_create`];
+/// `codepoints` must be readable for `count` entries and `out` writable for
+/// `count` entries.
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_shape_session_clusters(
-    session: *mut std::ffi::c_void,
+    session: *mut c_void,
     codepoints: *const u32,
     count: i32,
     out: *mut i32,
@@ -1366,6 +1394,7 @@ pub unsafe extern "C" fn jpdfium_rust_shape_session_clusters(
     if session.is_null() || codepoints.is_null() || count <= 0 || out.is_null() || cap < count {
         return JPDFIUM_ERR_INVALID;
     }
+    // SAFETY: the caller passes a live session created by this module.
     let session = unsafe { &mut *(session as *mut ShapeSession) };
     let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
     session.buffer.clear();
@@ -1390,11 +1419,18 @@ pub unsafe extern "C" fn jpdfium_rust_shape_session_clusters(
     count
 }
 
+/// Destroy a session and release its plan, shaper, font and buffer.
+///
+/// # Safety
+///
+/// `session` must be null or a live pointer returned by
+/// [`jpdfium_rust_shape_session_create`] that has not already been destroyed.
 #[no_mangle]
-pub unsafe extern "C" fn jpdfium_rust_shape_session_destroy(session: *mut std::ffi::c_void) {
+pub unsafe extern "C" fn jpdfium_rust_shape_session_destroy(session: *mut c_void) {
     if session.is_null() {
         return;
     }
+    // SAFETY: the caller transfers ownership of the session back to Rust.
     drop(unsafe { Box::from_raw(session as *mut ShapeSession) });
 }
 
@@ -1457,7 +1493,7 @@ unsafe fn write_subset(subset: Option<Vec<u8>>, out_ptr: *mut *mut u8, out_len: 
             *out_ptr = ptr;
             *out_len = len as i64;
         }
-        return JPDFIUM_OK;
+        JPDFIUM_OK
     }
     #[cfg(windows)]
     {
@@ -1474,6 +1510,12 @@ unsafe fn write_subset(subset: Option<Vec<u8>>, out_ptr: *mut *mut u8, out_len: 
 }
 
 /// Subset a font to the given Unicode codepoints, keeping GIDs when requested.
+///
+/// # Safety
+///
+/// `font_data` and `codepoints` must be readable for their stated lengths;
+/// `out_ptr` and `out_len` must be writable. On success `*out_ptr` points to
+/// a libc allocation freed with `jpdfium_free_buffer`.
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_font_subset(
     font_data: *const u8,
@@ -1497,7 +1539,7 @@ pub unsafe extern "C" fn jpdfium_rust_font_subset(
     let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
     let mut flags = SubsetFlags::SUBSET_FLAGS_DEFAULT;
     if retain_gids != 0 {
-        flags = flags | SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS;
+        flags |= SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS;
     }
     let subset = subset_font_bytes(data, &[], cps, flags);
     unsafe { write_subset(subset, out_ptr, out_len) }
@@ -1505,6 +1547,12 @@ pub unsafe extern "C" fn jpdfium_rust_font_subset(
 
 /// Subset a font to an explicit glyph set plus its Unicode mappings. Used by
 /// the qpdf font stripper, which must keep GIDs and glyph names stable.
+///
+/// # Safety
+///
+/// The input arrays must be readable for their stated lengths; `out_ptr` and
+/// `out_len` must be writable. On success `*out_ptr` points to a libc
+/// allocation freed with `jpdfium_free_buffer`.
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_font_subset_glyphs(
     font_data: *const u8,
