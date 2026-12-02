@@ -916,25 +916,29 @@ bool dropUnusedStructureForms(QPDF& q) {
 }  // namespace
 
 bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) {
-    if (core.redactedMcids.empty() && core.coverTags.empty() && !core.formContentRedacted) return true;
+    if (core.redactedMcids.empty() && core.coverTags.empty() && !core.formContentRedacted)
+        return true;
     try {
         QPDF q;
         q.processMemoryFile("redacted-structure.pdf", reinterpret_cast<const char*>(bytes.data()),
                             bytes.size());
         if (!core.redactedMcids.empty() || !core.coverTags.empty()) {
             QPDFObjectHandle treeRoot = q.getRoot().getKey("/StructTreeRoot");
-            if (!treeRoot.isDictionary() || !treeRoot.getKey("/ParentTree").isDictionary()) return true;
+            if (!treeRoot.isDictionary() || !treeRoot.getKey("/ParentTree").isDictionary())
+                return true;
             QPDFNumberTreeObjectHelper parentTree(treeRoot.getKey("/ParentTree"), q);
             std::set<QPDFObjGen> visited;
             for (QPDFObjectHandle page : q.getAllPages()) {
                 const unsigned int pageObjNum = static_cast<unsigned int>(page.getObjectID());
                 auto stripped = core.redactedMcids.find(pageObjNum);
                 auto covers = core.coverTags.find(pageObjNum);
-                if (stripped == core.redactedMcids.end() && covers == core.coverTags.end()) continue;
+                if (stripped == core.redactedMcids.end() && covers == core.coverTags.end())
+                    continue;
                 QPDFObjectHandle key = page.getKey("/StructParents");
                 if (!key.isInteger()) continue;
                 QPDFObjectHandle owners;
-                if (!parentTree.findObject(key.getIntValue(), owners) || !owners.isArray()) continue;
+                if (!parentTree.findObject(key.getIntValue(), owners) || !owners.isArray())
+                    continue;
                 if (stripped != core.redactedMcids.end()) {
                     for (int mcid : stripped->second) {
                         if (mcid < owners.getArrayNItems())
@@ -963,6 +967,23 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
     }
 }
 
+StructurePrune dropUnusedStructureFormsFile(const char* inputPath, std::FILE* output) {
+    if (!inputPath || !*inputPath || !output) return StructurePrune::Failed;
+    try {
+        // processFile keeps stream data file-backed; no document-sized buffer.
+        QPDF q;
+        q.processFile(inputPath);
+        if (!dropUnusedStructureForms(q)) return StructurePrune::Unchanged;
+        QPDFWriter writer(q);
+        writer.setOutputFile("redacted-structure-out", output, false);
+        jpdfium_qpdf_internal::WriterLock lock{-1};
+        writer.write();
+        return StructurePrune::Rewritten;
+    } catch (...) {
+        return StructurePrune::Failed;
+    }
+}
+
 #else  // !JPDFIUM_HAS_QPDF
 
 bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>&) {
@@ -975,6 +996,10 @@ int sanitizeRedactedPdf(const uint8_t*, size_t, const DocCore&, std::vector<uint
     // silent skip of a mandated security stage.
     reportJson = "{\"error\":\"sanitize stage unavailable (qpdf not linked)\"}";
     return -1;
+}
+
+StructurePrune dropUnusedStructureFormsFile(const char*, std::FILE*) {
+    return StructurePrune::Failed;
 }
 
 #endif  // JPDFIUM_HAS_QPDF

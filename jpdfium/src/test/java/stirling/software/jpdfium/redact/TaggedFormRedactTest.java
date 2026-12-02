@@ -6,6 +6,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 
 import org.apache.pdfbox.Loader;
@@ -30,6 +32,7 @@ import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
 
 import stirling.software.jpdfium.model.Rect;
 
@@ -46,6 +49,21 @@ class TaggedFormRedactTest {
             session.commitAll();
             out = session.saveBytes();
         }
+        assertNoStreamHoldsSecret(out);
+    }
+
+    @Test
+    void fileSaveAlsoDropsTheUndrawnFormStream(@TempDir Path dir) throws Exception {
+        Path target = dir.resolve("redacted.pdf");
+        try (RedactionSession session = RedactionSession.open(formTaggedPdf())) {
+            session.markRegion(0, Rect.of(60f, 662f, 300f, 24f), 0xFF000000);
+            session.commitAll();
+            session.save(target);
+        }
+        assertNoStreamHoldsSecret(Files.readAllBytes(target));
+    }
+
+    private static void assertNoStreamHoldsSecret(byte[] out) throws IOException {
         try (PDDocument doc = Loader.loadPDF(out)) {
             for (COSObjectKey key : new ArrayList<>(doc.getDocument().getXrefTable().keySet())) {
                 if (doc.getDocument().getObjectFromPool(key).getObject() instanceof COSStream stream) {
