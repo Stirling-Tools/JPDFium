@@ -16,7 +16,10 @@ import java.util.List;
  * page geometry, merging, splitting, repair, and document serialization)
  * execute natively and produce valid, verified PDF outputs.
  */
-public final class GraalVmSmokeApp {
+// Kept non-final for binary compatibility with the 1.3.3 public API; PMD's
+// private-constructor rule would otherwise require final.
+@SuppressWarnings("PMD.ClassWithOnlyPrivateConstructorsShouldBeFinal")
+public class GraalVmSmokeApp {
 
     private GraalVmSmokeApp() {}
 
