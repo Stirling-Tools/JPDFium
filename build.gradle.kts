@@ -21,10 +21,10 @@ allprojects {
         if (name in setOf("checkstyle", "spotbugs", "pmd", "jacocoAnt")) {
             resolutionStrategy.force(
                 "com.google.guava:guava:33.8.0-jre",
-                "org.apache.commons:commons-lang3:3.20.0",
-                "org.apache.logging.log4j:log4j-api:2.25.5",
-                "org.apache.logging.log4j:log4j-core:2.25.5",
-                "org.codehaus.plexus:plexus-utils:3.6.1"
+                "org.apache.commons:commons-lang3:3.22.0",
+                "org.apache.logging.log4j:log4j-api:2.26.1",
+                "org.apache.logging.log4j:log4j-core:2.26.1",
+                "org.codehaus.plexus:plexus-utils:4.2.0"
             )
         }
     }
