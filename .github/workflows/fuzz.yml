@@ -325,7 +325,7 @@ jobs:
             -max_len=1048576 \
             -timeout=90 \
             -fork=1 \
-            -ignore_timeouts=1 \
+            -ignore_timeouts=0 \
             -use_value_profile=1 \
             -rss_limit_mb=4096 \
             -print_final_stats=1 \

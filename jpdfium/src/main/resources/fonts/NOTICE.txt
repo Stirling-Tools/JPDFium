@@ -22,9 +22,10 @@ Bundled fallback fonts (all shipped as .xz resources in this directory):
   Copyright (c) Bitstream (see DejaVu-LICENSE.txt). DejaVu changes are in the
   public domain. Bitstream Vera license (DejaVu-LICENSE.txt).
 
-The .xz files are font files compressed with XZ using a 64 MiB dictionary so
-the runtime can decode them with a bounded memory limit (96 MiB, enforced by
-PdfFontEmbedder; BundledFontManifestTest pins the dictionary claim). Noto Sans SC is a
-wght=400 static instance of Google Fonts' variable Noto Sans SC face.
+The .xz files are font files compressed with XZ. Noto Sans SC uses a 16 MiB
+LZMA2 dictionary; the other bundled faces use 1 MiB. PdfFontEmbedder caps the
+decoder at 17 MiB of dictionary memory, and BundledFontManifestTest pins that
+bound. Noto Sans SC is a wght=400 static instance of Google Fonts' variable
+Noto Sans SC face.
 manifest.tsv maps each resource to its PostScript name; PdfFontEmbedder reads it
 to build the deterministic fallback index without decompressing every face.

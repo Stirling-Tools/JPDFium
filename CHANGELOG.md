@@ -90,6 +90,15 @@ publishing workflows, not library releases, so they are not listed here.
   on the original glyph order. A styled name without a matching style is also
   reported unresolved rather than silently using the regular face, and so are
   width or weight variants such as Narrow, Condensed, Black or Light.
+- CID coverage checks now use the CIDs actually drawn by page and form
+  content streams. Unused `/W` entries no longer block a safe remap. On the
+  remap path, every drawn CID must resolve through `/ToUnicode` and the donor
+  cmap; when the existing `/ToUnicode` already matches the donor glyph order,
+  the font keeps its original mapping.
+- CID fonts are embedded whole so their original glyph order and
+  `/CIDToGIDMap` stay valid; CID programs are not subsetted. Simple non-CID
+  TrueType fonts may still be subsetted when the drawn glyphs resolve and
+  subset verification succeeds.
 - Deterministic fallback fonts. The jpdfium jar now ships Liberation, Carlito,
   Caladea, DejaVu, Noto Sans Arabic and Noto Sans SC under `fonts/` and uses
   them before host fonts for metric-compatible substitution. Family/style

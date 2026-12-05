@@ -207,7 +207,9 @@ public final class ImageCodecs {
             }
             ImageReader reader = readers.next();
             try {
-                reader.setInput(iis, true, true);
+                // getNumImages(true) requires seekable input; forward-only
+                // mode would throw and silently skip the frame-count guard.
+                reader.setInput(iis, false, true);
                 checkImageDimensions(reader, 0);
                 int count = MAX_FRAMES > 0 ? checkedFrameCount(reader) : 1;
                 for (int i = 1; i < count; i++) {

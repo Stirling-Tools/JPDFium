@@ -520,15 +520,20 @@ JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** pat
                                                    int32_t pattern_count, int32_t* fields_redacted);
 
 // Strip specific /Info dictionary entries by key (e.g., "Author", "Creator", "Producer").
+// The document is serialized in memory; outputs above 256 MiB fail with
+// JPDFIUM_ERR_IO. Use the file-backed save path and strip the parsed file when
+// larger documents must be supported.
 JPDFIUM_EXPORT int32_t jpdfium_metadata_strip(int64_t doc, const char** keys, int32_t key_count);
 
 // Strip ALL metadata from the document: /Info dictionary + XMP stream + /MarkInfo.
 // The nuclear option for metadata-clean redaction.
+// In-memory output is limited to 256 MiB (JPDFIUM_ERR_IO above that).
 JPDFIUM_EXPORT int32_t jpdfium_metadata_strip_all(int64_t doc);
 
 // Strip embedded font resources from all pages using qpdf resource dictionary manipulation.
 // Removes /Font from each page's /Resources dict and garbage-collects orphaned font streams.
 // Returns the number of font entries removed via *fonts_removed.
+// In-memory output is limited to 256 MiB (JPDFIUM_ERR_IO above that).
 JPDFIUM_EXPORT int32_t jpdfium_strip_fonts(int64_t doc, int32_t* fonts_removed);
 
 // ICU4C Text Processing
@@ -630,6 +635,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_file(const char* in_path, const char
 // caller frees *json with jpdfium_free_string.
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts(const uint8_t* input, int64_t inputLen,
                                                   char** json);
+
+// File-backed font inventory; no document-sized buffer.
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts_file(const char* in_path, char** json);
 
 // Update/remove /Info entries; NULL value removes a key. Caller frees *output.
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_set_docinfo(const uint8_t* input, int64_t inputLen,
