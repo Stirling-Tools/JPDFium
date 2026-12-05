@@ -209,7 +209,8 @@ publishing workflows, not library releases, so they are not listed here.
 - Redaction drops `/ActualText`, `/Alt` and `/E` from the marked content and
   structure elements of content it removes or cuts, so a region redaction no
   longer leaves the removed text readable there.
-
+- Redacting text inside a tagged form no longer leaves the original form
+  stream, and the text it held, in the saved file through the structure tree.
 - The bundled `JPDFiumCompactCmyk.icc` fallback is now generated only from the
   CC0 `CGATS001Compat-v2-micro.icc` measurements. Its B2A table inverts the same
   CMYK -> Lab data with a strong black-generation preference and a 245% total
