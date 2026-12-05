@@ -32,6 +32,11 @@ jobs:
     name: Native bridge libFuzzer (ASan/UBSan, real PDFium)
     runs-on: ubuntu-latest
     env:
+      # PDFium's JBIG2 and Type3 paths have slow units that can exceed the
+      # 90s timeout under ASan. Keep them visible as uploaded artifacts and
+      # fatal on scheduled/manual runs, but do not block unrelated PRs on the
+      # upstream slow case; crashes, leaks and OOMs stay fatal everywhere.
+      IGNORE_TIMEOUTS: ${{ github.event_name == 'pull_request' && '1' || '0' }}
       # PDFium keeps per-document font/page caches that are only reclaimed at
       # FPDF_DestroyLibrary, so LeakSanitizer reports them at process exit even
       # though the harness closed every page and document. Suppress PDFium's own
@@ -276,6 +281,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=120 \
+            -ignore_timeouts=$IGNORE_TIMEOUTS \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
             -rss_limit_mb=4096 \
@@ -286,6 +292,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=90 \
+            -ignore_timeouts=$IGNORE_TIMEOUTS \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
             -rss_limit_mb=4096 \
@@ -296,6 +303,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=90 \
+            -ignore_timeouts=$IGNORE_TIMEOUTS \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
             -rss_limit_mb=4096 \
@@ -306,6 +314,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=8388608 \
             -timeout=90 \
+            -ignore_timeouts=$IGNORE_TIMEOUTS \
             -use_value_profile=1 \
             -rss_limit_mb=4096 \
             -print_final_stats=1 \
@@ -315,6 +324,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=8388608 \
             -timeout=90 \
+            -ignore_timeouts=$IGNORE_TIMEOUTS \
             -use_value_profile=1 \
             -rss_limit_mb=4096 \
             -print_final_stats=1 \
@@ -325,7 +335,7 @@ jobs:
             -max_len=1048576 \
             -timeout=90 \
             -fork=1 \
-            -ignore_timeouts=1 \
+            -ignore_timeouts=$IGNORE_TIMEOUTS \
             -use_value_profile=1 \
             -rss_limit_mb=4096 \
             -print_final_stats=1 \

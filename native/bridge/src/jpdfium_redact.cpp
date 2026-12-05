@@ -748,19 +748,12 @@ void clearNoViewAnnotations(FPDF_PAGE page) {
     }
 }
 
-// Pages without an /AP entry never reach FPDFPage_Flatten's unchecked
+// Annotation-free pages never reach FPDFPage_Flatten's appearance
 // dereference, so they can skip the document-wide qpdf save entirely.
-bool pageHasAppearances(FPDF_PAGE page) {
-    const int count = FPDFPage_GetAnnotCount(page);
-    for (int i = 0; i < count; ++i) {
-        FPDF_ANNOTATION annot = FPDFPage_GetAnnot(page, i);
-        if (!annot) return true;
-        const bool hasAP = FPDFAnnot_HasKey(annot, "AP") != 0;
-        FPDFPage_CloseAnnot(annot);
-        if (hasAP) return true;
-    }
-    return false;
+bool pageHasAnnotations(FPDF_PAGE page) {
+    return FPDFPage_GetAnnotCount(page) > 0;
 }
+
 #ifndef JPDFIUM_HAS_QPDF
 // Without qpdf, fail closed on widgets whose normal appearance PDFium cannot read.
 bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
@@ -788,11 +781,18 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
 #ifdef JPDFIUM_HAS_QPDF
 namespace {
 
+constexpr size_t kMaxGuardSaveBytes = 256u * 1024u * 1024u;
+
 bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct Writer : FPDF_FILEWRITE {
         std::vector<uint8_t>* out;
+        bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* writer = static_cast<Writer*>(self);
+            if (size > kMaxGuardSaveBytes || writer->out->size() > kMaxGuardSaveBytes - size) {
+                writer->overflowed = true;
+                return 0;
+            }
             try {
                 const auto* bytes = static_cast<const uint8_t*>(data);
                 writer->out->insert(writer->out->end(), bytes, bytes + size);
@@ -805,7 +805,8 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     writer.version = 1;
     writer.WriteBlock = Writer::Write;
     writer.out = &out;
-    return FPDF_SaveAsCopy(doc, &writer, FPDF_NO_INCREMENTAL) != 0;
+    const bool ok = FPDF_SaveAsCopy(doc, &writer, FPDF_NO_INCREMENTAL) != 0;
+    return ok && !writer.overflowed;
 }
 
 bool appearanceValueSafe(QPDFObjectHandle value) {
@@ -867,8 +868,8 @@ struct AppearanceGuard {
     explicit AppearanceGuard(FPDF_DOCUMENT document) : doc(document) {}
 
     bool allows(FPDF_PAGE page, int32_t pageIndex) {
+        if (!pageHasAnnotations(page)) return true;
 #ifdef JPDFIUM_HAS_QPDF
-        (void)page;
         if (!computed) {
             safe = appearanceSafePages(doc);
             computed = true;

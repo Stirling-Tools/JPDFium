@@ -891,11 +891,14 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
         // Keep the in-memory form bounded; callers that need more use the
         // file-backed save with an explicit max_bytes budget.
         std::vector<uint8_t> buf;
+        bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
+            if (size > kMaxBufferedSaveBytes || bw->buf.size() > kMaxBufferedSaveBytes - size) {
+                bw->overflowed = true;
+                return 0;
+            }
             try {
-                if (size > kMaxBufferedSaveBytes || bw->buf.size() > kMaxBufferedSaveBytes - size)
-                    return 0;
                 auto* src = static_cast<const uint8_t*>(data);
                 bw->buf.insert(bw->buf.end(), src, src + size);
                 return 1;
@@ -910,7 +913,7 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
     int ok = FPDF_SaveAsCopy(nupDoc, &bw, FPDF_NO_INCREMENTAL);
     FPDF_CloseDocument(nupDoc);
 
-    if (!ok) return JPDFIUM_ERR_IO;
+    if (!ok || bw.overflowed) return JPDFIUM_ERR_IO;
 
     size_t sz = bw.buf.size();
     uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));

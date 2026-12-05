@@ -2906,6 +2906,20 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts(const uint8_t* input, int64_t 
     }
 }
 
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts_file(const char* in_path, char** json) {
+    if (!in_path || !*in_path || !json) return -1;
+    *json = nullptr;
+    try {
+        auto qpdf = QPDF::create();
+        qpdf->processFile(in_path);
+        auto result = inspectFonts(*qpdf);
+        *json = strdup(result.c_str());
+        return *json ? 0 : -1;
+    } catch (...) {
+        return -1;
+    }
+}
+
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex(const uint8_t* input, int64_t inputLen,
                                                 uint8_t** output, int64_t* outputLen, int32_t flags,
                                                 int32_t compressionLevel, int32_t objectStreamMode,
