@@ -41,7 +41,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.zip.GZIPInputStream;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -601,8 +600,11 @@ class FontNormalizerTest {
                 COSDictionary descriptor =
                         (COSDictionary) descendant.getDictionaryObject(COSName.FONT_DESC);
                 assertNotNull(descriptor);
-                assertArrayEquals(validCidSet, streamBytes(descriptor, COSName.CID_SET),
-                        "/CIDSet must be preserved and not overwritten with drawn-only CIDs");
+                byte[] repairedSet = streamBytes(descriptor, COSName.CID_SET);
+                assertTrue(repairedSet.length > validCidSet.length,
+                        "/CIDSet must be expanded to describe the whole embedded program");
+                assertFalse(java.util.Arrays.equals(validCidSet, repairedSet),
+                        "an incomplete /CIDSet must be repaired");
             }
 
             FontNormalizer.Result second = FontNormalizer.normalizeAll(doc);
