@@ -192,3 +192,7 @@ This distribution bundles binary forms of the following open-source projects:
 40. PartitionAlloc (allocator bundled by PDFium)
     - Copyright 2015 The Chromium Authors
     - License: BSD 3-Clause (see PARTITIONALLOC-BSD-3.txt)
+
+41. Adobe Glyph List (AGL) glyphlist.txt (generated glyph-name table)
+    - Copyright 2002-2019 Adobe (http://www.adobe.com/).
+    - License: BSD 3-Clause License (see ADOBE-GLYPHLIST-BSD-3.txt)
