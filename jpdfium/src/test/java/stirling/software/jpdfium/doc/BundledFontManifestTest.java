@@ -48,7 +48,7 @@ class BundledFontManifestTest {
 
             byte[] data;
             try (XZInputStream xz = new XZInputStream(
-                    Files.newInputStream(root.resolve(resource)), 96 * 1024)) {
+                    Files.newInputStream(root.resolve(resource)), 17 * 1024)) {
                 data = xz.readAllBytes();
             }
             TrueTypeFont font = new TTFParser().parseEmbedded(new ByteArrayInputStream(data));
@@ -78,12 +78,10 @@ class BundledFontManifestTest {
 
     @Test
     void everyBundledFontDecodesWithinTheDocumentedDictionaryLimit() throws Exception {
-        // NOTICE.txt documents the pack as 64 MiB dictionaries decoded under the
-        // bounded 96 MiB runtime limit. xz-java reports ~64.1 MiB of total
-        // memory need for such a stream (dictionary plus decoder overhead), so
-        // decoding the first byte of every resource under a 66 MiB bound pins
-        // the claim: no future re-compression may silently raise the pack's
-        // memory floor (and a 128 MiB dictionary would be refused here).
+        // NOTICE.txt documents Noto Sans SC as a 16 MiB dictionary and the
+        // other faces as 1 MiB. PdfFontEmbedder caps decoder memory at 17 MiB,
+        // so decoding every resource under that same bound pins the claim: no
+        // future re-compression may silently raise the pack's memory floor.
         Path root = Path.of("src/main/resources/fonts");
         try (var files = Files.list(root)) {
             List<Path> archives = files.toList().stream()
@@ -93,7 +91,7 @@ class BundledFontManifestTest {
             assertTrue(archives.size() >= 20, "expected the bundled fallback pack, found " + archives.size());
             for (Path archive : archives) {
                 try (XZInputStream xz = new XZInputStream(
-                        Files.newInputStream(archive), 66 * 1024)) {
+                        Files.newInputStream(archive), 17 * 1024)) {
                     assertTrue(xz.read() >= 0, archive + " is empty");
                 }
             }
