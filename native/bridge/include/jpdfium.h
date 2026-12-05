@@ -976,7 +976,9 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfx_prepare_file(const char* in_path, const char
 // Create an N-up layout from a source document.
 // srcDoc: raw FPDF_DOCUMENT pointer (obtained via jpdfium_doc_raw_handle).
 // Returns PDF bytes of the N-up document via *output.
-// Caller must free *output with jpdfium_free_buffer.
+// Caller must free *output with jpdfium_free_buffer. In-memory output is
+// limited to 256 MiB and fails with JPDFIUM_ERR_TOO_LARGE above that; use
+// NUpLayout.saveTo for larger file-backed output.
 JPDFIUM_EXPORT int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth,
                                                      float outputHeight, int32_t cols, int32_t rows,
                                                      uint8_t** output, int64_t* outputLen);
