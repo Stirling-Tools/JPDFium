@@ -407,8 +407,7 @@ public final class PdfFontAuditor {
 
     private static final class ResourceAggregate {
         private final String baseName;
-        private boolean anyEmbedded = true;
-        private boolean type3;
+        private boolean embedded = true;
         private final Set<Integer> pages = new TreeSet<>();
 
         ResourceAggregate(FontResource first) {
@@ -417,13 +416,20 @@ public final class PdfFontAuditor {
         }
 
         void add(FontResource resource) {
-            anyEmbedded &= resource.embedded();
-            type3 |= "Type3".equals(resource.subtype());
+            // A Type 3 font is itself embedded, but sharing its /BaseFont with an
+            // unembedded TrueType/Type1 font must not make that font look embedded.
+            boolean resourceEmbedded = resource.embedded()
+                    || "Type3".equals(resource.subtype())
+                    || "/Type3".equals(resource.subtype());
+            embedded &= resourceEmbedded;
             pages.addAll(resource.pages());
         }
 
         FontInfo build(FontInfo page) {
-            boolean effectiveEmbedded = anyEmbedded || type3;
+            // Type 3 resources are already counted as embedded by add(); an
+            // unembedded simple font with the same name must keep the aggregate
+            // non-embedded.
+            boolean effectiveEmbedded = this.embedded;
             if (page == null) {
                 // No descriptor means no flags; zero is safer than reporting unknown flags.
                 return new FontInfo(baseName, "", effectiveEmbedded, -1, 0, 0, 0,
