@@ -1028,6 +1028,7 @@ jobs:
           # finalize step - the Central Portal snapshots repo is mutable.
           ./gradlew \
             :jpdfium:publishAllPublicationsToCentralPortalRepository \
+            :jpdfium-fonts:publishAllPublicationsToCentralPortalRepository \
             :jpdfium-bom:publishAllPublicationsToCentralPortalRepository \
             :jpdfium-spring:publishAllPublicationsToCentralPortalRepository \
             :jpdfium-natives:jpdfium-natives-linux-x64:publishAllPublicationsToCentralPortalRepository \

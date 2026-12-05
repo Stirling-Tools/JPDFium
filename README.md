@@ -123,6 +123,8 @@ The `jpdfium` artifact does **not** publish a platform native dependency, so dec
 
 Verify that your runtime classpath, application distribution, or container includes the required modules. If none is present, the loader downloads the module when runtime downloading is enabled, then falls back to `System.loadLibrary("jpdfium")`; without a compatible system library it fails with `NativeNotFoundException`.
 
+Optional: `com.stirling:jpdfium-fonts` adds the bundled metric-compatible fallback font pack used when a document is missing fonts and no matching system font is installed. Without it, font embedding still uses installed system fonts, but small offline containers may not have a suitable fallback.
+
 Optional: `com.stirling:jpdfium-vips` with a matching `jpdfium-natives-vips-<platform>` adds those image formats. Bundled vips natives are published for Linux (glibc), macOS, and Windows. FreeBSD x64 is prebuild-only until its asset is pinned for release.
 
 ## Editing and thread safety

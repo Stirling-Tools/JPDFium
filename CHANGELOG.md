@@ -90,9 +90,10 @@ publishing workflows, not library releases, so they are not listed here.
   on the original glyph order. A styled name without a matching style is also
   reported unresolved rather than silently using the regular face, and so are
   width or weight variants such as Narrow, Condensed, Black or Light.
-- Deterministic fallback fonts. The jpdfium jar now ships Liberation, Carlito,
-  Caladea, DejaVu, Noto Sans Arabic and Noto Sans SC under `fonts/` and uses
-  them before host fonts for metric-compatible substitution. Family/style
+- Deterministic fallback fonts. The optional `jpdfium-fonts` artifact ships
+  Liberation, Carlito, Caladea, DejaVu, Noto Sans Arabic and Droid Sans Fallback
+  Full under `fonts/` and uses them before host fonts for metric-compatible
+  substitution. Family/style
   aliases cover Calibri, Cambria, Verdana, Tahoma, traditional CJK names and
   legacy GBK byte spellings. `PdfFontEmbedder.diagnose(name)` reports the
   selected source and OS/2 `fsType`, and `Result` carries one `FontStatus` per
@@ -115,6 +116,12 @@ publishing workflows, not library releases, so they are not listed here.
   was most of the cost of text extraction.
 
 ### Changed
+
+- Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
+  `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
+  pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
+  smaller Droid Sans Fallback Full. Without it, `PdfFontEmbedder` still resolves
+  installed system fonts; add the artifact for deterministic offline fallbacks.
 
 - ImageIO decoding now checks declared dimensions and frame count before
   allocating the raster. `jpdfium.image.max_pixels`,

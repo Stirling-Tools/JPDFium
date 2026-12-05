@@ -4,7 +4,7 @@ Bundled fallback fonts (all shipped as .xz resources in this directory):
 - Carlito 2.1 - SIL Open Font License 1.1 (OFL.txt)
 - Caladea 1.0 - SIL Open Font License 1.1 (OFL.txt)
 - Noto Sans Arabic - SIL Open Font License 1.1 (OFL.txt)
-- Noto Sans SC - SIL Open Font License 1.1 (OFL.txt)
+- Droid Sans Fallback Full - Apache License 2.0 (DroidSansFallback-LICENSE.txt)
 - DejaVu Sans, Serif and Sans Mono 2.37 - Bitstream Vera license (DejaVu-LICENSE.txt)
 
 The .xz files are byte-for-byte the upstream TTF/OTF font files compressed with XZ.

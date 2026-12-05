@@ -112,6 +112,9 @@ dependencies {
     // metadata, which forced every consumer to download the Linux x64 natives
     // even on macOS/Windows/ARM. Consumers pick their platform artifact.
     localNatives(project(":jpdfium-natives:jpdfium-natives-$testNatives"))
+    // The fallback font pack is an optional published artifact; tests exercise
+    // the bundled-pack path, so keep it on the test runtime only.
+    testRuntimeOnly(project(":jpdfium-fonts"))
     testImplementation(libs.pdfbox)
     jmhImplementation(libs.jmh.core)
     jmhAnnotationProcessor(libs.jmh.annproc)
