@@ -1012,6 +1012,9 @@ void configureAssembledWriter(QPDFWriter& w) {
     w.setObjectStreamMode(qpdf_o_generate);
     w.setCompressStreams(false);
     w.setDecodeLevel(qpdf_dl_none);
+    // Merge and extract are qpdf rewrites too; PDF/A 6.1.7.1-2 requires the
+    // EOL before endstream on every stream they copy or generate.
+    w.setNewlineBeforeEndstream(true);
 }
 
 QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int32_t count) {
