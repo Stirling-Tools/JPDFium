@@ -97,5 +97,9 @@ class TextShapeTest {
         // into a list of .notdef glyphs.
         assertThrows(JPDFiumException.class,
                 () -> FontLib.shapeText(new byte[] {1, 2, 3, 4, 5, 6, 7, 8}, "x", 12f));
+        byte[] zeroGlyphs = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        assertThrows(JPDFiumException.class, () -> FontLib.shapeText(zeroGlyphs, "A", 12f));
+        assertThrows(JPDFiumException.class,
+                () -> FontLib.subset(zeroGlyphs, new int[] {65}, false));
     }
 }
