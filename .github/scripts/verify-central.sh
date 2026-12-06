@@ -66,6 +66,7 @@ EXPECTED=()
 while read -r path; do EXPECTED+=("$path"); done < <(module_paths jpdfium yes)
 while read -r path; do EXPECTED+=("$path"); done < <(module_paths jpdfium-spring yes)
 while read -r path; do EXPECTED+=("$path"); done < <(module_paths jpdfium-vips yes)
+while read -r path; do EXPECTED+=("$path"); done < <(module_paths jpdfium-fonts yes)
 while read -r path; do EXPECTED+=("$path"); done < <(module_paths jpdfium-bom no)
 while read -r path; do EXPECTED+=("$path"); done < <(module_paths "jpdfium-natives-${PLATFORM}" yes)
 if [ "$VIPS_SUPPORTED" = "1" ]; then
