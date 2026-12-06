@@ -162,10 +162,15 @@ publishing {
                 description.set("PDF rendering, editing, and redaction for Java, powered by PDFium")
                 url.set("https://github.com/Stirling-Tools/JPDFium")
 
-                licenses {
-                    license {
-                        name.set("MIT License")
-                        url.set("https://opensource.org/licenses/MIT")
+                // The resource-only font pack is distributed under the font
+                // licenses, not the library's MIT license. Its module build
+                // declares those licenses itself.
+                if (project.name != "jpdfium-fonts") {
+                    licenses {
+                        license {
+                            name.set("MIT License")
+                            url.set("https://opensource.org/licenses/MIT")
+                        }
                     }
                 }
 

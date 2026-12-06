@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import java.lang.ref.WeakReference;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -92,9 +93,10 @@ public final class PdfFontEmbedder {
             long size,
             long mtime,
             boolean embeddable,
-            int fsType) {
+            int fsType,
+            WeakReference<ClassLoader> resourceLoader) {
         Face(Path path, int offset, long size, long mtime) {
-            this(path, null, offset, size, mtime, true, -1);
+            this(path, null, offset, size, mtime, true, -1, null);
         }
 
         Face(
@@ -104,7 +106,18 @@ public final class PdfFontEmbedder {
                 long size,
                 boolean embeddable,
                 int fsType) {
-            this(path, resource, offset, size, 0, embeddable, fsType);
+            this(path, resource, offset, size, 0, embeddable, fsType, null);
+        }
+
+        Face(
+                Path path,
+                String resource,
+                int offset,
+                long size,
+                long mtime,
+                boolean embeddable,
+                int fsType) {
+            this(path, resource, offset, size, mtime, embeddable, fsType, null);
         }
     }
 
@@ -135,14 +148,14 @@ public final class PdfFontEmbedder {
             List.of("dejavuserif", "bookantiqua", "liberationserif"),
             List.of("liberationsans", "myriadpro", "franklingothic", "optima"),
             List.of("liberationserif", "minionpro"),
-            List.of("notosanssc", "simsun", "stsong", "stsongtiscblack", "pmingliu",
+            List.of("droidsansfallbackfull", "notosanssc", "simsun", "stsong", "stsongtiscblack", "pmingliu",
                     "msungstdlightacro", "simsunextb", "songti"),
-            List.of("notosanssc", "xiaobiaosong"),
-            List.of("notosanssc", "ºúìå", "ëîìå", "âëîgb2312", "âëî"),
-            List.of("notosanssc", "arialunicode", "arialunicodems"),
+            List.of("droidsansfallbackfull", "notosanssc", "xiaobiaosong"),
+            List.of("droidsansfallbackfull", "notosanssc", "ºúìå", "ëîìå", "âëîgb2312", "âëî"),
+            List.of("droidsansfallbackfull", "notosanssc", "arialunicode", "arialunicodems"),
             List.of("notosansarabic", "traditionalarabic"),
             List.of("liberationsans", "swiss742"),
-            List.of("notosanssc", "gonotocurrent"));
+            List.of("droidsansfallbackfull", "notosanssc", "gonotocurrent"));
     private static final String FONT_MANIFEST = "/fonts/manifest.tsv";
     private static final String FONT_RESOURCE_ROOT = "/fonts/";
     private static volatile Map<String, Face> BUNDLED_FACES;
@@ -622,6 +635,43 @@ public final class PdfFontEmbedder {
         return index;
     }
 
+    /**
+     * Open a bundled font resource from either the class path or the module path.
+     *
+     * <p>{@code Class.getResourceAsStream} searches only the caller's own module, so the
+     * manifest and faces in the separate {@code jpdfium-fonts} artifact stay invisible when
+     * the core runs as a named module. Try the context loader, this class's loader, and the
+     * system loader instead; on the module path the application loader sees the resources of
+     * the automatic {@code jpdfium-fonts} module.
+     */
+    static InputStream openBundledResource(String name) {
+        OpenedResource opened = findBundledResource(name, null);
+        return opened == null ? null : opened.stream();
+    }
+
+    static InputStream openBundledResource(String name, ClassLoader preferred) {
+        OpenedResource opened = findBundledResource(name, preferred);
+        return opened == null ? null : opened.stream();
+    }
+
+    private record OpenedResource(InputStream stream, ClassLoader loader) {}
+
+    private static OpenedResource findBundledResource(String name, ClassLoader preferred) {
+        String path = name.startsWith("/") ? name.substring(1) : name;
+        Set<ClassLoader> loaders = new LinkedHashSet<>();
+        if (preferred != null) loaders.add(preferred);
+        loaders.addAll(Arrays.asList(
+                Thread.currentThread().getContextClassLoader(),
+                PdfFontEmbedder.class.getClassLoader(),
+                ClassLoader.getSystemClassLoader()));
+        for (ClassLoader loader : loaders) {
+            if (loader == null) continue;
+            InputStream stream = loader.getResourceAsStream(path);
+            if (stream != null) return new OpenedResource(stream, loader);
+        }
+        return null;
+    }
+
     private static Map<String, Face> bundledFaces() {
         Map<String, Face> cached = BUNDLED_FACES;
         if (cached != null) return cached;
@@ -630,10 +680,11 @@ public final class PdfFontEmbedder {
             Map<String, Face> index = new HashMap<>();
             List<String> exactNames = new ArrayList<>();
             List<Face> faces = new ArrayList<>();
-            try (InputStream manifest = PdfFontEmbedder.class.getResourceAsStream(FONT_MANIFEST)) {
-                if (manifest == null) return Map.of();
-                try (BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(manifest, StandardCharsets.UTF_8))) {
+            OpenedResource manifest = findBundledResource(FONT_MANIFEST, null);
+            if (manifest == null) return Map.of();
+            try (InputStream manifestStream = manifest.stream();
+                    BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(manifestStream, StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         if (line.isBlank() || line.startsWith("#")) continue;
@@ -650,13 +701,13 @@ public final class PdfFontEmbedder {
                                 // Unknown durability is safer than failing the pack.
                             }
                         }
-                        Face face = new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, true, fsType);
+                        Face face = new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, 0, true,
+                                fsType, new WeakReference<>(manifest.loader()));
                         exactNames.add(postScriptName);
                         faces.add(face);
                         index.putIfAbsent(key(postScriptName), face);
                         index.putIfAbsent(exactKey(postScriptName), face);
                     }
-                }
             } catch (IOException ignored) {
                 // Do not cache a failed read; a later call can retry.
                 return Map.of();
@@ -753,8 +804,17 @@ public final class PdfFontEmbedder {
         return names;
     }
 
-    /** XZ dictionary cap in KiB: NotoSansSC uses 16 MiB, every other bundled face 1 MiB. */
+    /** XZ decoder cap in KiB: Droid Sans Fallback Full uses an 8 MiB dictionary, other faces 1 MiB. */
     private static final int XZ_DICT_LIMIT_KIB = 17 * 1024;
+
+    /** Load one bundled face the way embedding does, so the manifest test pins that path. */
+    static byte[] bundledProgram(String resource) throws IOException {
+        return program(new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, true, 0));
+    }
+
+    static byte[] bundledProgram(Face face) throws IOException {
+        return program(face);
+    }
 
     private static byte[] program(Face face) throws IOException {
         synchronized (PROGRAMS) {
@@ -763,13 +823,14 @@ public final class PdfFontEmbedder {
         }
         if (face.resource() != null) {
             byte[] data;
-            try (InputStream raw = PdfFontEmbedder.class.getResourceAsStream(face.resource())) {
+            ClassLoader preferred =
+                    face.resourceLoader() == null ? null : face.resourceLoader().get();
+            try (InputStream raw = openBundledResource(face.resource(), preferred)) {
                 if (raw == null) {
                     throw new IOException("bundled font resource is missing: " + face.resource());
                 }
-                // The limit is the dictionary size in KiB: each bundled file is
-                // compressed with a 64 MiB LZMA2 dictionary, so decompression
-                // transiently needs that much regardless of this cap.
+                // The cap is the decoder memory in KiB: Droid Sans Fallback Full
+                // uses an 8 MiB LZMA2 dictionary and other faces 1 MiB.
                 try (XZInputStream xz = new XZInputStream(raw, XZ_DICT_LIMIT_KIB)) {
                     data = xz.readNBytes(32 * 1024 * 1024 + 1);
                     if (data.length > 32 * 1024 * 1024) {

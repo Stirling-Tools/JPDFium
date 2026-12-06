@@ -192,7 +192,7 @@ class PdfFontEmbedderTest {
     void arialUnicodeResolvesToCjkCapableBundledFace(@TempDir Path empty) {
         PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose("ArialUnicodeMS", empty);
         assertTrue(status.resolved(), status.reason());
-        assertTrue(status.source().endsWith("NotoSansSC-Regular.ttf.xz"), status.toString());
+        assertTrue(status.source().endsWith("DroidSansFallbackFull.ttf.xz"), status.toString());
     }
 
     @Test
@@ -1060,7 +1060,7 @@ class PdfFontEmbedderTest {
 
         PdfFontEmbedder.FontStatus simSun = PdfFontEmbedder.diagnose("SimSun", empty);
         assertTrue(simSun.resolved(), simSun.reason());
-        assertTrue(simSun.source().endsWith("NotoSansSC-Regular.ttf.xz"), simSun.source());
+        assertTrue(simSun.source().endsWith("DroidSansFallbackFull.ttf.xz"), simSun.source());
 
         PdfFontEmbedder.FontStatus arabic = PdfFontEmbedder.diagnose("TraditionalArabic", empty);
         assertTrue(arabic.resolved(), arabic.reason());
@@ -1068,7 +1068,7 @@ class PdfFontEmbedderTest {
 
         PdfFontEmbedder.FontStatus fangSong = PdfFontEmbedder.diagnose("\u00b7\u00c2\u00cb\u00ce_GB2312", empty);
         assertTrue(fangSong.resolved(), fangSong.reason());
-        assertTrue(fangSong.source().endsWith("NotoSansSC-Regular.ttf.xz"), fangSong.source());
+        assertTrue(fangSong.source().endsWith("DroidSansFallbackFull.ttf.xz"), fangSong.source());
 
         PdfFontEmbedder.FontStatus swiss = PdfFontEmbedder.diagnose("SWISS_742_BOLD__TM_", empty);
         assertTrue(swiss.resolved(), swiss.reason());
@@ -1076,7 +1076,7 @@ class PdfFontEmbedderTest {
 
         PdfFontEmbedder.FontStatus goNoto = PdfFontEmbedder.diagnose("AGVOXM+GoNotoCurrent-Regular-Regular", empty);
         assertTrue(goNoto.resolved(), goNoto.reason());
-        assertTrue(goNoto.source().endsWith("NotoSansSC-Regular.ttf.xz"), goNoto.source());
+        assertTrue(goNoto.source().endsWith("DroidSansFallbackFull.ttf.xz"), goNoto.source());
     }
 
     @Test

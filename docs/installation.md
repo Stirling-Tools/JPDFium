@@ -15,6 +15,7 @@ Java 25 is the version JPDFium is built and tested against. Earlier releases are
 | Module | Purpose | Scope |
 |---|---|---|
 | `com.stirling:jpdfium` | The library. Pure Java, no native code of its own. | compile |
+| `com.stirling:jpdfium-fonts` | Optional deterministic fallback font pack for offline font embedding. Available from 1.3.4 (unreleased). | runtime |
 | `com.stirling:jpdfium-bom` | Bill of materials. Pins a consistent version across all modules below. | platform |
 | `com.stirling:jpdfium-natives-<platform>` | Prebuilt PDFium binaries for one platform. | runtime |
 | `com.stirling:jpdfium-vips` | Optional libvips image codec for additional formats. | runtime |
@@ -89,6 +90,36 @@ Every artifact is published for `x64` and `arm64`.
 | Windows | `jpdfium-natives-windows-x64`, `jpdfium-natives-windows-arm64` |
 
 Every coordinate uses the `com.stirling` group. The optional libvips modules insert `vips`, for example `com.stirling:jpdfium-natives-vips-linux-x64`.
+
+### Bundled fallback fonts
+
+`com.stirling:jpdfium-fonts` is optional. It carries the bundled metric-compatible fallback faces used by `PdfFontEmbedder` when a document is missing fonts and no matching system font is installed. Without it, embedding still uses installed system fonts; offline containers may have no suitable fallback.
+
+On the module path, a named application that requires only `stirling.software.jpdfium`
+does not automatically resolve the resource-only `jpdfium-fonts` automatic module. Add
+`--add-modules stirling.software.jpdfium.fonts` (or an explicit requirement) when relying
+on the bundled pack.
+
+The module first ships in 1.3.4, which is unreleased. The published 1.3.3 BOM and POMs do not manage it, so add it with an explicit version. When a release BOM manages the module, the version can be omitted.
+
+Gradle:
+
+```kotlin
+dependencies {
+    runtimeOnly("com.stirling:jpdfium-fonts:1.3.4")
+}
+```
+
+Maven:
+
+```xml
+<dependency>
+    <groupId>com.stirling</groupId>
+    <artifactId>jpdfium-fonts</artifactId>
+    <version>1.3.4</version>
+    <scope>runtime</scope>
+</dependency>
+```
 
 The musl modules are experimental. They are packaged only when the Alpine PDFium prebuild is available, so a release can publish them without libraries, and loading then fails with `NativeNotFoundException`. Use a glibc base image, or build the natives yourself as described in the [contributing guide](../CONTRIBUTING.md).
 
