@@ -3,17 +3,54 @@
 #include <fpdf_text.h>
 #include <fpdfview.h>
 
+#include <algorithm>
 #include <bit>
+#include <charconv>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <sstream>
+#include <memory>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <vector>
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+
+// Append JSON scalars without std::ostringstream, which formats through the
+// locale facet and allocates on every value.
+static void appendJsonInt(std::string& out, int value) {
+    char buf[16];
+    auto result = std::to_chars(buf, buf + sizeof(buf), value);
+    out.append(buf, result.ptr);
+}
+
+// Cursor variants write into a caller-sized stack buffer, so a char costs
+// one string append instead of about thirteen.
+template <size_t N>
+static char* putJsonLit(char* cur, const char (&lit)[N]) {
+    std::memcpy(cur, lit, N - 1);
+    return cur + N - 1;
+}
+
+static char* putJsonInt(char* cur, char* end, int value) {
+    auto result = std::to_chars(cur, end, value);
+    return result.ec == std::errc() ? result.ptr : cur;
+}
+
+static char* putJsonUint(char* cur, char* end, unsigned value) {
+    auto result = std::to_chars(cur, end, value);
+    return result.ec == std::errc() ? result.ptr : cur;
+}
+
+static char* putJsonDouble(char* cur, char* end, double value) {
+    // Precision 6 general format matches the previous "%g" output.
+    auto result = std::to_chars(cur, end, value, std::chars_format::general, 6);
+    if (result.ec == std::errc()) return result.ptr;
+    int n = std::snprintf(cur, static_cast<size_t>(end - cur), "%g", value);
+    return n > 0 ? cur + n : cur;
+}
 
 // UTF-8 -> UTF-16LE for FPDFText_FindStart (PDFium expects UTF-16LE, not wchar_t).
 // Truncated sequences yield U+FFFD instead of reading past the terminator: a
@@ -91,44 +128,64 @@ static std::vector<uint16_t> utf8_to_utf16le(const char* utf8) {
 int32_t jpdfium_text_get_char_positions(int64_t page, char** json) {
     try {
         PageWrapper* pw = decodePage(page);
-        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-        if (!json) return JPDFIUM_ERR_INVALID;
+        if (!pw || !pw->page || !json) return JPDFIUM_ERR_INVALID;
 
         UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_NATIVE;
 
         int count = FPDFText_CountChars(tp.get());
-        std::ostringstream os;
-        os << '[';
+        std::string out;
+        out.reserve(static_cast<size_t>(count > 0 ? count : 0) * 112 + 2);
+        out.push_back('[');
         bool first = true;
 
         for (int i = 0; i < count; ++i) {
             unsigned int uni = FPDFText_GetUnicode(tp.get(), i);
             if (uni == 0) continue;
 
-            double l, r, b, t;
+            double l = 0, r = 0, b = 0, t = 0;
             if (!FPDFText_GetCharBox(tp.get(), i, &l, &r, &b, &t)) {
                 l = r = b = t = 0.0;
             }
 
-            double ox, oy;
+            double ox = l, oy = b;
             if (!FPDFText_GetCharOrigin(tp.get(), i, &ox, &oy)) {
                 ox = l;
                 oy = b;
             }
 
-            if (!first) os << ',';
+            // Worst case is about 150 bytes: keys, two ints and five
+            // precision-6 doubles at 16 bytes each.
+            char tmp[192];
+            char* cur = tmp;
+            char* const tmpEnd = tmp + sizeof(tmp);
+            if (!first) out.push_back(',');
             first = false;
-            os << "{\"i\":" << i << ",\"u\":" << uni << ",\"ox\":" << ox << ",\"oy\":" << oy
-               << ",\"l\":" << l << ",\"r\":" << r << ",\"b\":" << b << ",\"t\":" << t << '}';
+            cur = putJsonLit(cur, "{\"i\":");
+            cur = putJsonInt(cur, tmpEnd, i);
+            cur = putJsonLit(cur, ",\"u\":");
+            cur = putJsonUint(cur, tmpEnd, uni);
+            cur = putJsonLit(cur, ",\"ox\":");
+            cur = putJsonDouble(cur, tmpEnd, ox);
+            cur = putJsonLit(cur, ",\"oy\":");
+            cur = putJsonDouble(cur, tmpEnd, oy);
+            cur = putJsonLit(cur, ",\"l\":");
+            cur = putJsonDouble(cur, tmpEnd, l);
+            cur = putJsonLit(cur, ",\"r\":");
+            cur = putJsonDouble(cur, tmpEnd, r);
+            cur = putJsonLit(cur, ",\"b\":");
+            cur = putJsonDouble(cur, tmpEnd, b);
+            cur = putJsonLit(cur, ",\"t\":");
+            cur = putJsonDouble(cur, tmpEnd, t);
+            *cur++ = '}';
+            out.append(tmp, static_cast<size_t>(cur - tmp));
         }
-        os << ']';
+        out.push_back(']');
 
-        std::string s = os.str();
-        char* out = static_cast<char*>(malloc(s.size() + 1));
-        if (!out) return JPDFIUM_ERR_NATIVE;
-        memcpy(out, s.c_str(), s.size() + 1);
-        *json = out;
+        char* raw = static_cast<char*>(malloc(out.size() + 1));
+        if (!raw) return JPDFIUM_ERR_NATIVE;
+        memcpy(raw, out.c_str(), out.size() + 1);
+        *json = raw;
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -141,18 +198,15 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
         PageWrapper* pw = decodePage(page);
         // decodePage() rejects a stale page (one whose document was freed and
         // replaced) instead of letting the caller dereference freed PDFium state.
-        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-        if (!json) return JPDFIUM_ERR_INVALID;
-        // Validate the out-pointer before doing any work: it is dereferenced on
-        // the way out, so a null value would be a crash, not an error return.
-        if (!json) return JPDFIUM_ERR_INVALID;
+        if (!pw || !pw->page || !json) return JPDFIUM_ERR_INVALID;
 
         UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_NATIVE;
 
         int count = FPDFText_CountChars(tp.get());
-        std::ostringstream os;
-        os << '[';
+        std::string out;
+        out.reserve(static_cast<size_t>(count > 0 ? count : 0) * 96 + 2);
+        out.push_back('[');
         bool first = true;
 
         char fontbuf[256];
@@ -174,23 +228,41 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
             FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
             float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
 
-            if (!first) os << ',';
+            // Worst case is about 660 bytes: 510 of escaped font name plus
+            // keys and numbers.
+            char tmp[768];
+            char* cur = tmp;
+            char* const tmpEnd = tmp + sizeof(tmp);
+            if (!first) out.push_back(',');
             first = false;
-            os << "{\"i\":" << i << ",\"u\":" << uni << ",\"x\":" << l << ",\"y\":" << b
-               << ",\"w\":" << (r - l) << ",\"h\":" << (t - b) << ",\"font\":\"";
-            for (char c : std::string(fontbuf)) {
-                if (c == '"' || c == '\\') os << '\\';
-                os << c;
+            cur = putJsonLit(cur, "{\"i\":");
+            cur = putJsonInt(cur, tmpEnd, i);
+            cur = putJsonLit(cur, ",\"u\":");
+            cur = putJsonUint(cur, tmpEnd, uni);
+            cur = putJsonLit(cur, ",\"x\":");
+            cur = putJsonDouble(cur, tmpEnd, l);
+            cur = putJsonLit(cur, ",\"y\":");
+            cur = putJsonDouble(cur, tmpEnd, b);
+            cur = putJsonLit(cur, ",\"w\":");
+            cur = putJsonDouble(cur, tmpEnd, r - l);
+            cur = putJsonLit(cur, ",\"h\":");
+            cur = putJsonDouble(cur, tmpEnd, t - b);
+            cur = putJsonLit(cur, ",\"font\":\"");
+            for (const char* c = fontbuf; *c; ++c) {
+                if (*c == '"' || *c == '\\') *cur++ = '\\';
+                *cur++ = *c;
             }
-            os << "\",\"size\":" << size << '}';
+            cur = putJsonLit(cur, "\",\"size\":");
+            cur = putJsonDouble(cur, tmpEnd, static_cast<double>(size));
+            *cur++ = '}';
+            out.append(tmp, static_cast<size_t>(cur - tmp));
         }
-        os << ']';
+        out.push_back(']');
 
-        std::string s = os.str();
-        char* out = static_cast<char*>(malloc(s.size() + 1));
-        if (!out) return JPDFIUM_ERR_NATIVE;
-        memcpy(out, s.c_str(), s.size() + 1);
-        *json = out;
+        char* raw = static_cast<char*>(malloc(out.size() + 1));
+        if (!raw) return JPDFIUM_ERR_NATIVE;
+        memcpy(raw, out.c_str(), out.size() + 1);
+        *json = raw;
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -206,16 +278,14 @@ static_assert(std::endian::native == std::endian::little,
 constexpr int64_t kPackedRecordBytes = 32;
 constexpr int64_t kPackedMaxBytes = std::numeric_limits<int32_t>::max();
 
-void appendI32(std::vector<uint8_t>& out, int32_t v) {
-    uint8_t b[4];
-    std::memcpy(b, &v, 4);
-    out.insert(out.end(), b, b + 4);
+void writeI32(uint8_t*& cursor, int32_t value) {
+    std::memcpy(cursor, &value, 4);
+    cursor += 4;
 }
 
-void appendF32(std::vector<uint8_t>& out, float v) {
-    uint8_t b[4];
-    std::memcpy(b, &v, 4);
-    out.insert(out.end(), b, b + 4);
+void writeF32(uint8_t*& cursor, float value) {
+    std::memcpy(cursor, &value, 4);
+    cursor += 4;
 }
 
 }  // namespace
@@ -223,21 +293,25 @@ void appendF32(std::vector<uint8_t>& out, float v) {
 int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len) {
     try {
         PageWrapper* pw = decodePage(page);
-        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-        if (!data || !len) return JPDFIUM_ERR_INVALID;
+        if (!pw || !pw->page || !data || !len) return JPDFIUM_ERR_INVALID;
 
         UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_NATIVE;
 
         int count = FPDFText_CountChars(tp.get());
-        if (8 + static_cast<int64_t>(count > 0 ? count : 0) * kPackedRecordBytes >
-            kPackedMaxBytes) {
-            return JPDFIUM_ERR_TOO_LARGE;
-        }
-        std::vector<uint8_t> records;
-        records.reserve(static_cast<size_t>(count > 0 ? count : 0) * kPackedRecordBytes);
-        std::unordered_map<std::string, int32_t> fontIds;
+        int64_t recordCapacity =
+            8 + static_cast<int64_t>(count > 0 ? count : 0) * kPackedRecordBytes;
+        if (recordCapacity > kPackedMaxBytes) return JPDFIUM_ERR_TOO_LARGE;
+
+        auto* raw = static_cast<uint8_t*>(malloc(static_cast<size_t>(recordCapacity)));
+        if (!raw) return JPDFIUM_ERR_NATIVE;
+        // Freed on every return path below, including a throw from the
+        // font-table allocations.
+        std::unique_ptr<uint8_t, void (*)(void*)> buf(raw, &free);
+
+        uint8_t* cursor = buf.get() + 8;
         std::vector<std::string> fonts;
+        int32_t lastFontId = -1;
         int32_t emitted = 0;
 
         char fontbuf[256];
@@ -254,44 +328,63 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
             fontbuf[sizeof(fontbuf) - 1] = '\0';
             float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
 
-            auto [it, inserted] = fontIds.try_emplace(fontbuf, static_cast<int32_t>(fonts.size()));
-            if (inserted) fonts.emplace_back(fontbuf);
+            // Fonts repeat across long runs and pages hold few distinct
+            // fonts, so a last-font check plus linear scan beats a hash
+            // map keyed by per-character strings.
+            const std::string_view fontName(fontbuf);
+            int32_t fontId = lastFontId;
+            if (fontId < 0 || fontName != fonts[static_cast<size_t>(fontId)]) {
+                fontId = -1;
+                auto it = std::ranges::find(fonts, fontName);
+                if (it != fonts.end()) {
+                    fontId = static_cast<int32_t>(it - fonts.begin());
+                }
+                if (fontId < 0) {
+                    fontId = static_cast<int32_t>(fonts.size());
+                    fonts.emplace_back(fontName);
+                }
+                lastFontId = fontId;
+            }
 
-            appendI32(records, i);
-            appendI32(records, static_cast<int32_t>(uni));
-            appendF32(records, static_cast<float>(l));
-            appendF32(records, static_cast<float>(b));
-            appendF32(records, static_cast<float>(r - l));
-            appendF32(records, static_cast<float>(t - b));
-            appendF32(records, size);
-            appendI32(records, it->second);
+            writeI32(cursor, i);
+            writeI32(cursor, static_cast<int32_t>(uni));
+            writeF32(cursor, static_cast<float>(l));
+            writeF32(cursor, static_cast<float>(b));
+            writeF32(cursor, static_cast<float>(r - l));
+            writeF32(cursor, static_cast<float>(t - b));
+            writeF32(cursor, size);
+            writeI32(cursor, fontId);
             ++emitted;
         }
 
-        int64_t total = 8 + static_cast<int64_t>(records.size());
+        int64_t total = static_cast<int64_t>(cursor - buf.get());
         for (const std::string& f : fonts) total += 4 + static_cast<int64_t>(f.size());
         if (total > kPackedMaxBytes) return JPDFIUM_ERR_TOO_LARGE;
+        if (total > recordCapacity) {
+            // release() first: realloc may move the block, and reset() would
+            // free the stale pointer a second time.
+            uint8_t* released = buf.release();
+            auto* grown = static_cast<uint8_t*>(realloc(released, static_cast<size_t>(total)));
+            if (!grown) {
+                free(released);
+                return JPDFIUM_ERR_NATIVE;
+            }
+            buf.reset(grown);
+        }
 
-        std::vector<uint8_t> header;
-        appendI32(header, emitted);
-        appendI32(header, static_cast<int32_t>(fonts.size()));
-        auto* buf = static_cast<uint8_t*>(malloc(static_cast<size_t>(total)));
-        if (!buf) return JPDFIUM_ERR_NATIVE;
-        uint8_t* cursor = buf;
-        std::memcpy(cursor, header.data(), header.size());
-        cursor += header.size();
-        if (!records.empty()) std::memcpy(cursor, records.data(), records.size());
-        cursor += records.size();
+        uint8_t* header = buf.get();
+        writeI32(header, emitted);
+        writeI32(header, static_cast<int32_t>(fonts.size()));
+        cursor = buf.get() + 8 + static_cast<int64_t>(emitted) * kPackedRecordBytes;
         for (const std::string& f : fonts) {
-            int32_t length = static_cast<int32_t>(f.size());
-            std::memcpy(cursor, &length, 4);
-            cursor += 4;
+            writeI32(cursor, static_cast<int32_t>(f.size()));
             std::memcpy(cursor, f.data(), f.size());
             cursor += f.size();
         }
-        *data = buf;
+        *data = buf.release();
         *len = total;
         return JPDFIUM_OK;
+
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
@@ -311,26 +404,28 @@ int32_t jpdfium_text_find(int64_t page, const char* query, char** json) {
         UniqueSch sch(
             FPDFText_FindStart(tp.get(), reinterpret_cast<FPDF_WIDESTRING>(wq.data()), 0, 0));
 
-        std::ostringstream os;
-        os << '[';
+        std::string out("[");
         bool first = true;
         while (sch && FPDFText_FindNext(sch.get())) {
-            int start = FPDFText_GetSchResultIndex(sch.get());
-            int cnt = FPDFText_GetSchCount(sch.get());
-            if (!first) os << ',';
+            int matchStart = FPDFText_GetSchResultIndex(sch.get());
+            int matchLen = FPDFText_GetSchCount(sch.get());
+            if (!first) out.push_back(',');
             first = false;
-            os << "{\"start\":" << start << ",\"len\":" << cnt << '}';
+            out += "{\"start\":";
+            appendJsonInt(out, matchStart);
+            out += ",\"len\":";
+            appendJsonInt(out, matchLen);
+            out.push_back('}');
         }
-        os << ']';
+        out.push_back(']');
 
         // sch and tp release themselves; the search handle must go first, so it
         // is declared after the text page and destroyed before it.
 
-        std::string s = os.str();
-        char* out = static_cast<char*>(malloc(s.size() + 1));
-        if (!out) return JPDFIUM_ERR_NATIVE;
-        memcpy(out, s.c_str(), s.size() + 1);
-        *json = out;
+        char* raw = static_cast<char*>(malloc(out.size() + 1));
+        if (!raw) return JPDFIUM_ERR_NATIVE;
+        memcpy(raw, out.c_str(), out.size() + 1);
+        *json = raw;
         return JPDFIUM_OK;
 
     } catch (...) {

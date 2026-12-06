@@ -26,6 +26,12 @@ thread_local! {
     /// Reused encoding buffer. JPEG output is copied into a libc allocation
     /// for the C ABI, but the scratch Vec keeps its capacity between images.
     static CMYK_JPEG_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+
+    /// Reused shaping buffer. `Buffer::clear` keeps the glyph and position
+    /// vectors' capacity, so repeated runs do not reallocate them. Borrowed
+    /// with `try_borrow_mut`: a re-entrant shape on this thread fails with
+    /// an error code instead of panicking across the C ABI.
+    static SHAPE_BUFFER: RefCell<HarfBuffer> = RefCell::new(HarfBuffer::new());
 }
 
 use fast_image_resize as fir;
@@ -1137,18 +1143,19 @@ fn checked_shape(result: Result<(), harfrust::ShapeError>, buffer: &HarfBuffer) 
     Ok(())
 }
 
-/// Shape one UTF-8 run with harfrust.
+/// Shape one UTF-8 run with harfrust using the thread-local scratch buffer.
 ///
 /// # Safety
 ///
 /// `font_data` must point to `font_len` readable bytes and `utf8_text` must be
 /// a NUL-terminated string, both valid for the duration of the call.
-unsafe fn shape_utf8(
+unsafe fn with_shaped_utf8<R>(
     font_data: *const u8,
     font_len: i64,
     utf8_text: *const c_char,
     font_size: f32,
-) -> Result<HarfBuffer, i32> {
+    use_buffer: impl FnOnce(&HarfBuffer) -> R,
+) -> Result<R, i32> {
     if font_data.is_null() || font_len <= 0 || utf8_text.is_null() || !font_size.is_finite() {
         return Err(JPDFIUM_ERR_INVALID);
     }
@@ -1173,15 +1180,20 @@ unsafe fn shape_utf8(
 
     let text = unsafe { CStr::from_ptr(utf8_text) }.to_bytes();
     let text = String::from_utf8_lossy(text);
-    let mut buffer = HarfBuffer::new();
-    buffer.push_str(text.as_ref());
-    buffer.set_language(shaping_language());
-    buffer.guess_segment_properties();
-    checked_shape(
-        harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
-        &buffer,
-    )?;
-    Ok(buffer)
+    SHAPE_BUFFER.with(|cell| {
+        let Ok(mut buffer) = cell.try_borrow_mut() else {
+            return Err(JPDFIUM_ERR_NATIVE);
+        };
+        buffer.clear();
+        buffer.push_str(text.as_ref());
+        buffer.set_language(shaping_language());
+        buffer.guess_segment_properties();
+        checked_shape(
+            harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
+            &buffer,
+        )?;
+        Ok(use_buffer(&buffer))
+    })
 }
 
 /// Shape a UTF-8 run and return the JSON glyph array consumed by the bridge.
@@ -1198,28 +1210,37 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape(
     utf8_text: *const c_char,
     font_size: f32,
 ) -> *mut c_char {
-    let Ok(buffer) = (unsafe { shape_utf8(font_data, font_len, utf8_text, font_size) }) else {
-        return std::ptr::null_mut();
+    let result = unsafe {
+        with_shaped_utf8(font_data, font_len, utf8_text, font_size, |buffer| {
+            let infos = buffer.glyph_infos();
+            let positions = buffer.glyph_positions();
+            // One preallocated string avoids a temporary allocation per
+            // glyph; this was ~15-20% of the Latin shaping call.
+            let mut json = String::with_capacity(infos.len() * 64 + 2);
+            json.push('[');
+            for (i, (info, pos)) in infos.iter().zip(positions).enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                let _ = write!(
+                    json,
+                    "{{\"g\":{},\"ax\":{},\"ay\":{},\"dx\":{},\"dy\":{},\"cluster\":{}}}",
+                    info.glyph_id,
+                    pos.x_advance,
+                    pos.y_advance,
+                    pos.x_offset,
+                    pos.y_offset,
+                    info.cluster
+                );
+            }
+            json.push(']');
+            malloc_cstring(&json)
+        })
     };
-
-    let infos = buffer.glyph_infos();
-    let positions = buffer.glyph_positions();
-    // One preallocated string avoids a temporary allocation per glyph; this
-    // was ~15-20% of the Latin shaping call.
-    let mut json = String::with_capacity(infos.len() * 64 + 2);
-    json.push('[');
-    for (i, (info, pos)) in infos.iter().zip(positions).enumerate() {
-        if i > 0 {
-            json.push(',');
-        }
-        let _ = write!(
-            json,
-            "{{\"g\":{},\"ax\":{},\"ay\":{},\"dx\":{},\"dy\":{},\"cluster\":{}}}",
-            info.glyph_id, pos.x_advance, pos.y_advance, pos.x_offset, pos.y_offset, info.cluster
-        );
+    match result {
+        Ok(ptr) => ptr,
+        Err(_) => std::ptr::null_mut(),
     }
-    json.push(']');
-    malloc_cstring(&json)
 }
 
 /// One glyph in the packed ABI. The layout matches `jpdfium_shaped_glyph` in
@@ -1259,10 +1280,24 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
         *count = 0;
     }
 
-    let buffer = match unsafe { shape_utf8(font_data, font_len, utf8_text, font_size) } {
-        Ok(buffer) => buffer,
-        Err(code) => return code,
+    let result = unsafe {
+        with_shaped_utf8(font_data, font_len, utf8_text, font_size, |buffer| {
+            pack_shaped_glyphs(buffer, out, count)
+        })
     };
+    result.unwrap_or_else(|code| code)
+}
+
+/// Copy a shaped buffer into a libc allocation for the packed FFI.
+///
+/// # Safety
+///
+/// `out` and `count` must be writable for one pointer/int respectively.
+unsafe fn pack_shaped_glyphs(
+    buffer: &HarfBuffer,
+    out: *mut *mut JpdfiumShapedGlyph,
+    count: *mut i32,
+) -> i32 {
     let infos = buffer.glyph_infos();
     let positions = buffer.glyph_positions();
     let Ok(glyph_count) = i32::try_from(infos.len()) else {
@@ -1340,23 +1375,28 @@ pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
         return JPDFIUM_ERR_INVALID;
     }
     let shaper = HarfShaperFont::new(&font);
-    let mut buffer = HarfBuffer::new();
-    buffer.set_direction(harfrust::Direction::LeftToRight);
-    buffer.set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
-    buffer.set_language(shaping_language());
-    buffer.push_codepoints(cps);
-    if checked_shape(
-        harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
-        &buffer,
-    )
-    .is_err()
-    {
-        return JPDFIUM_ERR_NATIVE;
-    }
 
-    let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
-    fill_cluster_starts(cps.len(), buffer.glyph_infos(), slots);
-    count
+    SHAPE_BUFFER.with(|cell| {
+        let Ok(mut buffer) = cell.try_borrow_mut() else {
+            return JPDFIUM_ERR_NATIVE;
+        };
+        buffer.clear();
+        buffer.set_direction(harfrust::Direction::LeftToRight);
+        buffer.set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
+        buffer.push_codepoints(cps);
+        buffer.set_language(shaping_language());
+        if checked_shape(
+            harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
+            &buffer,
+        )
+        .is_err()
+        {
+            return JPDFIUM_ERR_NATIVE;
+        }
+        let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
+        fill_cluster_starts(cps.len(), buffer.glyph_infos(), slots);
+        count
+    })
 }
 
 /// Reset `slots` to identity and then extend each glyph's cluster over the
