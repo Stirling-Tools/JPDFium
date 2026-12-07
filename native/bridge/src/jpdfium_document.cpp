@@ -706,8 +706,6 @@ int32_t jpdfium_doc_save(int64_t doc, const char* path) {
     return jpdfium_doc_save_to_file(doc, path, 0, nullptr);
 }
 
-constexpr size_t kMaxBufferedSaveBytes = 256u * 1024u * 1024u;
-
 int32_t jpdfium_doc_save_bytes(int64_t doc, uint8_t** data, int64_t* len) {
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
@@ -887,20 +885,15 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
     if (!nupDoc) return JPDFIUM_ERR_NATIVE;
 
     struct BufWriter : FPDF_FILEWRITE {
-        // A damaged document can expand to an unbounded stream during save.
-        // Keep the in-memory form bounded; callers that need more use the
-        // file-backed save with an explicit max_bytes budget.
         std::vector<uint8_t> buf;
         bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
-            if (size > kMaxBufferedSaveBytes || bw->buf.size() > kMaxBufferedSaveBytes - size) {
+            if (!inMemorySaveFits(bw->buf.size(), size)) {
                 bw->overflowed = true;
                 return 0;
             }
             try {
-                if (size > kMaxBufferedSaveBytes || bw->buf.size() > kMaxBufferedSaveBytes - size)
-                    return 0;
                 auto* src = static_cast<const uint8_t*>(data);
                 bw->buf.insert(bw->buf.end(), src, src + size);
                 return 1;

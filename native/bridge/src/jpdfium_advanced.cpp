@@ -802,22 +802,19 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 
 #include "jpdfium_qpdf_writer_lock.h"
 
-// Bound the byte buffer used by FPDF_SaveAsCopy. A malformed document can
-// expand far beyond its input size; rejecting the save keeps fuzzing and
-// in-process callers from buffering unbounded output.
-constexpr size_t kMaxBufferedFpdfSaveBytes = 256u * 1024u * 1024u;
-
-// Save an FPDF_DOCUMENT to a byte vector.
-static bool qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
+// Save an FPDF_DOCUMENT to a byte vector. Returns JPDFIUM_ERR_TOO_LARGE when the
+// output would pass kMaxInMemorySaveBytes, JPDFIUM_ERR_IO for any other failure.
+static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct BufWriter : FPDF_FILEWRITE {
         std::vector<uint8_t>* buf;
+        bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
+            if (!inMemorySaveFits(bw->buf->size(), size)) {
+                bw->overflowed = true;
+                return 0;
+            }
             try {
-                if (size > kMaxBufferedFpdfSaveBytes ||
-                    bw->buf->size() > kMaxBufferedFpdfSaveBytes - size) {
-                    return 0;
-                }
                 const auto* src = static_cast<const uint8_t*>(data);
                 bw->buf->insert(bw->buf->end(), src, src + size);
                 return 1;
@@ -829,7 +826,9 @@ static bool qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     bw.version = 1;
     bw.WriteBlock = BufWriter::Write;
     bw.buf = &out;
-    return FPDF_SaveAsCopy(doc, &bw, FPDF_NO_INCREMENTAL) != 0;
+    const bool ok = FPDF_SaveAsCopy(doc, &bw, FPDF_NO_INCREMENTAL) != 0;
+    if (bw.overflowed) return JPDFIUM_ERR_TOO_LARGE;
+    return ok ? JPDFIUM_OK : JPDFIUM_ERR_IO;
 }
 
 // Write a QPDF document to a byte vector.
@@ -912,7 +911,7 @@ int32_t jpdfium_metadata_strip(int64_t doc, const char** keys, int32_t key_count
     if (!w || !w->core->doc || !keys || key_count <= 0) return JPDFIUM_ERR_INVALID;
 
     std::vector<uint8_t> pdfBytes;
-    if (!qpdf_save_fpdf(w->core->doc, pdfBytes)) return JPDFIUM_ERR_IO;
+    if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdfBytes); rc != JPDFIUM_OK) return rc;
 
     try {
         QPDF pdf;
@@ -943,7 +942,7 @@ int32_t jpdfium_metadata_strip_all(int64_t doc) {
     if (!w || !w->core->doc) return JPDFIUM_ERR_INVALID;
 
     std::vector<uint8_t> pdfBytes;
-    if (!qpdf_save_fpdf(w->core->doc, pdfBytes)) return JPDFIUM_ERR_IO;
+    if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdfBytes); rc != JPDFIUM_OK) return rc;
 
     try {
         QPDF pdf;
@@ -970,7 +969,7 @@ int32_t jpdfium_strip_fonts(int64_t doc, int32_t* fonts_removed) {
     if (!w || !w->core->doc || !fonts_removed) return JPDFIUM_ERR_INVALID;
 
     std::vector<uint8_t> pdfBytes;
-    if (!qpdf_save_fpdf(w->core->doc, pdfBytes)) return JPDFIUM_ERR_IO;
+    if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdfBytes); rc != JPDFIUM_OK) return rc;
 
     try {
         QPDF pdf;

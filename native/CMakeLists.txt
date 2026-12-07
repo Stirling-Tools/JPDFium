@@ -1023,6 +1023,11 @@ if(JPDFIUM_BUILD_FUZZERS)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "JPDFIUM_BUILD_FUZZERS requires Clang (-fsanitize=fuzzer)")
     endif()
+    # The libFuzzer convention for fuzz-only limits; the bridge uses it to
+    # shrink kMaxInMemorySaveBytes under the fuzzer's RSS limit.
+    if(JPDFIUM_USE_PDFIUM)
+        target_compile_definitions(jpdfium PRIVATE FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
+    endif()
     add_executable(jpdfium_fuzz bridge/fuzz/jpdfium_fuzz.cpp)
     target_include_directories(jpdfium_fuzz PRIVATE bridge/include)
     target_compile_options(jpdfium_fuzz PRIVATE -fsanitize=fuzzer,address,undefined

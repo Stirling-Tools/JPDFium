@@ -781,15 +781,13 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
 #ifdef JPDFIUM_HAS_QPDF
 namespace {
 
-constexpr size_t kMaxGuardSaveBytes = 256u * 1024u * 1024u;
-
 bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct Writer : FPDF_FILEWRITE {
         std::vector<uint8_t>* out;
         bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* writer = static_cast<Writer*>(self);
-            if (size > kMaxGuardSaveBytes || writer->out->size() > kMaxGuardSaveBytes - size) {
+            if (!inMemorySaveFits(writer->out->size(), size)) {
                 writer->overflowed = true;
                 return 0;
             }

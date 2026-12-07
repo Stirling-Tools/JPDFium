@@ -75,6 +75,22 @@ struct RedactZone {
 // page's ParentTree array without bound at save time.
 constexpr int kMaxRedactionCoverMcid = 1 << 16;
 
+// Largest serialized document an in-memory FPDF save may buffer. Reloading the
+// bytes goes through FPDF_LoadMemDocument, which takes an int length, and bytes
+// returned to Java land in a byte[], so nothing larger than INT32_MAX is usable.
+// Fuzz builds cap lower so a single input cannot exhaust the fuzzer's RSS limit.
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+constexpr size_t kMaxInMemorySaveBytes = 256u * 1024u * 1024u;  // 256 MiB
+#else
+constexpr size_t kMaxInMemorySaveBytes = static_cast<size_t>(INT32_MAX);
+#endif
+
+// Overflow-safe: true when appending `more` bytes to `buffered` stays within
+// kMaxInMemorySaveBytes.
+constexpr bool inMemorySaveFits(size_t buffered, size_t more) {
+    return more <= kMaxInMemorySaveBytes && buffered <= kMaxInMemorySaveBytes - more;
+}
+
 struct RedactionCoverTag {
     int mcid = -1;
     int anchorMcid = -1;
