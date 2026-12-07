@@ -16,4 +16,4 @@
 # bumping this pin when EmbedPDF's fork HEAD moves. Review release notes and
 # merge when you want the new version to take effect.
 
-pdfium-20261130-a0b1daa
+pdfium-20261207-d70edea
