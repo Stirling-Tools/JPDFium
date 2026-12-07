@@ -329,15 +329,23 @@ public final class PdfImageIO {
             throw new IllegalArgumentException("images must not be empty");
         }
         int maxWidth = 0;
-        int totalHeight = 0;
+        long totalHeight = 0;
         for (BufferedImage img : images) {
             if (img != null) {
                 maxWidth = Math.max(maxWidth, img.getWidth());
                 totalHeight += img.getHeight();
             }
         }
-        if (maxWidth <= 0 || totalHeight <= 0) {
-            throw new IllegalArgumentException("Combined image dimensions must be greater than zero");
+        if (maxWidth <= 0 || totalHeight <= 0 || totalHeight > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Combined image dimensions must be greater than zero and fit in an int");
+        }
+        long pixelLimit = ImageCodecs.MAX_IMAGE_PIXELS > 0
+                ? ImageCodecs.MAX_IMAGE_PIXELS
+                : 512L * 1024 * 1024;
+        long combinedPixels = (long) maxWidth * totalHeight;
+        if (combinedPixels > pixelLimit) {
+            throw new IllegalArgumentException("Combined image dimensions " + maxWidth + "x" + totalHeight
+                    + " (" + combinedPixels + " pixels) exceed jpdfium.image.max_pixels=" + pixelLimit);
         }
 
         int targetType;
@@ -349,12 +357,12 @@ public final class PdfImageIO {
             targetType = BufferedImage.TYPE_INT_RGB;
         }
 
-        BufferedImage combined = new BufferedImage(maxWidth, totalHeight, targetType);
+        BufferedImage combined = new BufferedImage(maxWidth, (int) totalHeight, targetType);
         Graphics2D g = combined.createGraphics();
         try {
             if (!transparent && targetType != BufferedImage.TYPE_INT_ARGB) {
                 g.setColor(Color.WHITE);
-                g.fillRect(0, 0, maxWidth, totalHeight);
+                g.fillRect(0, 0, maxWidth, (int) totalHeight);
             }
             int currentY = 0;
             for (BufferedImage img : images) {
