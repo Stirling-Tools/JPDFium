@@ -520,20 +520,20 @@ JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** pat
                                                    int32_t pattern_count, int32_t* fields_redacted);
 
 // Strip specific /Info dictionary entries by key (e.g., "Author", "Creator", "Producer").
-// The document is serialized in memory; outputs above 256 MiB fail with
-// JPDFIUM_ERR_IO. Use the file-backed save path and strip the parsed file when
-// larger documents must be supported.
+// The document is serialized and reloaded in memory, so it must stay within
+// INT32_MAX bytes; larger documents fail with JPDFIUM_ERR_TOO_LARGE.
+// jpdfium_qpdf_set_docinfo_file edits /Info on a file without that limit.
 JPDFIUM_EXPORT int32_t jpdfium_metadata_strip(int64_t doc, const char** keys, int32_t key_count);
 
 // Strip ALL metadata from the document: /Info dictionary + XMP stream + /MarkInfo.
 // The nuclear option for metadata-clean redaction.
-// In-memory output is limited to 256 MiB (JPDFIUM_ERR_IO above that).
+// Serialized in memory: JPDFIUM_ERR_TOO_LARGE above INT32_MAX bytes.
 JPDFIUM_EXPORT int32_t jpdfium_metadata_strip_all(int64_t doc);
 
 // Strip embedded font resources from all pages using qpdf resource dictionary manipulation.
 // Removes /Font from each page's /Resources dict and garbage-collects orphaned font streams.
 // Returns the number of font entries removed via *fonts_removed.
-// In-memory output is limited to 256 MiB (JPDFIUM_ERR_IO above that).
+// Serialized in memory: JPDFIUM_ERR_TOO_LARGE above INT32_MAX bytes.
 JPDFIUM_EXPORT int32_t jpdfium_strip_fonts(int64_t doc, int32_t* fonts_removed);
 
 // ICU4C Text Processing
@@ -976,9 +976,9 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfx_prepare_file(const char* in_path, const char
 // Create an N-up layout from a source document.
 // srcDoc: raw FPDF_DOCUMENT pointer (obtained via jpdfium_doc_raw_handle).
 // Returns PDF bytes of the N-up document via *output.
-// Caller must free *output with jpdfium_free_buffer. In-memory output is
-// limited to 256 MiB and fails with JPDFIUM_ERR_TOO_LARGE above that; use
-// NUpLayout.saveTo for larger file-backed output.
+// Caller must free *output with jpdfium_free_buffer. Output above INT32_MAX
+// bytes, the largest a Java byte[] can hold, fails with JPDFIUM_ERR_TOO_LARGE;
+// use NUpLayout.saveTo for larger file-backed output.
 JPDFIUM_EXPORT int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth,
                                                      float outputHeight, int32_t cols, int32_t rows,
                                                      uint8_t** output, int64_t* outputLen);

@@ -5,7 +5,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
@@ -618,33 +617,26 @@ public final class PdfFontEmbedder {
         return index;
     }
 
-    static Map<String, Face> parseBundledManifest(String manifest) {
-        Map<String, Face> index = new HashMap<>();
-        try (BufferedReader reader = new BufferedReader(new StringReader(manifest))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.isBlank() || line.startsWith("#")) continue;
-                String[] columns = line.split("\t", 3);
-                if (columns.length < 2) continue;
-                String resource = columns[0].trim();
-                String postScriptName = columns[1].trim();
-                if (resource.isEmpty() || postScriptName.isEmpty()) continue;
-                int fsType = -1;
-                if (columns.length > 2) {
-                    try {
-                        fsType = Integer.parseInt(columns[2].trim());
-                    } catch (NumberFormatException malformed) {
-                        // A malformed durability hint means "unknown", not a broken pack.
-                    }
-                }
-                index.putIfAbsent(
-                        key(postScriptName),
-                        new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, true, fsType));
+    /** One {@code manifest.tsv} row; {@code fsType} is -1 when the column is absent or malformed. */
+    record ManifestRow(String resource, String postScriptName, int fsType) {}
+
+    /** Parses a manifest line, or returns null for a blank, comment or incomplete line. */
+    static ManifestRow parseManifestRow(String line) {
+        if (line.isBlank() || line.startsWith("#")) return null;
+        String[] columns = line.split("\t", 3);
+        if (columns.length < 2) return null;
+        String resource = columns[0].trim();
+        String postScriptName = columns[1].trim();
+        if (resource.isEmpty() || postScriptName.isEmpty()) return null;
+        int fsType = -1;
+        if (columns.length > 2) {
+            try {
+                fsType = Integer.parseInt(columns[2].trim());
+            } catch (NumberFormatException malformed) {
+                // Unknown durability is safer than failing the pack.
             }
-        } catch (IOException impossible) {
-            throw new AssertionError(impossible);
         }
-        return index;
+        return new ManifestRow(resource, postScriptName, fsType);
     }
 
     /**
@@ -699,26 +691,14 @@ public final class PdfFontEmbedder {
                             new InputStreamReader(manifestStream, StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
-                        if (line.isBlank() || line.startsWith("#")) continue;
-                        String[] columns = line.split("\t", 3);
-                        if (columns.length < 2) continue;
-                        String resource = columns[0].trim();
-                        String postScriptName = columns[1].trim();
-                        if (resource.isEmpty() || postScriptName.isEmpty()) continue;
-                        int fsType = -1;
-                        if (columns.length > 2) {
-                            try {
-                                fsType = Integer.parseInt(columns[2].trim());
-                            } catch (NumberFormatException malformed) {
-                                // Unknown durability is safer than failing the pack.
-                            }
-                        }
-                        Face face = new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, 0, true,
-                                fsType, new WeakReference<>(manifest.loader()));
-                        exactNames.add(postScriptName);
+                        ManifestRow row = parseManifestRow(line);
+                        if (row == null) continue;
+                        Face face = new Face(null, FONT_RESOURCE_ROOT + row.resource(), -1, 0, 0,
+                                true, row.fsType(), new WeakReference<>(manifest.loader()));
+                        exactNames.add(row.postScriptName());
                         faces.add(face);
-                        index.putIfAbsent(key(postScriptName), face);
-                        index.putIfAbsent(exactKey(postScriptName), face);
+                        index.putIfAbsent(key(row.postScriptName()), face);
+                        index.putIfAbsent(exactKey(row.postScriptName()), face);
                     }
             } catch (IOException ignored) {
                 // Do not cache a failed read; a later call can retry.

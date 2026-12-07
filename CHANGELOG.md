@@ -213,6 +213,12 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Fixed
 
+- Documents larger than 256 MiB can again be passed to `metadataStrip`,
+  `metadataStripAll`, `stripFonts`, `NUpLayout.toBytes` and flattening of
+  annotated pages. These serialize the document in memory, which is now
+  limited only by what PDFium can reload and a Java `byte[]` can hold
+  (`INT32_MAX` bytes); above that they fail with `JPDFIUM_ERR_TOO_LARGE`
+  instead of a generic I/O error. Fuzz builds keep the 256 MiB limit.
 - On a tagged page, each visible redaction cover box is tagged as a `Figure`
   with the alternate text "Redacted", placed inside the structure element whose
   text it hides, right after that text, so a screen reader announces the

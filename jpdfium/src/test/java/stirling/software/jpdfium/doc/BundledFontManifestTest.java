@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -22,7 +23,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 
 import org.apache.fontbox.ttf.CmapTable;
@@ -42,11 +42,20 @@ class BundledFontManifestTest {
 
     @Test
     void malformedManifestFsTypeFallsBackToUnknown() {
-        Map<String, PdfFontEmbedder.Face> index = PdfFontEmbedder.parseBundledManifest(
-                "A.ttf\tA\t0\nB.ttf\tB\tnot-a-number\nC.ttf\tC\t8\n");
-        assertEquals(0, index.get("a").fsType());
-        assertEquals(-1, index.get("b").fsType());
-        assertEquals(8, index.get("c").fsType());
+        assertEquals(0, PdfFontEmbedder.parseManifestRow("A.ttf\tA\t0").fsType());
+        assertEquals(-1, PdfFontEmbedder.parseManifestRow("B.ttf\tB\tnot-a-number").fsType());
+        assertEquals(-1, PdfFontEmbedder.parseManifestRow("D.ttf\tD").fsType());
+        assertEquals(8, PdfFontEmbedder.parseManifestRow("C.ttf\tC\t8").fsType());
+    }
+
+    @Test
+    void manifestSkipsBlankCommentAndIncompleteLines() {
+        assertNull(PdfFontEmbedder.parseManifestRow(""));
+        assertNull(PdfFontEmbedder.parseManifestRow("# resource\tname\tfsType"));
+        assertNull(PdfFontEmbedder.parseManifestRow("OnlyOneColumn.ttf"));
+        assertNull(PdfFontEmbedder.parseManifestRow(" \tName\t0"));
+        assertEquals(new PdfFontEmbedder.ManifestRow("A.ttf.xz", "Arimo-Bold", 0),
+                PdfFontEmbedder.parseManifestRow(" A.ttf.xz \t Arimo-Bold \t 0 "));
     }
 
     @Test

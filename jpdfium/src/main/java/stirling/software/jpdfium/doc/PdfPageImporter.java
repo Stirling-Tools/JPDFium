@@ -137,7 +137,7 @@ public final class PdfPageImporter {
      * @param rows             number of source-page rows per output page
      * @return PDF bytes of the N-up document
      * @throws stirling.software.jpdfium.exception.JPDFiumException if the
-     *     serialized result exceeds the 256 MiB in-memory budget; use
+     *     serialized result is too large for a {@code byte[]}; use
      *     {@link NUpLayout#saveTo(java.io.OutputStream)} for larger outputs
      */
     public static byte[] importNPagesToOne(MemorySegment sourceDocSegment,
