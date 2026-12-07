@@ -20,6 +20,12 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Added
 
+- `PdfFontEmbedder.expandCoverage(...)` and coverage presets
+  (`BASIC_ALNUM`, `PRINTABLE_ASCII`, `LATIN_ALNUM`, `LATIN_TEXT`): replace
+  embedded subset fonts with exact donor programs so text editors can type
+  letters and punctuation that the original subset omitted. CID advances and
+  existing rendering are preserved.
+
 - `PdfXOptions.neutralsToBlack(boolean)`, on by default, maps neutral RGB
   vector colours to K only instead of four-colour black.
 

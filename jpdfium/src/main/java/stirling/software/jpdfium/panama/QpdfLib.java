@@ -135,6 +135,10 @@ public final class QpdfLib {
             "jpdfium_qpdf_subset_fonts",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
 
+    private static final MethodHandle FONT_PROGRAM_HANDLE = Symbols.downcallOptionalUnguarded(
+            "jpdfium_qpdf_font_program",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS));
+
     /** Result of an in-place embedded-font subsetting pass. */
     public record FontSubsetResult(byte[] pdf, int fontsSubset) {}
 
@@ -246,6 +250,34 @@ public final class QpdfLib {
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("qpdf font inspection failed", t);
+        } finally {
+            releaseSlot(held);
+        }
+    }
+
+    /**
+     * Extract the embedded font program for one {@code /BaseFont}.
+     *
+     * @return the raw program bytes, or {@code null} when the font has no embedded program or
+     *     the native build cannot extract it
+     */
+    public static byte[] fontProgram(byte[] input, String baseFont) {
+        if (FONT_PROGRAM_HANDLE == null || input == null || input.length == 0
+                || baseFont == null || baseFont.isBlank()) {
+            return null;
+        }
+        Semaphore held = acquireSlotOrThrow("font program extraction");
+        try (QpdfCall call = new QpdfCall()) {
+            int rc = (int) FONT_PROGRAM_HANDLE.invokeExact(
+                    call.copyBytes(input), (long) input.length, call.cString(baseFont),
+                    call.outPtr, call.outLen);
+            if (rc == 0) return call.copyAndFree("qpdfFontProgram");
+            if (rc == 1) return null;
+            throw new JPDFiumException("qpdf font program extraction failed (rc=" + rc + ")");
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            if (t instanceof JPDFiumException jpe) throw jpe;
+            throw new JPDFiumException("qpdf font program extraction failed", t);
         } finally {
             releaseSlot(held);
         }

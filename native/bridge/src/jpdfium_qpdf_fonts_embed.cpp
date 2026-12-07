@@ -580,7 +580,8 @@ bool hasInheritedToUnicode(QPDFObjectHandle const& font) {
 
 bool prepareMissingCidMapping(QPDF& qpdf, QPDFObjectHandle& font, QPDFObjectHandle& target,
                               FontProgram const& program, bool indexedUsage,
-                              FontUsageIndexes const& usage, FontEmbedJobState& job) {
+                              FontUsageIndexes const& usage, FontEmbedJobState& job,
+                              bool preserveWidths) {
     auto cidMap = target.getKey("/CIDToGIDMap");
     job.identityCidMap = cidMap.isNull() || cidMap.isNameAndEquals("/Identity");
     job.identityEncoding = font.getKey("/Encoding").isNameAndEquals("/Identity-H") ||
@@ -596,8 +597,12 @@ bool prepareMissingCidMapping(QPDF& qpdf, QPDFObjectHandle& font, QPDFObjectHand
     // An inherited ToUnicode map can describe CIDs the local stream does not list;
     // rebuilding a CIDToGIDMap from the local map alone would drop those glyphs.
     if (hasInheritedToUnicode(font)) return false;
-    // Rebuilding /CIDToGIDMap is only safe for Identity CID maps; custom maps stay verbatim.
-    if (!job.identityCidMap) return false;
+    // A verified replacement may rebuild a custom /CIDToGIDMap stream from the
+    // font's ToUnicode map. The coverage checks below reject the font unless every
+    // drawn CID and width CID has a Unicode mapping, so this never drops a glyph.
+    // Force the CID remap path to write the rebuilt map even though the original
+    // dictionary did not use /Identity.
+    job.identityCidMap = true;
     if (job.predefinedCjk) {
         // Predefined CJK encodings require scanning page streams to discover referenced CIDs.
         auto scan = usedCidsForFont(qpdf, font, predefinedEnc);
@@ -649,7 +654,9 @@ bool prepareMissingCidMapping(QPDF& qpdf, QPDFObjectHandle& font, QPDFObjectHand
         job.cidRemap = !cidGlyphOrderMatches(program.face, job.cidUnicode);
         if (!mapCidsToGlyphs(program.face, job.cidUnicode, job.usedCids, job.cidGlyph))
             return false;
-        writeCidWidths(target, program.face, job.cidGlyph);
+        // Replacing an existing program must keep the PDF's original advances:
+        // a donor version can differ and change wrapping/text extraction.
+        if (!preserveWidths) writeCidWidths(target, program.face, job.cidGlyph);
     } else {
         if (!cidGlyphOrderMatches(program.face, job.cidUnicode)) return false;
         for (auto const& [mappedCid, unicode] : job.cidUnicode) {
@@ -667,7 +674,7 @@ bool prepareMissingCidMapping(QPDF& qpdf, QPDFObjectHandle& font, QPDFObjectHand
             job.cidGlyph[mappedCid] = FT_Get_Char_Index(program.face, scalar);
         }
         if (job.cidGlyph.empty()) return false;
-        writeCidWidths(target, program.face, job.cidGlyph);
+        if (!preserveWidths) writeCidWidths(target, program.face, job.cidGlyph);
     }
     return true;
 }
@@ -953,7 +960,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 // glyphs even though every CID has a Unicode mapping.
                 if (sharedCidDescendant(fonts, target) ||
                     !prepareMissingCidMapping(*qpdf, font, target, program, indexedUsage, usage,
-                                              job)) {
+                                              job, hasProgram)) {
                     continue;
                 }
                 mappingPrepared = true;
@@ -1237,6 +1244,58 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts_file(const char* in_path, const 
             return result.rc;
         }
         return std::fclose(out.release()) == 0 ? 0 : -1;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_font_program(const uint8_t* input, int64_t inputLen,
+                                                 const char* baseFont, uint8_t** output,
+                                                 int64_t* outputLen) {
+    if (!input || inputLen <= 0 || !baseFont || !*baseFont || !output || !outputLen) return -1;
+    *output = nullptr;
+    *outputLen = 0;
+    try {
+        auto qpdf = QPDF::create();
+        qpdf->processMemoryFile("font-program-in", reinterpret_cast<const char*>(input),
+                                static_cast<size_t>(inputLen));
+        std::vector<QPDFObjectHandle> fonts;
+        jpdfium::qpdf_detail::collectEmbedCandidateFonts(*qpdf, fonts);
+        std::string want(baseFont);
+        if (!want.empty() && want.front() == '/') want.erase(want.begin());
+        std::set<QPDFObjGen> seen;
+        for (auto& font : fonts) {
+            if (font.isIndirect() && !seen.insert(font.getObjGen()).second) continue;
+            auto descendants = font.getKey("/DescendantFonts");
+            bool cid = descendants.isArray() && descendants.getArrayNItems() > 0 &&
+                       descendants.getArrayItem(0).isDictionary();
+            auto target = cid ? descendants.getArrayItem(0) : font;
+            auto base = font.getKey("/BaseFont");
+            std::string name =
+                base.isName() ? jpdfium::font::stripPdfNamePrefix(base.getName()) : std::string();
+            auto targetBase = target.getKey("/BaseFont");
+            std::string targetName = targetBase.isName()
+                                         ? jpdfium::font::stripPdfNamePrefix(targetBase.getName())
+                                         : std::string();
+            if (name != want && targetName != want) continue;
+            auto descriptor = target.getKey("/FontDescriptor");
+            if (!descriptor.isDictionary()) continue;
+            for (char const* key : {"/FontFile2", "/FontFile3", "/FontFile"}) {
+                auto stream = descriptor.getKey(key);
+                if (!stream.isStream()) continue;
+                auto data =
+                    jpdfium::qpdf_detail::readStreamBufferBounded(stream, qpdf_dl_generalized);
+                if (!data || data->getSize() == 0) continue;
+                auto size = static_cast<size_t>(data->getSize());
+                auto* copy = static_cast<uint8_t*>(malloc(size));
+                if (!copy) return -1;
+                std::memcpy(copy, data->getBuffer(), size);
+                *output = copy;
+                *outputLen = static_cast<int64_t>(size);
+                return 0;
+            }
+        }
+        return 1;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }

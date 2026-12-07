@@ -41,6 +41,7 @@ import java.util.stream.Stream;
 import org.tukaani.xz.XZInputStream;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.fonts.FontNormalizer;
 import stirling.software.jpdfium.panama.FontLib;
 import stirling.software.jpdfium.panama.QpdfLib;
 import stirling.software.jpdfium.text.PageText;
@@ -302,6 +303,307 @@ public final class PdfFontEmbedder {
         return embed(input, fonts, stripSignatures);
     }
 
+    /** The 62 basic alphanumerics Stirling-PDF's text editor probes. */
+    public static final Set<Integer> BASIC_ALNUM = basicAlnum();
+
+    /** Printable ASCII, U+0020 through U+007E. */
+    public static final Set<Integer> PRINTABLE_ASCII = range(0x20, 0x7E);
+
+    /**
+     * Latin letters and digits through Latin Extended-B, including accented characters such as
+     * {@code é}, {@code ł}, {@code ő} and {@code ȩ}.
+     */
+    public static final Set<Integer> LATIN_ALNUM = latinAlnum();
+
+    /**
+     * Printable ASCII plus the full Latin-1 Supplement and Latin Extended-A/B blocks; includes
+     * punctuation, currency signs, symbols and accented letters.
+     */
+    public static final Set<Integer> LATIN_TEXT = latinText();
+
+    private static Set<Integer> basicAlnum() {
+        Set<Integer> out = new LinkedHashSet<>(62);
+        for (int c = '0'; c <= '9'; c++) out.add(c);
+        for (int c = 'A'; c <= 'Z'; c++) out.add(c);
+        for (int c = 'a'; c <= 'z'; c++) out.add(c);
+        return Collections.unmodifiableSet(out);
+    }
+
+    private static Set<Integer> range(int first, int last) {
+        Set<Integer> out = new LinkedHashSet<>(last - first + 1);
+        for (int c = first; c <= last; c++) out.add(c);
+        return Collections.unmodifiableSet(out);
+    }
+
+    private static Set<Integer> latinAlnum() {
+        Set<Integer> out = new LinkedHashSet<>(BASIC_ALNUM);
+        for (int c = 0x00C0; c <= 0x024F; c++) {
+            if (Character.isLetterOrDigit(c)) out.add(c);
+        }
+        return Collections.unmodifiableSet(out);
+    }
+
+    private static Set<Integer> latinText() {
+        Set<Integer> out = new LinkedHashSet<>(PRINTABLE_ASCII);
+        for (int c = 0x00A0; c <= 0x024F; c++) out.add(c);
+        return Collections.unmodifiableSet(out);
+    }
+
+    private static boolean hasPdfHeader(byte[] data) {
+        if (data == null || data.length < 5) return false;
+        int limit = Math.min(data.length - 5, 1024);
+        for (int i = 0; i <= limit; i++) {
+            if (data[i] == '%' && data[i + 1] == 'P' && data[i + 2] == 'D'
+                    && data[i + 3] == 'F' && data[i + 4] == '-') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Expand every embedded TrueType/OpenType font whose cmap does not cover the 62 basic
+     * alphanumerics, using a full donor face from {@code fontDirs}. This is the condition
+     * Stirling-PDF's text editor reports as "subset font missing glyphs"; the document text
+     * itself is not changed. See {@link #expandCoverage(byte[], Set, Path...)}.
+     */
+    public static Result expandBasicAlnumCoverage(byte[] pdf, Path... fontDirs) throws IOException {
+        return expandCoverage(pdf, BASIC_ALNUM, fontDirs);
+    }
+
+    /** Basic-alphanumeric expansion with explicit donor programs keyed by base font name. */
+    public static Result expandBasicAlnumCoverage(
+            byte[] pdf, Map<String, byte[]> donorPrograms) throws IOException {
+        return expandCoverage(pdf, BASIC_ALNUM, donorPrograms);
+    }
+
+    /** Expand fonts until printable ASCII (U+0020..U+007E) is covered. */
+    public static Result expandPrintableAsciiCoverage(byte[] pdf, Path... fontDirs) throws IOException {
+        return expandCoverage(pdf, PRINTABLE_ASCII, fontDirs);
+    }
+
+    /** Expand fonts until Latin letters and digits through Latin Extended-B are covered. */
+    public static Result expandLatinAlnumCoverage(byte[] pdf, Path... fontDirs) throws IOException {
+        return expandCoverage(pdf, LATIN_ALNUM, fontDirs);
+    }
+
+    /**
+     * Expand fonts until printable ASCII, Latin-1 Supplement, Latin Extended-A and Latin
+     * Extended-B are covered. This is the broadest preset that common installed Latin donor
+     * faces cover in full.
+     */
+    public static Result expandLatinCoverage(byte[] pdf, Path... fontDirs) throws IOException {
+        return expandCoverage(pdf, LATIN_TEXT, fontDirs);
+    }
+
+    /**
+     * Expand embedded font programs until their cmaps cover {@code requiredCodepoints}.
+     *
+     * <p>For each embedded font with a readable Unicode cmap that is missing a required
+     * codepoint, this resolves a full donor face by font name, verifies the donor covers both
+     * the required codepoints and every codepoint the document actually uses, and replaces
+     * the program. CID fonts are replaced through the verified CID remap path, which rebuilds
+     * {@code /CIDToGIDMap} and the ToUnicode-derived mapping while preserving the PDF's
+     * existing {@code /W} advances; simple fonts keep their PDF encoding. Fonts without a cmap
+     * (for example symbolic Type 1 programs) and
+     * fonts with no resolvable donor are reported unresolved and left untouched.
+     *
+     * <p>This remakes the font program's cmap, not the PDF text layer. Existing glyphs and
+     * rendered content are preserved; the donor's extra glyphs become available to text
+     * editors that probe the embedded face.
+     *
+     * @param requiredCodepoints Unicode scalar values the resulting font cmaps must cover
+     * @param fontDirs donor font directories; the system font index when empty
+     * @return rewritten PDF, replaced font names, unresolved names and per-font statuses
+     */
+    public static Result expandCoverage(
+            byte[] pdf, Set<Integer> requiredCodepoints, Path... fontDirs) throws IOException {
+        return expandCoverageInternal(pdf, requiredCodepoints, Map.of(), fontDirs);
+    }
+
+    /**
+     * Expand cmaps using explicit donor programs keyed by exact {@code /BaseFont} (with or
+     * without the leading slash). This works for any font family without installing it or
+     * relying on a bundled/system font index.
+     *
+     * @param donorPrograms donor font bytes keyed by the PDF's exact base font name
+     */
+    public static Result expandCoverage(
+            byte[] pdf, Set<Integer> requiredCodepoints, Map<String, byte[]> donorPrograms)
+            throws IOException {
+        return expandCoverageInternal(
+                pdf,
+                requiredCodepoints,
+                donorPrograms == null ? Map.of() : Map.copyOf(donorPrograms));
+    }
+
+    private static Result expandCoverageInternal(
+            byte[] pdf,
+            Set<Integer> requiredCodepoints,
+            Map<String, byte[]> explicitDonors,
+            Path... fontDirs)
+            throws IOException {
+        if (pdf == null || pdf.length == 0) throw new IllegalArgumentException("pdf must not be empty");
+        if (!hasPdfHeader(pdf)) {
+            throw new IllegalArgumentException("pdf must contain a %PDF- header");
+        }
+        if (requiredCodepoints == null || requiredCodepoints.isEmpty()) {
+            return new Result(pdf, List.of(), List.of(), List.of());
+        }
+        Set<Integer> required = Set.copyOf(requiredCodepoints);
+        PdfFontAuditor.FontInventorySnapshot before = PdfFontAuditor.inspectInventory(pdf);
+        Map<String, Set<Integer>> used = null;
+        Map<String, byte[]> replacements = new LinkedHashMap<>();
+        List<FontStatus> statuses = new ArrayList<>();
+        Map<Face, byte[]> operationPrograms = new HashMap<>();
+        Set<String> seen = new HashSet<>();
+        for (PdfFontAuditor.FontResource resource : before.allResources()) {
+            String baseName = resource.baseName();
+            if (baseName.isBlank()
+                    || "Type3".equalsIgnoreCase(resource.subtype())
+                    || !seen.add(baseName)) {
+                continue;
+            }
+            if (!resource.embedded()) {
+                statuses.add(new FontStatus(baseName, "", -1, false,
+                        "not embedded; run embedMissing first"));
+                continue;
+            }
+            byte[] current = QpdfLib.fontProgram(pdf, baseName);
+            if (current == null) {
+                statuses.add(new FontStatus(baseName, "", -1, false,
+                        "no readable embedded program"));
+                continue;
+            }
+            FontNormalizer.FontClassification classification;
+            try {
+                classification = FontNormalizer.classify(current);
+            } catch (RuntimeException e) {
+                statuses.add(new FontStatus(baseName, "", -1, true,
+                        "cmap unreadable; skipped"));
+                continue;
+            }
+            if (!classification.hasCmap() && !(resource.cid() && resource.hasToUnicode())) {
+                statuses.add(new FontStatus(baseName, "", -1, true,
+                        "no Unicode cmap to expand"));
+                continue;
+            }
+            String uncovered = coverageGap(current, required);
+            if (uncovered == null) {
+                statuses.add(new FontStatus(baseName, "", -1, true, "coverage complete"));
+                continue;
+            }
+            byte[] donorProgram;
+            String donorSource = "";
+            int donorFsType = -1;
+            try {
+                if (!explicitDonors.isEmpty()) {
+                    donorProgram = explicitDonors.get(baseName);
+                    if (donorProgram == null) donorProgram = explicitDonors.get("/" + baseName);
+                    if (donorProgram == null) {
+                        statuses.add(new FontStatus(baseName, "", -1, true,
+                                "no explicit donor; skipped"));
+                        continue;
+                    }
+                    donorSource = "explicit";
+                    donorProgram = singleFace(donorProgram, baseName);
+                } else {
+                    Face exact = exactFace(baseName, fontDirs);
+                    if (exact == null) {
+                        statuses.add(new FontStatus(baseName, "", -1, true,
+                                "no exact donor; skipped"));
+                        continue;
+                    }
+                    donorSource = source(exact);
+                    donorFsType = exact.fsType();
+                    donorProgram = singleFace(program(exact, operationPrograms), baseName);
+                }
+            } catch (IOException e) {
+                statuses.add(new FontStatus(baseName, donorSource, donorFsType, false,
+                        "donor program unreadable"));
+                continue;
+            }
+            if (used == null) {
+                try {
+                    used = usedCodepoints(pdf);
+                } catch (Exception e) {
+                    used = Map.of();
+                }
+            }
+            Set<Integer> needed = new LinkedHashSet<>(required);
+            needed.addAll(used.getOrDefault(key(baseName), Set.of()));
+            String donorGap = coverageGap(donorProgram, needed);
+            if (donorGap != null) {
+                statuses.add(new FontStatus(baseName, donorSource, donorFsType, false,
+                        "donor lacks U+" + donorGap));
+                continue;
+            }
+            replacements.put(baseName, donorProgram);
+            statuses.add(new FontStatus(baseName, donorSource, donorFsType, true,
+                    "donor covers required codepoints"));
+        }
+        byte[] out = pdf;
+        if (!replacements.isEmpty()) {
+            try {
+                byte[] rewritten = QpdfLib.embedFonts(pdf, replacements, false, false, true);
+                if (rewritten == null) {
+                    return new Result(pdf, List.of(),
+                            replacements.keySet().stream().sorted().toList(),
+                            withReason(statuses, "native replace rejected the font set"));
+                }
+                out = rewritten;
+            } catch (RuntimeException e) {
+                return new Result(pdf, List.of(),
+                        replacements.keySet().stream().sorted().toList(),
+                        withReason(statuses, "native replace failed: " + e.getMessage()));
+            }
+        }
+        List<String> replaced = new ArrayList<>();
+        List<String> unresolved = new ArrayList<>();
+        List<FontStatus> finalStatuses = new ArrayList<>(statuses.size());
+        for (FontStatus status : statuses) {
+            if (!status.resolved() || !replacements.containsKey(status.baseName())) {
+                if (!status.resolved()) unresolved.add(status.baseName());
+                finalStatuses.add(status);
+                continue;
+            }
+            byte[] after = QpdfLib.fontProgram(out, status.baseName());
+            if (after != null && coverageGap(after, required) == null) {
+                replaced.add(status.baseName());
+                finalStatuses.add(new FontStatus(status.baseName(), status.source(),
+                        status.fsType(), true, "expanded"));
+            } else {
+                unresolved.add(status.baseName());
+                finalStatuses.add(new FontStatus(status.baseName(), status.source(),
+                        status.fsType(), false, "native replacement left the cmap incomplete"));
+            }
+        }
+        return new Result(out, List.copyOf(replaced), List.copyOf(unresolved),
+                List.copyOf(finalStatuses));
+    }
+
+    private static List<FontStatus> withReason(List<FontStatus> statuses, String reason) {
+        List<FontStatus> out = new ArrayList<>(statuses.size());
+        for (FontStatus status : statuses) {
+            out.add(status.resolved()
+                    ? new FontStatus(status.baseName(), status.source(), status.fsType(), false,
+                            reason)
+                    : status);
+        }
+        return out;
+    }
+
+    /** Resolve only a face whose own name matches the PDF font, never a metric alias. */
+    private static Face exactFace(String baseName, Path... fontDirs) {
+        Map<String, Face> index = indexFor(fontDirs);
+        for (String candidate : new LinkedHashSet<>(List.of(exactKey(baseName), key(baseName)))) {
+            if (candidate.isEmpty()) continue;
+            Face face = index.get(candidate);
+            if (face != null && face.embeddable()) return face;
+        }
+        return null;
+    }
+
     /**
      * Embed every non-embedded font in use from {@code fontDirs}, searched recursively and
      * indexed once per distinct list; the system font directories when none are given.
@@ -476,6 +778,29 @@ public final class PdfFontEmbedder {
                         .filter(n -> !remaining.contains(n))
                         .toList(),
                 List.copyOf(remaining), finalStatuses);
+    }
+
+    /**
+     * Coverage gap for the cmap-expansion path. Unlike {@link #uncoveredCodepoint}, an
+     * unreadable program is reported as unknown instead of silently treated as complete.
+     */
+    private static String coverageGap(byte[] font, Set<Integer> codepoints) {
+        if (font == null || font.length == 0 || codepoints == null || codepoints.isEmpty()) {
+            return null;
+        }
+        int[] cps = codepoints.stream().mapToInt(Integer::intValue).toArray();
+        boolean[] covered;
+        try {
+            covered = FontLib.coversText(font, cps);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "?";
+        }
+        if (covered == null) return "?";
+        for (int i = 0; i < covered.length; i++) {
+            if (!covered[i]) return Integer.toHexString(cps[i]).toUpperCase(Locale.ROOT);
+        }
+        return null;
     }
 
     private static String uncoveredCodepoint(byte[] data, Set<Integer> needed) {
@@ -876,6 +1201,14 @@ public final class PdfFontEmbedder {
             if (Character.isLetterOrDigit(name.charAt(i))) return true;
         }
         return false;
+    }
+
+    private static Map<String, Set<Integer>> usedCodepoints(byte[] pdf) {
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            return usedCodepoints(doc);
+        } catch (Exception e) {
+            return Map.of();
+        }
     }
 
     private static Map<String, Set<Integer>> usedCodepoints(PdfDocument doc) {

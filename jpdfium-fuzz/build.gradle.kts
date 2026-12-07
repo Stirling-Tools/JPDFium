@@ -111,6 +111,9 @@ fun registerJazzerTask(
             "-XX:HeapDumpPath=${fuzzDir.absolutePath}/heapdump.hprof",
             "-XX:+ExitOnOutOfMemoryError"
         )
+        findProperty("jpdfium.fuzz.fontDirs")?.let {
+            jvmArgs("-Djpdfium.fuzz.fontDirs=$it")
+        }
 
         doFirst {
             fuzzDir.resolve("reproducers").mkdirs()
@@ -147,6 +150,14 @@ registerJazzerTask(
 registerJazzerTask(
     "fuzzPdfEdit",
     "stirling.software.jpdfium.fuzz.PdfEditFuzzTarget",
+    pdfCorpus,
+    pdfSeedDir,
+    pdfCorpusDir
+)
+
+registerJazzerTask(
+    "fuzzPdfFontCmap",
+    "stirling.software.jpdfium.fuzz.PdfFontCmapFuzzTarget",
     pdfCorpus,
     pdfSeedDir,
     pdfCorpusDir

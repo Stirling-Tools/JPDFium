@@ -710,6 +710,13 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts_file(const char* in_path, const 
                                                      const uint8_t* const* fonts,
                                                      const int64_t* fontLens, int32_t flags);
 
+// Extract the embedded font program for one /BaseFont. Returns 0 with *output
+// populated, 1 when no matching embedded program exists, negative on error.
+// The caller frees *output with jpdfium_free_buffer.
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_font_program(const uint8_t* input, int64_t inputLen,
+                                                 const char* baseFont, uint8_t** output,
+                                                 int64_t* outputLen);
+
 // Subset already-embedded TrueType/OpenType fonts in-place using HarfBuzz
 // RETAIN_GIDS. Returns 0 when at least one font was subsetted (*output populated),
 // 1 when no font needed subsetting (*output is NULL), negative on error.
