@@ -526,23 +526,26 @@ int32_t encodeBilevelImages(QPDF& pdf) {
 }
 
 // Chromium 445740322: a non-finite or unbounded tiling-pattern step overflows
-// the renderer's tile raster dimensions. Clamp to the positive range that PDF
+// the renderer's tile raster dimensions. Clamp the step magnitude to what PDF
 // rasterisers accept.
 void clampTilingPatternStep(QPDFObjectHandle pattern) {
-    if (!pattern.isDictionary()) return;
-    QPDFObjectHandle type = pattern.getKey("/PatternType");
+    // Tiling patterns are streams; isDictionary() is false for them.
+    QPDFObjectHandle dict = pattern.isStream() ? pattern.getDict() : pattern;
+    if (!dict.isDictionary()) return;
+    QPDFObjectHandle type = dict.getKey("/PatternType");
     if (!type.isInteger() || type.getIntValueAsInt() != 1) return;
     for (char const* key : {"/XStep", "/YStep"}) {
-        QPDFObjectHandle value = pattern.getKey(key);
-        double step = value.isNumber() ? value.getNumericValue() : 1.0;
-        if (!std::isfinite(step) || step <= 0.0) {
+        QPDFObjectHandle value = dict.getKey(key);
+        if (!value.isNumber()) continue;
+        double original = value.getNumericValue();
+        // Negative steps are valid (renderers use the magnitude); keep the sign.
+        double step = original;
+        if (!std::isfinite(step) || step == 0.0) {
             step = 1.0;
-        } else if (step > 32767.0) {
-            step = 32767.0;
+        } else if (std::abs(step) > 32767.0) {
+            step = std::copysign(32767.0, step);
         }
-        if (!value.isNumber() || value.getNumericValue() != step) {
-            pattern.replaceKey(key, QPDFObjectHandle::newReal(step, 4));
-        }
+        if (step != original) dict.replaceKey(key, QPDFObjectHandle::newReal(step, 4));
     }
 }
 
@@ -555,6 +558,7 @@ void clampPatternsInResources(QPDFObjectHandle const& resources, std::set<QPDFOb
         if (patterns.isDictionary()) {
             for (auto const& entry : patterns.getDictAsMap()) {
                 QPDFObjectHandle pattern = entry.second;
+                if (pattern.isIndirect() && !seen.insert(pattern.getObjGen()).second) continue;
                 clampTilingPatternStep(pattern);
                 if (pattern.isStream())
                     clampPatternsInResources(pattern.getDict().getKey("/Resources"), seen,
@@ -576,6 +580,7 @@ void clampPatternsInResources(QPDFObjectHandle const& resources, std::set<QPDFOb
                 QPDFObjectHandle font = entry.second;
                 if (!font.isDictionary() || !font.getKey("/Subtype").isNameAndEquals("/Type3"))
                     continue;
+                if (font.isIndirect() && !seen.insert(font.getObjGen()).second) continue;
                 clampPatternsInResources(font.getKey("/Resources"), seen, depth + 1);
             }
         }
@@ -2693,16 +2698,16 @@ struct ContentLexer {
     }
 
     void skipInlineImage() {
-        // BI ... ID <binary> EI. Image data may abut EI with no separating
-        // whitespace, and EI may be followed by a delimiter instead of
-        // whitespace, so validate only the trailing boundary.
+        // BI ... ID <binary> EI. EI needs whitespace before it (so binary "EI(" is
+        // not taken as the end) and whitespace, a delimiter or EOF after it.
         ContentToken token;
         while (next(token)) {
             if (token.word && token.text == "ID") {
                 if (pos < data.size() && isPdfWhitespace(static_cast<unsigned char>(data[pos])))
                     ++pos;
                 while (pos + 1 < data.size()) {
-                    if (data[pos] == 'E' && data[pos + 1] == 'I') {
+                    if (pos > 0 && isPdfWhitespace(static_cast<unsigned char>(data[pos - 1])) &&
+                        data[pos] == 'E' && data[pos + 1] == 'I') {
                         const size_t after = pos + 2;
                         if (after >= data.size() ||
                             isPdfWhitespace(static_cast<unsigned char>(data[after])) ||
@@ -3548,12 +3553,16 @@ int subsetEmbeddedFonts(QPDF& qpdf) {
     // programs can be marked as shared (see below) and excluded from uniqueFonts.
     std::vector<QPDFObjectHandle> formFonts;
     std::set<QPDFObjGen> visitedFormResources;
-    std::vector<QPDFObjectHandle> pendingFormResources{
-        acroForm.isDictionary() ? acroForm.getKey("/DR") : QPDFObjectHandle()};
+    std::set<QPDFObjGen> visitedFormXObjects;
+    std::vector<std::pair<QPDFObjectHandle, int>> pendingFormResources{
+        {acroForm.isDictionary() ? acroForm.getKey("/DR") : QPDFObjectHandle(), 0}};
+    // Cap depth and visits as a backstop; refuse to subset if the walk is cut short.
+    size_t formResourceVisits = 0;
     while (!pendingFormResources.empty()) {
-        QPDFObjectHandle res = pendingFormResources.back();
+        auto [res, depth] = pendingFormResources.back();
         pendingFormResources.pop_back();
         if (!res.isDictionary()) continue;
+        if (depth > 32 || ++formResourceVisits > 4096) return 0;
         if (res.isIndirect() && !visitedFormResources.insert(res.getObjGen()).second) continue;
         auto fontDict = res.getKey("/Font");
         if (fontDict.isDictionary()) {
@@ -3567,12 +3576,14 @@ int subsetEmbeddedFonts(QPDF& qpdf) {
             }
         }
         auto xobjects = res.getKey("/XObject");
-        if (!xobjects.isDictionary()) continue;
-        for (auto const& [name, xobject] : xobjects.getDictAsMap()) {
-            if (!xobject.isStream()) continue;
-            if (xobject.isIndirect() && !visitedFormResources.insert(xobject.getObjGen()).second)
-                continue;
-            pendingFormResources.push_back(xobject.getDict().getKey("/Resources"));
+        if (xobjects.isDictionary()) {
+            for (auto const& [name, xobject] : xobjects.getDictAsMap()) {
+                if (!xobject.isStream()) continue;
+                if (xobject.isIndirect() && !visitedFormXObjects.insert(xobject.getObjGen()).second)
+                    continue;
+                pendingFormResources.emplace_back(xobject.getDict().getKey("/Resources"),
+                                                  depth + 1);
+            }
         }
     }
     std::set<QPDFObjGen> formFontObjects;
@@ -3863,17 +3874,6 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 }
                 if (!covered) continue;
             }
-            if (descriptor.isIndirect()) {
-                // A descriptor can be shared by a font that is not being
-                // replaced. Always isolate it before installing a program so
-                // the other font keeps its original glyphs.
-                descriptor = qpdf->makeIndirectObject(
-                    QPDFObjectHandle::newDictionary(descriptor.getDictAsMap()));
-                for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"})
-                    descriptor.removeKey(key);
-                descriptor.replaceKey("/FontName", target.getKey("/BaseFont"));
-                target.replaceKey("/FontDescriptor", descriptor);
-            }
             auto flags =
                 descriptor.isDictionary() ? descriptor.getKey("/Flags") : QPDFObjectHandle();
             bool hasEncoding = font.hasKey("/Encoding") || target.hasKey("/Encoding");
@@ -3885,6 +3885,16 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             if (!cid && !target.getKey("/Widths").isArray() &&
                 !addWidths(target, program.face, symbolic)) {
                 continue;
+            }
+            if (descriptor.isIndirect()) {
+                // Isolate a possibly shared descriptor before installing a program;
+                // done after addWidths so a skipped font keeps its original program.
+                descriptor = qpdf->makeIndirectObject(
+                    QPDFObjectHandle::newDictionary(descriptor.getDictAsMap()));
+                for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"})
+                    descriptor.removeKey(key);
+                descriptor.replaceKey("/FontName", target.getKey("/BaseFont"));
+                target.replaceKey("/FontDescriptor", descriptor);
             }
             target.replaceKey("/Type", QPDFObjectHandle::newName("/Font"));
             if (cid) font.replaceKey("/Type", QPDFObjectHandle::newName("/Font"));
