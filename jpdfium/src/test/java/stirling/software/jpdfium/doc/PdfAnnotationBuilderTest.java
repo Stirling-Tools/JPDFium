@@ -9,6 +9,7 @@ import stirling.software.jpdfium.panama.NativeLoader;
 
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
+import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -18,7 +19,9 @@ import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.text.TextLine;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -215,5 +218,17 @@ class PdfAnnotationBuilderTest {
             }
         }
         return count;
+    }
+
+    @Test
+    void rejectsActiveAnnotationUris() {
+        for (String dangerous : List.of(
+                "javascript:alert(1)", "vbscript:msgbox(1)", "data:text/html,%3Cscript%3E")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> PdfAnnotationBuilder.on(MemorySegment.NULL).uri(dangerous),
+                    "should reject " + dangerous);
+        }
+        assertDoesNotThrow(
+                () -> PdfAnnotationBuilder.on(MemorySegment.NULL).uri("https://example.com/doc"));
     }
 }

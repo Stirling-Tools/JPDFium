@@ -171,6 +171,29 @@ static bool sameImageData(FPDF_PAGEOBJECT a, const ImageDataKey& aKey, FPDF_PAGE
     return readImageData(a, aData) && readImageData(b, bData) && aData == bData;
 }
 
+static void paintRedactionCovers(FPDF_PAGE page, const std::vector<TextMatch>& matches,
+                                 unsigned int red, unsigned int grn, unsigned int blu,
+                                 unsigned int alf, const CoverAnchors& coverAnchors,
+                                 const std::shared_ptr<DocCore>& core,
+                                 std::vector<FPDF_PAGEOBJECT>* paintedCovers) {
+    if (alf == 0) return;
+    for (auto& m : matches) {
+        FPDF_PAGEOBJECT rect =
+            FPDFPageObj_CreateNewRect(m.bboxL, m.bboxB, m.bboxR - m.bboxL, m.bboxT - m.bboxB);
+        if (!rect) continue;
+        FPDFPageObj_SetFillColor(rect, red, grn, blu, alf);
+        FPDFPath_SetDrawMode(rect, FPDF_FILLMODE_ALTERNATE, 0);
+        markRedactionCover(rect, makePageRect(m.bboxL, m.bboxB, m.bboxR, m.bboxT), &coverAnchors,
+                           core.get(), nullptr);
+        FPDFPage_InsertObject(page, rect);
+        if (paintedCovers) paintedCovers->push_back(rect);
+    }
+}
+
+static void recordContentRedaction(bool contentRemoved, const std::shared_ptr<DocCore>& core) {
+    if (contentRemoved && core) core->contentRedacted = true;
+}
+
 // Crop mode (|cropRect| non-null): |matches| are the out-of-crop margins.
 // Fully outside objects are removed, the visible part of a straddling object
 // is never destroyed (images are pixel-erased outside, vector art is clipped
@@ -2116,19 +2139,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     }
 
     // 10. Paint cover rectangles for all match regions (if alpha > 0)
-    if (alf > 0) {
-        for (auto& m : matches) {
-            FPDF_PAGEOBJECT rect =
-                FPDFPageObj_CreateNewRect(m.bboxL, m.bboxB, m.bboxR - m.bboxL, m.bboxT - m.bboxB);
-            if (!rect) continue;
-            FPDFPageObj_SetFillColor(rect, red, grn, blu, alf);
-            FPDFPath_SetDrawMode(rect, FPDF_FILLMODE_ALTERNATE, 0);
-            markRedactionCover(rect, makePageRect(m.bboxL, m.bboxB, m.bboxR, m.bboxT),
-                               &coverAnchors, core.get(), nullptr);
-            FPDFPage_InsertObject(page, rect);
-            if (paintedCovers) paintedCovers->push_back(rect);
-        }
-    }
+    paintRedactionCovers(page, matches, red, grn, blu, alf, coverAnchors, core, paintedCovers);
 
     // 11. Commit to content stream (single call for all modifications)
     if (!FPDFPage_GenerateContent(page)) return JPDFIUM_ERR_NATIVE;
@@ -2136,9 +2147,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     // Any content REMOVAL means an incremental save would keep the original,
     // un-redacted revision recoverable in the file body - record that so the
     // save APIs can refuse.
-    if ((!objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased) &&
-        core) {
-        core->contentRedacted = true;
-    }
+    recordContentRedaction(
+        !objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased, core);
     return pendingError;
 }

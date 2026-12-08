@@ -6,10 +6,13 @@ import stirling.software.jpdfium.panama.AnnotationBindings;
 import stirling.software.jpdfium.panama.EmbedPdfAnnotationBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 
+import stirling.software.jpdfium.exception.JPDFiumException;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import stirling.software.jpdfium.exception.JPDFiumException;
+import java.net.URI;
+import java.util.Locale;
 
 /**
  * Builder for creating annotations on PDF pages.
@@ -80,8 +83,13 @@ public final class PdfAnnotationBuilder {
         this.contents = text;
         return this;
     }
+    /**
+     * Set the link target. Rejects script and data URIs so a generated PDF cannot carry an active
+     * {@code javascript:} or {@code vbscript:} action. Relative links and non-script schemes remain
+     * allowed.
+     */
     public PdfAnnotationBuilder uri(String uri) {
-        this.uri = uri;
+        this.uri = validateUri(uri);
         return this;
     }
     public PdfAnnotationBuilder borderWidth(float w) {
@@ -164,7 +172,11 @@ public final class PdfAnnotationBuilder {
     public int build() {
         if (rect == null) throw new IllegalStateException("rect is required");
         if (AnnotationBindings.FPDFPage_CreateAnnot == null) {
-            return 0;
+            if (NativeRuntime.isFull()) {
+                throw new JPDFiumException(
+                        "FPDFPage_CreateAnnot is not available in this native build");
+            }
+            return 0;  // stub bridge keeps its historical no-op contract
         }
 
         MemorySegment annot;
@@ -283,5 +295,24 @@ public final class PdfAnnotationBuilder {
             try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
             catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
+    }
+
+    private static String validateUri(String uri) {
+        if (uri == null) return null;
+        final URI parsed;
+        try {
+            parsed = URI.create(uri);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid annotation URI: " + uri, e);
+        }
+        final String scheme = parsed.getScheme();
+        if (scheme != null) {
+            final String lower = scheme.toLowerCase(Locale.ROOT);
+            if ("javascript".equals(lower) || "vbscript".equals(lower) || "data".equals(lower)) {
+                throw new IllegalArgumentException(
+                        "Active annotation URI scheme is not allowed: " + scheme);
+            }
+        }
+        return uri;
     }
 }

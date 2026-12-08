@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -201,6 +202,9 @@ struct DocCore {
     // O_TRUNC on the source would destroy the bytes PDFium is still reading.
     // Never a general-purpose ownership handle.
     std::string sourcePath{};
+    // Temp file backing a document loaded from disk after a qpdf rewrite.
+    // Removed when the document is replaced or freed.
+    std::string ownedPath{};
 
     void* redactPatternCache = nullptr;
     void (*redactPatternDeleter)(void*) = nullptr;
@@ -212,6 +216,14 @@ struct DocCore {
 
     ~DocCore() {
         clearRedactPatternCache();
+        if (!ownedPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(
+                std::filesystem::path(std::u8string(
+                    reinterpret_cast<const char8_t*>(ownedPath.data()),
+                    reinterpret_cast<const char8_t*>(ownedPath.data()) + ownedPath.size())),
+                ec);
+        }
     }
 
     void clearRedactPatternCache() {

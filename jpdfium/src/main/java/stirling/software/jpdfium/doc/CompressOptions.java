@@ -316,12 +316,14 @@ public final class CompressOptions {
          * @deprecated removed option; no-op retained for binary compatibility.
          */
         @Deprecated
+        @SuppressWarnings("unused")
         public Builder recompressLossless(boolean ignored) { return this; }
 
         /**
          * @deprecated removed option; no-op retained for binary compatibility.
          */
         @Deprecated
+        @SuppressWarnings("unused")
         public Builder removeThumbnails(boolean ignored) { return this; }
 
         public CompressOptions build() { return new CompressOptions(this); }
