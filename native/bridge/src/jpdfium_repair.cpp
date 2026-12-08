@@ -450,7 +450,8 @@ std::shared_ptr<QPDF> tryRebuildTruncatedUpdate(const uint8_t* input, size_t inp
             // BufferInputSource owns its copy so the repaired document never reads a
             // destroyed local vector when QPDFWriter later materializes stream data.
             candidate->processInputSource(std::make_shared<BufferInputSource>(
-                "repair-trunc", std::string(reinterpret_cast<const char*>(buf.data()), buf.size())));
+                "repair-trunc",
+                std::string(reinterpret_cast<const char*>(buf.data()), buf.size())));
             if (jpdfium::qpdf_detail::pdfHasDigitalSignature(*candidate)) return {};
             treeRepaired = repairBrokenPageTree(*candidate);
             if (safePageCount(*candidate) == 0) return {};
