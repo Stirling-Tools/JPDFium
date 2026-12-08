@@ -2358,6 +2358,17 @@ class PdfFontEmbedderTest {
         return null;
     }
 
+    @Test
+    void latinGothicFamilyNamesDoNotFallBackToCjk() {
+        // Regression: bare "gothic" in CJK_FAMILY_HINTS made FranklinGothic,
+        // CenturyGothic and similar Latin families resolve to Noto Sans SC.
+        for (String name : List.of("FranklinGothic-Medium", "CenturyGothic-Bold")) {
+            PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose(name);
+            assertFalse(status.source().toLowerCase().contains("notosanssc"),
+                    name + " must not resolve to the CJK fallback: " + status);
+        }
+    }
+
     private record FontProgram(String baseName, byte[] data) {
         String baseNameWithoutSubset() {
             return baseName.length() > 7 && baseName.charAt(6) == '+'
