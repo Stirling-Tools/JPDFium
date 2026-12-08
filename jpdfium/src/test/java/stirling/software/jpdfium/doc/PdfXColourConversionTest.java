@@ -89,6 +89,20 @@ class PdfXColourConversionTest {
     }
 
     @Test
+    void tilingPatternStreamStepsAreClampedAndKeepTheirSign() throws Exception {
+        byte[] out = convert(tilingPatternPage(), PdfXStandard.PDF_X_4);
+        try (PDDocument doc = Loader.loadPDF(out)) {
+            COSDictionary patterns = doc.getPage(0).getResources().getCOSObject()
+                    .getCOSDictionary(COSName.PATTERN);
+            COSStream pattern = (COSStream) patterns.getDictionaryObject(COSName.getPDFName("P1"));
+            assertEquals(-50f, pattern.getFloat(COSName.getPDFName("XStep")), 0f,
+                    "a valid negative step must be kept");
+            assertEquals(-32767f, pattern.getFloat(COSName.getPDFName("YStep")), 0f,
+                    "an oversized step is clamped and keeps its sign");
+        }
+    }
+
+    @Test
     void softMaskedRgbImageIsConvertedAndKeepsItsMask() throws Exception {
         byte[] out = convert(imagePage(true), PdfXStandard.PDF_X_4);
         try (PDDocument doc = Loader.loadPDF(out)) {
@@ -485,6 +499,35 @@ class PdfXColourConversionTest {
 
     private static PdfXOptions.Builder options(PdfXStandard standard) {
         return PdfXOptions.builder().standard(standard).useCompactCmyk().title("fixture");
+    }
+
+    private static byte[] tilingPatternPage() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            COSStream pattern = doc.getDocument().createCOSStream();
+            pattern.setItem(COSName.TYPE, COSName.PATTERN);
+            pattern.setInt(COSName.getPDFName("PatternType"), 1);
+            pattern.setInt(COSName.getPDFName("PaintType"), 1);
+            pattern.setInt(COSName.getPDFName("TilingType"), 1);
+            COSArray bbox = new COSArray();
+            for (int v : new int[] {0, 0, 10, 10}) bbox.add(COSInteger.get(v));
+            pattern.setItem(COSName.BBOX, bbox);
+            pattern.setInt(COSName.getPDFName("XStep"), -50);
+            pattern.setInt(COSName.getPDFName("YStep"), -70000);
+            pattern.setItem(COSName.RESOURCES, new COSDictionary());
+            try (java.io.OutputStream os = pattern.createOutputStream()) {
+                os.write("0 0 5 5 re f".getBytes(StandardCharsets.US_ASCII));
+            }
+            COSDictionary patterns = new COSDictionary();
+            patterns.setItem(COSName.getPDFName("P1"), pattern);
+            COSDictionary resources = new COSDictionary();
+            resources.setItem(COSName.PATTERN, patterns);
+            page.setResources(new PDResources(resources));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            doc.save(out);
+            return out.toByteArray();
+        }
     }
 
     private static byte[] textAndRectangle() throws IOException {
