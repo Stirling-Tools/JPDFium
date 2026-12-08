@@ -980,16 +980,21 @@ void XmlNormalizeLegacyPrefixesNode(pugi::xml_node node, int depth = 0) {
     if (node.type() == pugi::node_element) {
         std::string nn = rewriteName(node.name(), false);
         if (nn != node.name()) node.set_name(nn.c_str());
+        std::vector<std::string> duplicateAttributes;
         for (pugi::xml_attribute attr : node.attributes()) {
             std::string an = rewriteName(attr.name(), true);
             if (an != attr.name()) {
                 // Avoid duplicate xmlns:xmpMM if already present on the same element.
                 if (an.rfind("xmlns:", 0) == 0 && node.attribute(an.c_str())) {
-                    node.remove_attribute(attr);
+                    duplicateAttributes.emplace_back(attr.name());
                 } else {
                     attr.set_name(an.c_str());
                 }
             }
+        }
+        // Removing during the range-for invalidates pugixml's iterator.
+        for (const std::string& name : duplicateAttributes) {
+            node.remove_attribute(name.c_str());
         }
     }
     for (pugi::xml_node child : node.children()) {
@@ -1411,11 +1416,9 @@ void UpdateOrCreatePdfxMetadata(QPDF* qpdf, const char* version, const char* con
         if (creator.empty() && info_dict.hasKey("/Creator")) info_dict.removeKey("/Creator");
         if (producer.empty() && info_dict.hasKey("/Producer")) info_dict.removeKey("/Producer");
         if (keywords.empty() && info_dict.hasKey("/Keywords")) info_dict.removeKey("/Keywords");
-        // Remove /Author and /Subject from /Info when absent/divergent from XMP
-        // dc:creator/dc:description so /Info never conflicts with XMP (PDF/X-4 XMP
-        // synchronization).
-        if (info_dict.hasKey("/Author")) info_dict.removeKey("/Author");
-        if (info_dict.hasKey("/Subject")) info_dict.removeKey("/Subject");
+        // Keep /Author and /Subject. PDF/X conversion must not erase human
+        // metadata; the generated XMP is additional, not a replacement for
+        // the document's existing /Info fields.
     }
     char now[32];
     char nowPdf[32];

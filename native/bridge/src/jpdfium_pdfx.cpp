@@ -2817,7 +2817,9 @@ void Normalise(QPDF& pdf, const Options& options) {
     RemoveForbiddenActionsAndFiles(pdf, options.level);
     SanitizeOutlines(pdf);
     FlattenPrintableAnnotations(pdf);
-    TranscodeLegacyPdf14Images(pdf);
+    // X-4/X-6 permit ICCBased JPX images; only transcode legacy images when
+    // the caller explicitly asked for image conversion.
+    if (options.convert_images) TranscodeLegacyPdf14Images(pdf);
     if (ForbidsTransparency(options.level)) {
         RemoveOptionalContent(pdf, options.allow_strip_oc);
         SplitOversizedCidWidthArrays(pdf);

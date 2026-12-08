@@ -435,7 +435,7 @@ void walkFormFields(QPDFObjectHandle const& field, const std::vector<std::string
     blankStringValue(field, "/RV", lits, st.fieldsBlanked);
     QPDFObjectHandle kids = field.getKey("/Kids");
     if (kids.isArray()) {
-        const int nKids = std::min(kids.getArrayNItems(), 4096);
+        const int nKids = kids.getArrayNItems();
         for (int i = 0; i < nKids && nodeCount < kMaxSanitizeGraphNodes; i++)
             walkFormFields(kids.getArrayItem(i), lits, st, visited, nodeCount, depth + 1);
     }
@@ -657,7 +657,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                     QPDFObjectHandle fields = acro.getKey("/Fields");
                     std::set<QPDFObjGen> visitedFields;
                     size_t fieldNodes = 0;
-                    const int nFields = std::min(fields.getArrayNItems(), 4096);
+                    const int nFields = fields.getArrayNItems();
                     for (int i = 0; i < nFields && fieldNodes < kMaxSanitizeGraphNodes; i++)
                         walkFormFields(fields.getArrayItem(i), lits, st, visitedFields, fieldNodes);
                 }
