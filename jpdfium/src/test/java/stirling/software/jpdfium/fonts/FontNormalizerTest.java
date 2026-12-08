@@ -42,6 +42,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.zip.GZIPInputStream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -661,6 +662,150 @@ class FontNormalizerTest {
             assertEquals(0, second.type1Converted());
             assertEquals(0, second.resubset());
         }
+    }
+
+    @Test
+    void normalizeAllBuildsCidSetFromResubsetProgram() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        assertCidSetMatchesResubsetProgram(cidTrueTypePdf());
+    }
+
+    @Test
+    void normalizeAllBuildsCidSetFromResubsetProgramWithCidToGidMapStream() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        int glyphs = sfntGlyphCount(liberationSansBytes());
+        byte[] identityMap = new byte[2 * glyphs];
+        for (int cid = 0; cid < glyphs; cid++) {
+            identityMap[2 * cid] = (byte) (cid >>> 8);
+            identityMap[2 * cid + 1] = (byte) cid;
+        }
+        byte[] pdf = editCidFont(cidTrueTypePdf(), (doc, descendant) -> descendant.setItem(
+                COSName.CID_TO_GID_MAP,
+                new PDStream(doc, new ByteArrayInputStream(identityMap)).getCOSObject()));
+        assertCidSetMatchesResubsetProgram(pdf);
+    }
+
+    @Test
+    void inlineImageDataWithUnseparatedEiDoesNotEndTheImage() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        int plain = resubsetGlyphCount(cidTrueTypePdf());
+        // "xEI/" sits inside the image data; ending there would expose a fake <0030> Tj.
+        String content = "BT /F1 12 Tf 72 700 Td <0024> Tj "
+                + "BI /W 1 /H 1 /BPC 8 /CS /G ID xEI/N <0030> Tj EI ET";
+        byte[] pdf = editCidFont(cidTrueTypePdf(), (doc, descendant) ->
+                doc.getPage(0).setContents(new PDStream(doc, new ByteArrayInputStream(
+                        content.getBytes(StandardCharsets.US_ASCII)))));
+        assertEquals(plain, resubsetGlyphCount(pdf),
+                "glyphs named only inside inline image data must not be retained");
+    }
+
+    @Test
+    void repairWidthsKeepsCidWidthsWithMalformedItem() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        byte[] pdf = editCidFont(cidTrueTypePdf(), (doc, descendant) -> {
+            COSArray w = new COSArray();
+            w.add(COSInteger.get(36));
+            w.add(intArray(500));
+            w.add(COSName.getPDFName("Bad"));
+            w.add(COSInteger.get(40));
+            w.add(intArray(600));
+            descendant.setItem(COSName.W, w);
+        });
+
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            FontNormalizer.Result result = FontNormalizer.normalizeAll(doc);
+            assertEquals(0, result.widthsRepaired(),
+                    "a partially parsed /W must not be rewritten");
+            try (PDDocument loaded = Loader.loadPDF(doc.saveBytes())) {
+                COSArray w = (COSArray) rawCidDescendant(loaded).getDictionaryObject(COSName.W);
+                assertNotNull(w);
+                assertEquals(5, w.size(), "entries after the malformed item must survive");
+                assertEquals(600, ((COSArray) w.getObject(4)).getInt(0));
+            }
+        }
+    }
+
+    private static void assertCidSetMatchesResubsetProgram(byte[] pdf) throws Exception {
+        int originalGlyphs = sfntGlyphCount(liberationSansBytes());
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            FontNormalizer.Result first = FontNormalizer.normalizeAll(doc);
+            assertEquals(1, first.resubset(), "the untagged CID font must be re-subset");
+            for (int pass = 0; pass < 2; pass++) {
+                if (pass == 1) assertEquals(0, FontNormalizer.normalizeAll(doc).resubset());
+                try (PDDocument loaded = Loader.loadPDF(doc.saveBytes())) {
+                    COSDictionary descendant = cidDescendant(loaded);
+                    assertNotNull(descendant);
+                    COSDictionary descriptor =
+                            (COSDictionary) descendant.getDictionaryObject(COSName.FONT_DESC);
+                    assertNotNull(descriptor);
+                    int subsetGlyphs =
+                            sfntGlyphCount(streamBytes(descriptor, COSName.FONT_FILE2));
+                    assertTrue(subsetGlyphs < originalGlyphs,
+                            "the subset must drop trailing glyphs");
+                    // CID == GID here, so the program holds CIDs 0..numGlyphs-1.
+                    byte[] expected = new byte[(subsetGlyphs - 1) / 8 + 1];
+                    for (int cid = 0; cid < subsetGlyphs; cid++) {
+                        expected[cid / 8] |= (byte) (0x80 >>> (cid & 7));
+                    }
+                    assertArrayEquals(expected, streamBytes(descriptor, COSName.CID_SET),
+                            "/CIDSet must list exactly the glyphs of the re-subset program"
+                                    + " (pass " + (pass + 1) + ")");
+                }
+            }
+        }
+    }
+
+    private static int resubsetGlyphCount(byte[] pdf) throws Exception {
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            assertEquals(1, FontNormalizer.normalizeAll(doc).resubset());
+            try (PDDocument loaded = Loader.loadPDF(doc.saveBytes())) {
+                COSDictionary descriptor = (COSDictionary) cidDescendant(loaded)
+                        .getDictionaryObject(COSName.FONT_DESC);
+                return sfntGlyphCount(streamBytes(descriptor, COSName.FONT_FILE2));
+            }
+        }
+    }
+
+    private static COSArray intArray(int value) {
+        COSArray array = new COSArray();
+        array.add(COSInteger.get(value));
+        return array;
+    }
+
+    /** The F1 descendant read at COS level, so a malformed /W cannot trip PDFBox. */
+    private static COSDictionary rawCidDescendant(PDDocument doc) {
+        COSDictionary fonts = doc.getPage(0).getResources().getCOSObject()
+                .getCOSDictionary(COSName.FONT);
+        COSDictionary font = fonts.getCOSDictionary(COSName.getPDFName("F1"));
+        COSArray descendants = (COSArray) font.getDictionaryObject(COSName.DESCENDANT_FONTS);
+        return (COSDictionary) descendants.getObject(0);
+    }
+
+    @FunctionalInterface
+    private interface CidFontEdit {
+        void apply(PDDocument doc, COSDictionary descendant) throws IOException;
+    }
+
+    private static byte[] editCidFont(byte[] pdf, CidFontEdit edit) throws IOException {
+        try (PDDocument doc = Loader.loadPDF(pdf)) {
+            edit.apply(doc, rawCidDescendant(doc));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    /** numGlyphs from the maxp table of a single-face sfnt. */
+    private static int sfntGlyphCount(byte[] sfnt) {
+        ByteBuffer buf = ByteBuffer.wrap(sfnt);
+        int tables = buf.getShort(4) & 0xFFFF;
+        for (int i = 0; i < tables; i++) {
+            int record = 12 + 16 * i;
+            if (buf.getInt(record) == 0x6D617870) {
+                return buf.getShort(buf.getInt(record + 8) + 4) & 0xFFFF;
+            }
+        }
+        throw new AssertionError("no maxp table");
     }
 
     @Test
