@@ -85,12 +85,18 @@ inline bool allHex(std::string const& value, size_t start, size_t end) {
 // lowercase names such as u00e9. Accept a lowercase escape only when it
 // contains a decimal digit; that keeps u00e9 working while leaving ordinary
 // all-letter names such as "uface" alone.
-inline bool allUpperHex(std::string const& value, size_t start, size_t end) {
+inline bool isUEscapeHex(std::string const& value, size_t start, size_t end) {
+    bool lower = false, digit = false;
     for (size_t i = start; i < end; ++i) {
         char c = value[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
+        if (c >= '0' && c <= '9')
+            digit = true;
+        else if (c >= 'a' && c <= 'f')
+            lower = true;
+        else if (!(c >= 'A' && c <= 'F'))
+            return false;
     }
-    return true;
+    return !lower || digit;
 }
 
 inline bool isSurrogate(uint32_t value) {
@@ -105,7 +111,7 @@ inline uint32_t unicodeForGlyphName(std::string const& raw_name) {
     std::string name = detail::stripGlyphVariant(raw_name);
     if (name.size() == 1) return static_cast<uint8_t>(name[0]);
     if (name.size() >= 5 && name.size() <= 7 && name[0] == 'u' &&
-        detail::allUpperHex(name, 1, name.size())) {
+        detail::isUEscapeHex(name, 1, name.size())) {
         const uint32_t value = static_cast<uint32_t>(std::strtoul(name.c_str() + 1, nullptr, 16));
         if (value <= 0x10FFFF && !detail::isSurrogate(value)) return value;
     }
