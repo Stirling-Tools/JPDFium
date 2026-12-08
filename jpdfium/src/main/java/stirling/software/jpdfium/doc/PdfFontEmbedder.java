@@ -208,6 +208,7 @@ public final class PdfFontEmbedder {
         if (fonts == null || fonts.isEmpty()) return pdf;
         Map<String, byte[]> normalized = new LinkedHashMap<>();
         Map<String, byte[]> originals = new HashMap<>();
+        Set<String> symbolicUse = null;
         for (var entry : fonts.entrySet()) {
             String rawName = entry.getKey();
             String name = rawName == null ? "" : rawName.trim().replaceFirst("^/", "");
@@ -223,7 +224,9 @@ public final class PdfFontEmbedder {
                 }
                 continue;
             }
-            normalized.put(name, singleFace(data, name));
+            if (symbolicUse == null && isSymbolicName(name)) symbolicUse = symbolicUse(pdf);
+            normalized.put(name, singleFace(data, name,
+                    symbolicUse != null && symbolicUse.contains(name)));
         }
         byte[] out = QpdfLib.embedFonts(pdf, normalized, false);
         if (out == null) throw new JPDFiumException("no font matching /BaseFont " + normalized.keySet());
@@ -260,6 +263,7 @@ public final class PdfFontEmbedder {
             names.add(resource.baseName());
             substitutable.merge(resource.baseName(), safeToSubstitute(resource), Boolean::logicalAnd);
         }
+        Set<String> symbolicUse = symbolicUse(resources);
         List<String> missing = List.copyOf(names);
         Map<String, Face> index = indexFor(fontDirs);
         Map<String, byte[]> found = new LinkedHashMap<>();
@@ -286,7 +290,7 @@ public final class PdfFontEmbedder {
                         "embedding restricted by fsType " + fsType));
                 continue;
             }
-            found.put(name, singleFace(data, name));
+            found.put(name, singleFace(data, name, symbolicUse.contains(name)));
             statuses.add(new FontStatus(name, source(face), fsType, true, "embedded"));
         }
         byte[] out = found.isEmpty() ? null : QpdfLib.embedFonts(pdf, found, true);
@@ -403,7 +407,7 @@ public final class PdfFontEmbedder {
         List<String> missing = allMissing.stream()
                 .filter(name -> substitutable.getOrDefault(name, true))
                 .toList();
-        Map<String, byte[]> found = programsFor(missing, fontDirs);
+        Map<String, byte[]> found = programsFor(missing, symbolicUse(resources), fontDirs);
         if (found.isEmpty() || !QpdfLib.embedFontsToFile(input, output, found, true)) {
             Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
             return new FileResult(List.of(), allMissing);
@@ -413,8 +417,8 @@ public final class PdfFontEmbedder {
                 allMissing.stream().filter(n -> !unresolved.contains(n)).toList(), unresolved);
     }
 
-    private static Map<String, byte[]> programsFor(List<String> missing, Path... fontDirs)
-            throws IOException {
+    private static Map<String, byte[]> programsFor(List<String> missing, Set<String> symbolicUse,
+            Path... fontDirs) throws IOException {
         Map<String, Face> index = indexFor(fontDirs);
         Map<String, byte[]> found = new LinkedHashMap<>();
         for (String name : missing) {
@@ -422,9 +426,36 @@ public final class PdfFontEmbedder {
             if (face == null) continue;
             byte[] data = program(face);
             if (!embeddableProgram(programFsType(face, data))) continue;
-            found.put(name, singleFace(data, name));
+            found.put(name, singleFace(data, name, symbolicUse.contains(name)));
         }
         return found;
+    }
+
+    /**
+     * Base names whose every resource is a simple font without {@code /Encoding}, the case the
+     * native embedder treats as symbolic. CID and encoded fonts use the Unicode cmap.
+     */
+    static Set<String> symbolicUse(List<PdfFontAuditor.FontResource> resources) {
+        Map<String, Boolean> use = new HashMap<>();
+        for (PdfFontAuditor.FontResource resource : resources) {
+            use.merge(resource.baseName(),
+                    resource.cidKnown() && !resource.cid() && resource.encoding().isEmpty(),
+                    Boolean::logicalAnd);
+        }
+        Set<String> names = new LinkedHashSet<>();
+        use.forEach((name, symbolic) -> {
+            if (symbolic) names.add(name);
+        });
+        return names;
+    }
+
+    private static Set<String> symbolicUse(byte[] pdf) {
+        if (!QpdfLib.isFontInventorySupported()) return Set.of();
+        try {
+            return symbolicUse(PdfFontAuditor.inventoryBytes(pdf));
+        } catch (RuntimeException e) {
+            return Set.of();
+        }
     }
 
     private static List<String> nonEmbedded(Path pdf) {
@@ -957,7 +988,7 @@ public final class PdfFontEmbedder {
         }
     }
 
-    private static byte[] singleFace(byte[] data, String name) {
+    private static byte[] singleFace(byte[] data, String name, boolean symbolicUse) {
         ByteBuffer b = ByteBuffer.wrap(data);
         byte[] face = data;
         if (data.length >= 16 && b.getInt(0) == TTCF) {
@@ -971,7 +1002,7 @@ public final class PdfFontEmbedder {
             }
             face = extractFace(data, foundFace >= 0 ? foundFace : b.getInt(12));
         }
-        if (isSymbolicName(name)) {
+        if (symbolicUse && isSymbolicName(name)) {
             face = sanitizeSymbolicTrueType(face);
         }
         return face;
@@ -1000,7 +1031,7 @@ public final class PdfFontEmbedder {
         if (cmapRecordOffset < 0) return fontData;
         int cmapOffset = buf.getInt(cmapRecordOffset + 8);
         int cmapLength = buf.getInt(cmapRecordOffset + 12);
-        if (cmapOffset < 0 || cmapLength < 4 || cmapOffset + cmapLength > fontData.length) return fontData;
+        if (cmapOffset < 0 || cmapLength < 4 || (long) cmapOffset + cmapLength > fontData.length) return fontData;
 
         int numSubtables = buf.getShort(cmapOffset + 2) & 0xFFFF;
         if (numSubtables <= 1) return fontData;
