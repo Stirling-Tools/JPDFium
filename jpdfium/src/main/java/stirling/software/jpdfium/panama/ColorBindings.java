@@ -118,13 +118,15 @@ public final class ColorBindings {
     private static final int JPDFIUM_ERR_PDFX_NONCONFORMANT = -11;
     private static final int PDFX_MESSAGE_CAPACITY = 16384;
 
-    private static final MethodHandle PDFX_PREPARE_BYTES = downcallOptionalUnguarded(
+    // PDF/X preparation may decode JPX through PDFium, so it must participate
+    // in the same process-wide NativeGuard as every other PDFium downcall.
+    private static final MethodHandle PDFX_PREPARE_BYTES = downcallOptional(
             "jpdfium_pdfx_prepare_bytes",
             FunctionDescriptor.of(JAVA_INT,
                     ADDRESS, JAVA_LONG, JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT,
                     ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
 
-    private static final MethodHandle PDFX_PREPARE_FILE = downcallOptionalUnguarded(
+    private static final MethodHandle PDFX_PREPARE_FILE = downcallOptional(
             "jpdfium_pdfx_prepare_file",
             FunctionDescriptor.of(JAVA_INT,
                     ADDRESS, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT,
