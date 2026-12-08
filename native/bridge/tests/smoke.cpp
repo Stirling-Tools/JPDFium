@@ -288,7 +288,7 @@ static void runFontEncodingChecks() {
     CHECK(unicodeForGlyphName("nonexistent_glyph_xyz") == 0, "unicode unknown");
     CHECK(unicodeForGlyphName("uFACE") == 0xFACE, "unicode uFACE");
     CHECK(unicodeForGlyphName("uface") == 0, "unicode uface is a name, not a hex escape");
-    CHECK(unicodeForGlyphName("u00e9") == 0, "unicode lowercase u00e9 rejected");
+    CHECK(unicodeForGlyphName("u00e9") == 0xE9, "unicode lowercase u00e9 accepted");
     CHECK(unicodeForGlyphName("u00E9") == 0xE9, "unicode uppercase u00E9");
     CHECK(unicodeForGlyphName("uABCD") == 0xABCD, "unicode uABCD");
     CHECK(unicodeForGlyphName("uni0041") == 0x41, "unicode uni0041");
