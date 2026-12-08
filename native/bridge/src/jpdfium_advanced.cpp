@@ -1188,6 +1188,7 @@ struct FnContentLexer {
     std::string const& data;
     size_t pos = 0;
     bool malformed = false;
+    int array_depth = 0;
 
     void skipSpace() {
         while (pos < data.size()) {
@@ -1286,8 +1287,9 @@ struct FnContentLexer {
                 c == '[' || c == ']' || c == '{' || c == '}' || c == '%') {
                 break;
             }
-            if (c == '#' && pos + 2 < data.size() && std::isxdigit(data[pos + 1]) &&
-                std::isxdigit(data[pos + 2])) {
+            if (c == '#' && pos + 2 < data.size() &&
+                std::isxdigit(static_cast<unsigned char>(data[pos + 1])) &&
+                std::isxdigit(static_cast<unsigned char>(data[pos + 2]))) {
                 out +=
                     static_cast<char>(std::strtoul(data.substr(pos + 1, 2).c_str(), nullptr, 16));
                 pos += 3;
@@ -1326,16 +1328,28 @@ struct FnContentLexer {
     bool array(FnContentOperand& out) {
         if (pos >= data.size() || data[pos] != '[') return false;
         ++pos;
+        if (++array_depth > 32) {
+            malformed = true;
+            --array_depth;
+            return false;
+        }
         out.kind = FnContentOperand::Kind::Array;
         while (pos < data.size()) {
             skipSpace();
-            if (pos >= data.size()) return false;
+            if (pos >= data.size()) {
+                --array_depth;
+                return false;
+            }
             if (data[pos] == ']') {
                 ++pos;
+                --array_depth;
                 return true;
             }
             FnContentToken token;
-            if (!next(token)) return false;
+            if (!next(token)) {
+                --array_depth;
+                return false;
+            }
             if (!token.word) {
                 if (token.operand.kind == FnContentOperand::Kind::String) {
                     out.strings.push_back(token.operand.text);
@@ -1345,6 +1359,7 @@ struct FnContentLexer {
                 }
             }
         }
+        --array_depth;
         return false;
     }
 
@@ -1618,6 +1633,21 @@ static void fn_scan_resource_streams(QPDFObjectHandle const& resources,
     auto patterns = resources.getKey("/Pattern");
     if (patterns.isDictionary()) {
         for (auto const& entry : patterns.getDictAsMap()) scan_stream(entry.second, resources);
+    }
+
+    auto extgstates = resources.getKey("/ExtGState");
+    if (extgstates.isDictionary()) {
+        for (auto const& entry : extgstates.getDictAsMap()) {
+            auto const& gs = entry.second;
+            if (!gs.isDictionary()) continue;
+            auto smask = gs.getKey("/SMask");
+            if (!smask.isDictionary()) continue;
+            auto group = smask.getKey("/G");
+            if (!group.isStream()) continue;
+            auto group_resources = group.getDict().getKey("/Resources");
+            if (!group_resources.isDictionary()) group_resources = resources;
+            scan_stream(group, group_resources);
+        }
     }
 
     auto fonts = resources.getKey("/Font");
@@ -2008,11 +2038,12 @@ static void repair_cid_font_widths(QPDFObjectHandle& font, QPDFObjectHandle& tar
 
 // Convert a CFF-in-SFNT (OTTO) program into a bare CFF stream (/Type1C or /CIDFontType0C)
 // when attached to a /Type1, /MMType1, or /CIDFontType0 dictionary.
-// Repair or synthesize /CIDSet on a CIDFont descriptor so its bitset matches the drawn CIDs.
+// Rebuild /CIDSet only after a re-subset; drawn CIDs alone would narrow a valid set
+// below the CIDs present in the program (ISO 19005-2 6.2.11.4.2).
 static void repair_cidset_stream(QPDF& pdf, QPDFObjectHandle& font, QPDFObjectHandle& descriptor,
                                  bool did_resubset, bool have_active_cids,
                                  std::set<uint32_t> const& active_cids, FontNormalizeState& state) {
-    if (!descriptor.hasKey("/CIDSet") && !did_resubset) return;
+    if (!did_resubset && !have_active_cids) return;
     std::set<uint32_t> cids{0};
     bool complete = true;
     if (have_active_cids) {
