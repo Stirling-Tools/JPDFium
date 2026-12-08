@@ -48,6 +48,8 @@ jobs:
       cache-key: ${{ steps.prep.outputs.cache-key }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
@@ -57,11 +59,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
 
       - id: prep
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PDF_COUNT: ${{ github.event.inputs.pdf-count }}
+          SEED: ${{ env.SEED }}
         run: |
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
             COUNT=500
           else
-            COUNT="${{ github.event.inputs.pdf-count || '3000' }}"
+            COUNT="${INPUT_PDF_COUNT:-3000}"
           fi
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
 
@@ -69,7 +75,7 @@ jobs:
                      | cut -c1-12)
           LIST_HASH=$(sha256sum jpdfium/src/test/java/stirling/software/jpdfium/PdfCorpus.java \
                       | cut -c1-12)
-          echo "cache-key=corpus-v2-${GEN_HASH}-${LIST_HASH}-${{ env.SEED }}-${COUNT}" \
+          echo "cache-key=corpus-v2-${GEN_HASH}-${LIST_HASH}-${SEED}-${COUNT}" \
             >> "$GITHUB_OUTPUT"
 
       - name: Restore corpus cache
@@ -132,6 +138,16 @@ jobs:
       - name: Build real bridge
         run: bash native/build-real.sh
 
+      # The default unit-test gate uses the stub bridge, so run the
+      # security-critical save/redaction tests against the real bridge here,
+      # where the native artifact already exists.
+      - name: Security-critical real-bridge tests
+        run: |
+          ./gradlew :jpdfium:integrationTest \
+            --tests "stirling.software.jpdfium.redact.SanitizeStageRedactTest" \
+            --tests "stirling.software.jpdfium.doc.PdfAnnotationBuilderTest" \
+            --no-daemon --stacktrace
+
       - name: Stage natives
         run: |
           mkdir -p native/dist/linux-x64
@@ -187,6 +203,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:

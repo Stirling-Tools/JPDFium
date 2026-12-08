@@ -30,6 +30,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build deps (Linux + mingw-w64)
         run: |
           sudo sed -i \
@@ -37,7 +39,7 @@ jobs:
             -e 's|http://archive\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             -e 's|http://security\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
-          for attempt in 1 2 3; do
+          for _ in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y \
               build-essential icu-devtools libicu-dev \
               mingw-w64 binutils-mingw-w64 \
@@ -94,6 +96,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         # The musl legs build + smoke inside an Alpine container which ships its
@@ -579,6 +583,8 @@ jobs:
       packages: write   # Publish jars to GitHub Packages
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
@@ -586,6 +592,8 @@ jobs:
           java-version: '25'
 
       - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+        with:
+          cache-disabled: true
 
       - name: Install jextract
         run: |
@@ -619,9 +627,9 @@ jobs:
       - name: Resolve version
         id: v
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
-            VERSION="${{ inputs.version }}"
-          elif [ "${{ github.ref_type }}" = "tag" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${INPUTS_VERSION}" ]; then
+            VERSION="${INPUTS_VERSION}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             REF="${GITHUB_REF_NAME}"
             VERSION="${REF#v}"
           else
@@ -640,6 +648,8 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Publishing version: $VERSION"
+        env:
+          INPUTS_VERSION: ${{ inputs.version }}
 
       - name: Publish to GitHub Packages
         env:
@@ -665,8 +675,12 @@ jobs:
             --no-daemon --stacktrace
 
       - name: Summary
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
-          echo "### Published to GitHub Packages" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Version: \`${{ steps.v.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "Repo: <https://github.com/${{ github.repository }}/packages>" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "### Published to GitHub Packages"
+            echo ""
+            echo "Version: \`$VERSION\`"
+            echo "Repo: <https://github.com/${GITHUB_REPOSITORY}/packages>"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -39,6 +39,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
@@ -85,7 +87,7 @@ jobs:
       - name: Probe load in clean environment (publishToMavenLocal + smoke via local repo)
         run: |
           ./gradlew publishToMavenLocal -Pjpdfium.version=0.0.0-probe --no-daemon --stacktrace
-          ls -R ~/.m2/repository/com/stirling/jpdfium-natives-${{ matrix.platform }}/ | head -n 50
+          find ~/.m2/repository/com/stirling/jpdfium-natives-${{ matrix.platform }}/ -maxdepth 5 -print | head -n 50
 
       - name: Functional smoke test (load native)
         # darwin-x64 runs natively on macos-15-intel, so its x64 JVM loads the
