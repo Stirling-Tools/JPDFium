@@ -3,11 +3,14 @@ package stirling.software.jpdfium.doc;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.QpdfLib;
 
+import org.apache.fontbox.ttf.TTFParser;
+import org.apache.fontbox.ttf.TrueTypeFont;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
@@ -16,6 +19,7 @@ import org.apache.pdfbox.cos.COSFloat;
 import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -564,6 +568,317 @@ class PdfFontEmbedderTest {
     @Test
     void sharedCidDescendantLeavesCidFontUnresolved() throws Exception {
         assertCidSubstituteUnresolved("<0001> <0041>", PdfFontEmbedderTest::sharingDescendant);
+    }
+
+    @Test
+    void supplementaryPlaneToUnicodeEmbedsTheCidFont(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        Path dir = Files.createDirectories(temp.resolve("fonts"));
+        Files.write(dir.resolve("DejaVuSans.ttf"),
+                PdfFontEmbedder.bundledProgram("DejaVuSans.ttf.xz"));
+        // Surrogate pairs for U+1D538, U+1D53B and U+1D53C, which DejaVu Sans covers.
+        String toUnicode = """
+                1 beginbfchar
+                <0001> <D835DD38>
+                endbfchar
+                1 beginbfrange
+                <0002> <0003> <D835DD3B>
+                endbfrange
+                """;
+        byte[] input = drawing(identityCidPdf("DejaVuSans", toUnicode),
+                "BT /F1 12 Tf 72 700 Td <000100020003> Tj ET", false);
+
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
+
+        assertTrue(result.embedded().contains("DejaVuSans"), result.statuses().toString());
+        try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
+            COSBase mapping = identityCidDescendant(pdf).getDictionaryObject(COSName.CID_TO_GID_MAP);
+            assertTrue(mapping instanceof COSStream, "supplementary CIDs need a /CIDToGIDMap");
+            byte[] bytes;
+            try (var in = ((COSStream) mapping).createInputStream()) {
+                bytes = in.readAllBytes();
+            }
+            assertEquals(8, bytes.length, "CIDs 0 to 3 need two-byte glyph entries");
+            Set<Integer> gids = new HashSet<>();
+            for (int cid = 1; cid <= 3; cid++) {
+                int gid = ((bytes[2 * cid] & 0xFF) << 8) | (bytes[2 * cid + 1] & 0xFF);
+                assertNotEquals(0, gid, "CID " + cid + " must reach a real glyph");
+                gids.add(gid);
+            }
+            assertEquals(3, gids.size(), "each supplementary scalar has its own glyph");
+        }
+    }
+
+    @Test
+    void identityFallbackMarksEveryProgramGlyphInCidSet(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        byte[] donor;
+        try (InputStream in = liberationSansStream()) {
+            // fsType 0x0100 forbids subsetting, so the full program is installed.
+            donor = withFsType(in.readAllBytes(), 0x0100);
+        }
+        int glyphA;
+        int glyphB;
+        try (TrueTypeFont ttf = new TTFParser().parse(new RandomAccessReadBuffer(donor))) {
+            glyphA = ttf.getUnicodeCmapLookup().getGlyphId('A');
+            glyphB = ttf.getUnicodeCmapLookup().getGlyphId('B');
+        }
+        assertTrue(glyphA > 0 && glyphB > 0 && glyphA != glyphB);
+        Path dir = Files.createDirectories(temp.resolve("fonts"));
+        Files.write(dir.resolve("LiberationSans.ttf"), donor);
+        // CID equals the donor glyph id, so the program keeps an Identity mapping.
+        String cid = "%04X".formatted(glyphA);
+        byte[] input = drawing(identityCidPdf("LiberationSans", "<%s> <0041>".formatted(cid)),
+                "BT /F1 12 Tf 72 700 Td <" + cid + "> Tj ET", false);
+
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
+
+        assertTrue(result.embedded().contains("LiberationSans"), result.statuses().toString());
+        try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
+            COSDictionary descendant = identityCidDescendant(pdf);
+            assertEquals(COSName.IDENTITY, descendant.getDictionaryObject(COSName.CID_TO_GID_MAP));
+            COSBase cidSet = descendant.getCOSDictionary(COSName.FONT_DESC)
+                    .getDictionaryObject(COSName.getPDFName("CIDSet"));
+            assertTrue(cidSet instanceof COSStream, "the fallback must keep a /CIDSet");
+            byte[] bits;
+            try (var in = ((COSStream) cidSet).createInputStream()) {
+                bits = in.readAllBytes();
+            }
+            assertTrue(bits.length > glyphB / 8, "/CIDSet must cover every program glyph");
+            assertEquals(0x80 >> (glyphB & 7), bits[glyphB / 8] & (0x80 >> (glyphB & 7)),
+                    "an undrawn glyph of the full program is still a live CID");
+        }
+    }
+
+    @Test
+    void sharedFormIsRescannedUnderDifferentInheritedResources() throws Exception {
+        assertCidSubstituteUnresolved("<0001> <0041>",
+                PdfFontEmbedderTest::sharedFormUnderTwoResourceDicts);
+    }
+
+    // The form has no /Resources: /FX is Helvetica on page 1 and the CID font on page 2,
+    // so a memo keyed only by the form would miss the unmapped CID 2 drawn on page 2.
+    private static byte[] sharedFormUnderTwoResourceDicts(byte[] input) throws Exception {
+        try (PDDocument pdf = Loader.loadPDF(input)) {
+            COSDictionary first = pdf.getPage(0).getResources().getCOSObject();
+            COSDictionary firstFonts = first.getCOSDictionary(COSName.FONT);
+            COSDictionary cidFont = firstFonts.getCOSDictionary(COSName.getPDFName("F1"));
+            COSDictionary helvetica = new COSDictionary();
+            helvetica.setItem(COSName.TYPE, COSName.FONT);
+            helvetica.setItem(COSName.SUBTYPE, COSName.TYPE1);
+            helvetica.setName(COSName.BASE_FONT, "Helvetica");
+            helvetica.setItem(COSName.ENCODING, COSName.WIN_ANSI_ENCODING);
+            firstFonts.setItem("FX", helvetica);
+            COSStream form = new COSStream();
+            form.setItem(COSName.TYPE, COSName.XOBJECT);
+            form.setItem(COSName.SUBTYPE, COSName.FORM);
+            form.setItem(COSName.BBOX, PDRectangle.LETTER.getCOSArray());
+            try (OutputStream out = form.createOutputStream()) {
+                out.write("BT /FX 12 Tf 72 700 Td <0002> Tj ET"
+                        .getBytes(StandardCharsets.US_ASCII));
+            }
+            COSDictionary firstXObjects = new COSDictionary();
+            firstXObjects.setItem("X0", form);
+            first.setItem(COSName.XOBJECT, firstXObjects);
+
+            COSDictionary secondFonts = new COSDictionary();
+            secondFonts.setItem("F1", cidFont);
+            secondFonts.setItem("FX", cidFont);
+            COSDictionary secondXObjects = new COSDictionary();
+            secondXObjects.setItem("X0", form);
+            COSDictionary second = new COSDictionary();
+            second.setItem(COSName.FONT, secondFonts);
+            second.setItem(COSName.XOBJECT, secondXObjects);
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            page.setResources(new PDResources(second));
+            pdf.addPage(page);
+            for (PDPage each : pdf.getPages()) {
+                each.setContents(new PDStream(pdf, new ByteArrayInputStream(
+                        "/X0 Do".getBytes(StandardCharsets.US_ASCII))));
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    void sharedResourcesAcrossManyPagesDoNotExhaustTheScanBudget() throws Exception {
+        assertCidRemap("<0001> <0041>", PdfFontEmbedderTest::manyPagesSharingResources);
+    }
+
+    // 60 pages re-entering 40 shared patterns and a form exceed the 2048-scan budget
+    // unless repeated scans of the same stream are memoized.
+    private static byte[] manyPagesSharingResources(byte[] input) throws Exception {
+        try (PDDocument pdf = Loader.loadPDF(input)) {
+            COSDictionary resources = pdf.getPage(0).getResources().getCOSObject();
+            COSDictionary patterns = new COSDictionary();
+            for (int i = 0; i < 40; i++) {
+                COSStream pattern = new COSStream();
+                pattern.setItem(COSName.TYPE, COSName.PATTERN);
+                pattern.setInt(COSName.PATTERN_TYPE, 1);
+                pattern.setInt(COSName.PAINT_TYPE, 1);
+                pattern.setInt(COSName.TILING_TYPE, 1);
+                pattern.setItem(COSName.BBOX, new PDRectangle(1, 1).getCOSArray());
+                pattern.setInt(COSName.X_STEP, 1);
+                pattern.setInt(COSName.Y_STEP, 1);
+                pattern.setItem(COSName.RESOURCES, new COSDictionary());
+                try (OutputStream out = pattern.createOutputStream()) {
+                    out.write("0 0 1 1 re f".getBytes(StandardCharsets.US_ASCII));
+                }
+                patterns.setItem("P" + i, pattern);
+            }
+            resources.setItem(COSName.PATTERN, patterns);
+            COSStream form = new COSStream();
+            form.setItem(COSName.TYPE, COSName.XOBJECT);
+            form.setItem(COSName.SUBTYPE, COSName.FORM);
+            form.setItem(COSName.BBOX, PDRectangle.LETTER.getCOSArray());
+            try (OutputStream out = form.createOutputStream()) {
+                out.write("BT /F1 12 Tf 72 700 Td <0001> Tj ET"
+                        .getBytes(StandardCharsets.US_ASCII));
+            }
+            COSDictionary xobjects = new COSDictionary();
+            xobjects.setItem("X0", form);
+            resources.setItem(COSName.XOBJECT, xobjects);
+            for (int i = 0; i < 60; i++) {
+                PDPage page = i == 0 ? pdf.getPage(0) : new PDPage(PDRectangle.LETTER);
+                if (i > 0) {
+                    page.setResources(new PDResources(resources));
+                    pdf.addPage(page);
+                }
+                page.setContents(new PDStream(pdf, new ByteArrayInputStream(
+                        "/X0 Do".getBytes(StandardCharsets.US_ASCII))));
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    void type1ProgramIsNotRefusedAsFsTypeRestricted(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        String name = "JpdfiumTestType";
+        Path dir = Files.createDirectories(temp.resolve("type1"));
+        Files.write(dir.resolve(name + ".pfa"), type1Program(name));
+        byte[] input;
+        try (PDDocument pdf = new PDDocument()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            pdf.addPage(page);
+            COSDictionary font = new COSDictionary();
+            font.setItem(COSName.TYPE, COSName.FONT);
+            font.setItem(COSName.SUBTYPE, COSName.TYPE1);
+            font.setName(COSName.BASE_FONT, name);
+            font.setItem(COSName.ENCODING, COSName.WIN_ANSI_ENCODING);
+            COSDictionary fonts = new COSDictionary();
+            fonts.setItem("F1", font);
+            COSDictionary resources = new COSDictionary();
+            resources.setItem(COSName.FONT, fonts);
+            page.setResources(new PDResources(resources));
+            page.setContents(new PDStream(pdf, new ByteArrayInputStream(
+                    "BT /F1 12 Tf 72 700 Td (A) Tj ET".getBytes(StandardCharsets.US_ASCII))));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            input = out.toByteArray();
+        }
+
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
+
+        assertTrue(result.statuses().stream().noneMatch(s -> s.reason().contains("fsType")),
+                "a Type 1 program has no fsType to restrict it: " + result.statuses());
+        assertTrue(result.embedded().contains(name), result.statuses().toString());
+    }
+
+    /** A minimal PFA Type 1 font whose only outlined glyph is A. */
+    private static byte[] type1Program(String fontName) {
+        String clear = """
+                %!PS-AdobeFont-1.0: NAME 001.000
+                11 dict begin
+                /FontInfo 2 dict dup begin
+                /FullName (NAME) readonly def
+                /FamilyName (NAME) readonly def
+                end readonly def
+                /FontName /NAME def
+                /Encoding StandardEncoding def
+                /PaintType 0 def
+                /FontType 1 def
+                /FontMatrix [0.001 0 0 0.001 0 0] readonly def
+                /FontBBox {0 0 500 700} readonly def
+                currentdict end
+                currentfile eexec
+                """.replace("NAME", fontName);
+        ByteArrayOutputStream priv = new ByteArrayOutputStream();
+        priv.writeBytes(new byte[4]);
+        priv.writeBytes("""
+                dup /Private 8 dict dup begin
+                /RD{string currentfile exch readstring pop}executeonly def
+                /ND{noaccess def}executeonly def
+                /NP{noaccess put}executeonly def
+                /lenIV 4 def
+                /BlueValues [] def
+                /MinFeature{16 16}def
+                /password 5839 def
+                2 index /CharStrings 2 dict dup begin
+                """.getBytes(StandardCharsets.US_ASCII));
+        writeCharString(priv, ".notdef", "0 500 hsbw endchar");
+        writeCharString(priv, "A", "0 500 hsbw 100 0 rmoveto 300 0 rlineto 0 500 rlineto"
+                + " -300 0 rlineto closepath endchar");
+        priv.writeBytes("""
+                end
+                end
+                readonly put
+                noaccess put
+                dup /FontName get exch definefont pop
+                mark currentfile closefile
+                """.getBytes(StandardCharsets.US_ASCII));
+        byte[] cipher = type1Encrypt(priv.toByteArray(), 55665);
+        StringBuilder pfa = new StringBuilder(clear);
+        for (int i = 0; i < cipher.length; i++) {
+            pfa.append(String.format("%02x", cipher[i] & 0xFF));
+            if (i % 32 == 31) pfa.append('\n');
+        }
+        pfa.append('\n');
+        for (int i = 0; i < 8; i++) pfa.append("0".repeat(64)).append('\n');
+        pfa.append("cleartomark\n");
+        return pfa.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static final Map<String, Integer> TYPE1_OPERATORS =
+            Map.of("rlineto", 5, "closepath", 9, "hsbw", 13, "endchar", 14, "rmoveto", 21);
+
+    private static void writeCharString(ByteArrayOutputStream out, String glyph, String program) {
+        ByteArrayOutputStream plain = new ByteArrayOutputStream();
+        plain.writeBytes(new byte[4]);
+        for (String token : program.split(" ")) {
+            Integer operator = TYPE1_OPERATORS.get(token);
+            int v = operator == null ? Integer.parseInt(token) : 0;
+            if (operator != null) {
+                plain.write(operator);
+            } else if (v >= -107 && v <= 107) {
+                plain.write(v + 139);
+            } else if (v >= 108 && v <= 1131) {
+                plain.write((v - 108) / 256 + 247);
+                plain.write((v - 108) % 256);
+            } else {
+                plain.write((-v - 108) / 256 + 251);
+                plain.write((-v - 108) % 256);
+            }
+        }
+        byte[] encrypted = type1Encrypt(plain.toByteArray(), 4330);
+        out.writeBytes(("/" + glyph + " " + encrypted.length + " RD ")
+                .getBytes(StandardCharsets.US_ASCII));
+        out.writeBytes(encrypted);
+        out.writeBytes(" ND\n".getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private static byte[] type1Encrypt(byte[] plain, int r) {
+        byte[] cipher = new byte[plain.length];
+        for (int i = 0; i < plain.length; i++) {
+            int c = (plain[i] & 0xFF) ^ (r >> 8);
+            cipher[i] = (byte) c;
+            r = ((c + r) * 52845 + 22719) & 0xFFFF;
+        }
+        return cipher;
     }
 
     /** Edits a generated fixture before it is embedded. */
