@@ -860,7 +860,13 @@ public final class PdfFontEmbedder {
     private static int programFsType(Face face, byte[] data) {
         if (face.resource() != null) return face.fsType();
         try {
-            return data.length < 12 ? -1 : fsType(ByteBuffer.wrap(data), 0);
+            if (data.length < 12) return -1;
+            ByteBuffer b = ByteBuffer.wrap(data);
+            int tag = b.getInt(0);
+            // Type 1 programs have no OS/2 table, so they carry no fsType restriction.
+            boolean sfnt = tag == 0x00010000 || tag == 0x74727565 || tag == 0x4F54544F;
+            if (!sfnt && tag != TTCF) return 0;
+            return fsType(b, tag == TTCF ? b.getInt(12) : 0);
         } catch (RuntimeException malformed) {
             return -1;
         }

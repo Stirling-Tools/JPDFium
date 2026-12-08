@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1988,7 +1989,7 @@ bool subsetKeepsCidGlyphs(FT_Library lib, std::string const& subset,
     bool same = !FT_Select_Charmap(face, FT_ENCODING_UNICODE);
     for (auto const& [cid, gid] : cidGlyph) {
         auto it = unicodeByCid.find(cid);
-        uint32_t scalar = it == unicodeByCid.end() ? 0 : UnicodeScalar::decode(it->second);
+        uint32_t scalar = it == unicodeByCid.end() ? 0 : it->second;
         if (!scalar || FT_Get_Char_Index(face, scalar) != gid) {
             same = false;
             break;
@@ -2005,6 +2006,7 @@ constexpr uint32_t kMaxCid = 0xFFFF;
 // Overlapping full-width ranges would otherwise cost 65536 inserts per line.
 constexpr uint64_t kMaxToUnicodeEntries = 1 << 20;
 
+// Values are decoded Unicode scalars; surrogate pairs are resolved here, once.
 std::map<uint32_t, uint32_t> parseToUnicode(QPDFObjectHandle const& font) {
     std::map<uint32_t, uint32_t> map;
     auto stream = font.getKey("/ToUnicode");
@@ -2113,16 +2115,16 @@ std::map<uint32_t, uint32_t> parseToUnicode(QPDFObjectHandle const& font) {
                     // valid scalar.
                     if ((unicode & 0xFF) + (high - low) > 0xFF) return false;
                     for (uint32_t code = low; code <= high; ++code) {
-                        uint32_t value = unicode + (code - low);
-                        if (UnicodeScalar::decode(value) == 0) return false;
+                        uint32_t value = UnicodeScalar::decode(unicode + (code - low));
+                        if (value == 0) return false;
                         map[code] = value;
                     }
                 } else if (destinationBytes <= 2) {
                     uint64_t base = unicode;
                     for (uint32_t code = low; code <= high; ++code) {
                         uint64_t value = base + (code - low);
-                        if (value > 0x10FFFF) return false;
-                        map[code] = uint32_t(value);
+                        // A two-byte destination cannot carry past U+FFFF; leave it unmapped.
+                        map[code] = value > 0xFFFF ? 0 : uint32_t(value);
                     }
                 } else {
                     return false;
@@ -2501,15 +2503,32 @@ struct CidScanResult {
     bool complete = true;
 };
 
+// Stream, inherited font selection, and the inherited resources its names resolve in.
+using ScanKey = std::tuple<QPDFObjGen, bool, QPDFObjGen>;
+
+// Keys persist so shared streams are scanned once per document; a stream inheriting
+// direct resources cannot be pinned, so its key is released after the scan.
+bool enterScan(std::set<ScanKey>& seen, QPDFObjectHandle const& stream, bool selected,
+               QPDFObjectHandle const& fallback, ScanKey& key, bool& release) {
+    release = false;
+    if (!stream.isIndirect()) return true;
+    bool inherits = !stream.getDict().getKey("/Resources").isDictionary();
+    bool pinned = !inherits || fallback.isIndirect();
+    key = {stream.getObjGen(), selected,
+           inherits && fallback.isIndirect() ? fallback.getObjGen() : QPDFObjGen()};
+    if (!seen.insert(key).second) return false;
+    release = !pinned;
+    return true;
+}
+
 void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle const& target,
-                         std::set<uint32_t>& cids, int depth,
-                         std::set<std::pair<QPDFObjGen, bool>>& seenStreams, int& budget,
-                         bool& complete, bool twoByte = true);
+                         std::set<uint32_t>& cids, int depth, std::set<ScanKey>& seenStreams,
+                         int& budget, bool& complete, bool twoByte = true);
 
 void scanContentStream(std::string const& data, QPDFObjectHandle const& resources,
                        QPDFObjectHandle const& target, std::set<uint32_t>& cids, int depth,
-                       std::set<std::pair<QPDFObjGen, bool>>& seenStreams, int& budget,
-                       bool& complete, bool twoByte = true, bool initialSelected = false) {
+                       std::set<ScanKey>& seenStreams, int& budget, bool& complete,
+                       bool twoByte = true, bool initialSelected = false) {
     if (depth > 16 || budget-- <= 0) {
         complete = false;
         return;
@@ -2563,13 +2582,9 @@ void scanContentStream(std::string const& data, QPDFObjectHandle const& resource
                     auto form = xobjects.getKey("/" + operands.back().text);
                     if (form.isStream() &&
                         form.getDict().getKey("/Subtype").isNameAndEquals("/Form")) {
-                        bool seen = false;
-                        QPDFObjGen formId;
-                        if (form.isIndirect()) {
-                            formId = form.getObjGen();
-                            seen = !seenStreams.insert({formId, selected}).second;
-                        }
-                        if (!seen) {
+                        ScanKey key;
+                        bool release = false;
+                        if (enterScan(seenStreams, form, selected, resources, key, release)) {
                             auto formResources = form.getDict().getKey("/Resources");
                             if (!formResources.isDictionary()) formResources = resources;
                             try {
@@ -2587,7 +2602,7 @@ void scanContentStream(std::string const& data, QPDFObjectHandle const& resource
                             } catch (...) {
                                 complete = false;
                             }
-                            if (form.isIndirect()) seenStreams.erase({formId, selected});
+                            if (release) seenStreams.erase(key);
                         }
                     }
                 }
@@ -2602,9 +2617,8 @@ void scanContentStream(std::string const& data, QPDFObjectHandle const& resource
 }
 
 void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle const& target,
-                         std::set<uint32_t>& cids, int depth,
-                         std::set<std::pair<QPDFObjGen, bool>>& seenStreams, int& budget,
-                         bool& complete, bool twoByte) {
+                         std::set<uint32_t>& cids, int depth, std::set<ScanKey>& seenStreams,
+                         int& budget, bool& complete, bool twoByte) {
     if (depth > 16 || budget <= 0 || !resources.isDictionary()) {
         if (budget <= 0) complete = false;
         return;
@@ -2614,13 +2628,9 @@ void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle con
             if (budget <= 0) complete = false;
             return;
         }
-        bool seen = false;
-        QPDFObjGen id;
-        if (stream.isIndirect()) {
-            id = stream.getObjGen();
-            seen = !seenStreams.insert({id, false}).second;
-        }
-        if (seen) return;
+        ScanKey key;
+        bool release = false;
+        if (!enterScan(seenStreams, stream, false, fallbackResources, key, release)) return;
         auto streamResources = stream.getDict().getKey("/Resources");
         if (!streamResources.isDictionary()) streamResources = fallbackResources;
         try {
@@ -2636,7 +2646,7 @@ void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle con
         } catch (...) {
             complete = false;
         }
-        if (stream.isIndirect()) seenStreams.erase({id, false});
+        if (release) seenStreams.erase(key);
     };
 
     auto patterns = resources.getKey("/Pattern");
@@ -2678,7 +2688,7 @@ void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle con
 CidScanResult usedCidsForFont(QPDF& qpdf, QPDFObjectHandle const& target, bool twoByte = true) {
     CidScanResult result;
     int budget = 2048;
-    std::set<std::pair<QPDFObjGen, bool>> seenStreams;
+    std::set<ScanKey> seenStreams;
     try {
         for (auto& page : QPDFPageDocumentHelper{qpdf}.getAllPages()) {
             auto pageObj = page.getObjectHandle();
@@ -2694,20 +2704,25 @@ CidScanResult usedCidsForFont(QPDF& qpdf, QPDFObjectHandle const& target, bool t
             auto scanStreamData = [&](QPDFObjectHandle stream,
                                       QPDFObjectHandle const& fallbackResources) {
                 if (!stream.isStream()) return;
+                ScanKey key;
+                bool release = false;
+                if (!enterScan(seenStreams, stream, false, fallbackResources, key, release)) return;
                 auto streamResources = stream.getDict().getKey("/Resources");
                 if (!streamResources.isDictionary()) streamResources = fallbackResources;
                 try {
                     auto data = stream.getStreamData(qpdf_dl_generalized);
-                    if (!data || !data->getSize()) return;
-                    std::string content(reinterpret_cast<char const*>(data->getBuffer()),
-                                        data->getSize());
-                    scanContentStream(content, streamResources, target, result.cids, 0, seenStreams,
-                                      budget, result.complete, twoByte);
-                    scanResourceStreams(streamResources, target, result.cids, 0, seenStreams,
-                                        budget, result.complete, twoByte);
+                    if (data && data->getSize()) {
+                        std::string content(reinterpret_cast<char const*>(data->getBuffer()),
+                                            data->getSize());
+                        scanContentStream(content, streamResources, target, result.cids, 0,
+                                          seenStreams, budget, result.complete, twoByte);
+                        scanResourceStreams(streamResources, target, result.cids, 0, seenStreams,
+                                            budget, result.complete, twoByte);
+                    }
                 } catch (...) {
                     result.complete = false;
                 }
+                if (release) seenStreams.erase(key);
             };
             std::string pageContent;
             size_t pageContentBytes = 0;
@@ -2796,8 +2811,7 @@ bool coversWidthCids(QPDFObjectHandle const& font, std::map<uint32_t, uint32_t> 
 
 bool cidGlyphOrderMatches(FT_Face face, std::map<uint32_t, uint32_t> const& unicodeByCid) {
     if (unicodeByCid.empty() || FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return false;
-    for (auto const& [cid, unicode] : unicodeByCid) {
-        uint32_t scalar = UnicodeScalar::decode(unicode);
+    for (auto const& [cid, scalar] : unicodeByCid) {
         if (!scalar || FT_Get_Char_Index(face, scalar) != cid) return false;
     }
     return true;
@@ -2807,8 +2821,7 @@ bool mapCidsToGlyphs(FT_Face face, std::map<uint32_t, uint32_t> const& unicodeBy
                      std::set<uint32_t> const& usedCids, std::map<uint32_t, FT_UInt>& cidGlyph) {
     cidGlyph.clear();
     if (unicodeByCid.empty() || FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return false;
-    for (auto const& [cid, unicode] : unicodeByCid) {
-        uint32_t scalar = UnicodeScalar::decode(unicode);
+    for (auto const& [cid, scalar] : unicodeByCid) {
         FT_UInt gid = scalar ? FT_Get_Char_Index(face, scalar) : 0;
         if (!gid) {
             if (!usedCids.empty() && !usedCids.contains(cid)) {
@@ -3242,9 +3255,13 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                         targetGlyphs.clear();
                         if (cidRemap) {
                             writeCidToGidMap(cidGlyph);
-                        } else if (target.getKey("/CIDToGIDMap").isNull()) {
-                            target.replaceKey("/CIDToGIDMap",
-                                              QPDFObjectHandle::newName("/Identity"));
+                        } else {
+                            // Identity over the full program makes every glyph a live CID,
+                            // so let /CIDSet enumerate the program rather than cidGlyph.
+                            cidGlyph.clear();
+                            if (target.getKey("/CIDToGIDMap").isNull())
+                                target.replaceKey("/CIDToGIDMap",
+                                                  QPDFObjectHandle::newName("/Identity"));
                         }
                     }
                 }
