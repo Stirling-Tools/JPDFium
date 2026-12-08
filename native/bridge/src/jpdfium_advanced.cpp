@@ -2950,9 +2950,14 @@ static void process_font(QPDF& pdf, QPDFObjectHandle font, bool do_fix_tounicode
                                     if (gname == "/.null") gname = "/.notdef";
                                     const bool redundant_control =
                                         cur_code < 32 && gname == "/.notdef";
+                                    const std::string raw_name = gname.substr(1);
+                                    const bool producer_glyph =
+                                        FT_HAS_GLYPH_NAMES(face.get()) && !raw_name.empty() &&
+                                        FT_Get_Name_Index(face.get(), raw_name.c_str()) != 0;
                                     if (!redundant_control && cur_code >= 0 && cur_code <= 255 &&
-                                        jpdfium_font_encoding::isAdobeGlyphListMember(
-                                            gname.substr(1))) {
+                                        (jpdfium_font_encoding::isAdobeGlyphListMember(
+                                             raw_name) ||
+                                         producer_glyph)) {
                                         clean_diffs.emplace_back(cur_code, gname);
                                     }
                                     if (cur_code < 256) ++cur_code;
