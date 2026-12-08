@@ -2,6 +2,7 @@ package stirling.software.jpdfium.doc;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 
@@ -2088,6 +2089,94 @@ class PdfFontEmbedderTest {
             }
         }
         return null;
+    }
+
+    @Test
+    void winAnsiSymbolNamedFontKeepsUnicodeCmap() throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        byte[] output = PdfFontEmbedder.embed(symbolNamedPdf(true),
+                Map.of("AcmeSymbol", liberationSans()));
+        List<int[]> records = cmapRecords(embeddedProgram(output));
+        assertTrue(records.stream().anyMatch(r -> r[0] == 3 && r[1] == 1),
+                "WinAnsi-encoded font must keep its (3,1) cmap");
+    }
+
+    @Test
+    void symbolicUseRequiresSimpleFontWithoutEncoding() {
+        PdfFontAuditor.FontResource bare = new PdfFontAuditor.FontResource(
+                "AcmeSymbol", "TrueType", "", false, false, false, true, false, "", Set.of(), "");
+        PdfFontAuditor.FontResource winAnsi = new PdfFontAuditor.FontResource(
+                "WinSymbol", "TrueType", "WinAnsiEncoding", false, false, false, true, false, "",
+                Set.of(), "");
+        PdfFontAuditor.FontResource cid = new PdfFontAuditor.FontResource(
+                "CidSymbol", "Type0", "Identity-H", false, false, true, true, true, "Identity",
+                Set.of(), "");
+        assertEquals(Set.of("AcmeSymbol"),
+                PdfFontEmbedder.symbolicUse(List.of(bare, winAnsi, cid)));
+    }
+
+    private static byte[] liberationSans() throws IOException {
+        try (InputStream font = PDDocument.class.getResourceAsStream(
+                "/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf")) {
+            assertNotNull(font, "PDFBox no longer bundles LiberationSans");
+            return font.readAllBytes();
+        }
+    }
+
+    private static byte[] symbolNamedPdf(boolean winAnsi) throws IOException {
+        try (PDDocument pdf = new PDDocument()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            pdf.addPage(page);
+            COSDictionary descriptor = new COSDictionary();
+            descriptor.setItem(COSName.TYPE, COSName.FONT_DESC);
+            descriptor.setName(COSName.FONT_NAME, "AcmeSymbol");
+            descriptor.setInt(COSName.FLAGS, winAnsi ? 32 : 4);
+            COSDictionary font = new COSDictionary();
+            font.setItem(COSName.TYPE, COSName.FONT);
+            font.setItem(COSName.SUBTYPE, COSName.TRUE_TYPE);
+            font.setName(COSName.BASE_FONT, "AcmeSymbol");
+            if (winAnsi) font.setItem(COSName.ENCODING, COSName.WIN_ANSI_ENCODING);
+            font.setItem(COSName.FONT_DESC, descriptor);
+            COSDictionary fonts = new COSDictionary();
+            fonts.setItem("F1", font);
+            COSDictionary resources = new COSDictionary();
+            resources.setItem(COSName.FONT, fonts);
+            page.setResources(new PDResources(resources));
+            page.setContents(new PDStream(pdf, new ByteArrayInputStream(
+                    "BT /F1 12 Tf 40 700 Td (Hello) Tj ET".getBytes(StandardCharsets.US_ASCII))));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    private static byte[] embeddedProgram(byte[] pdf) throws IOException {
+        try (PDDocument doc = Loader.loadPDF(pdf)) {
+            PDResources resources = doc.getPage(0).getResources();
+            PDFont font = resources.getFont(COSName.getPDFName("F1"));
+            assertNotNull(font.getFontDescriptor().getFontFile2(), "font must be embedded");
+            try (InputStream in = font.getFontDescriptor().getFontFile2().createInputStream()) {
+                return in.readAllBytes();
+            }
+        }
+    }
+
+    private static List<int[]> cmapRecords(byte[] sfnt) {
+        ByteBuffer b = ByteBuffer.wrap(sfnt);
+        int numTables = b.getShort(4) & 0xFFFF;
+        for (int i = 0; i < numTables; i++) {
+            int rec = 12 + i * 16;
+            if (b.getInt(rec) != 0x636D6170) continue;
+            int cmap = b.getInt(rec + 8);
+            int count = b.getShort(cmap + 2) & 0xFFFF;
+            List<int[]> records = new ArrayList<>();
+            for (int j = 0; j < count; j++) {
+                int sub = cmap + 4 + j * 8;
+                records.add(new int[] {b.getShort(sub) & 0xFFFF, b.getShort(sub + 2) & 0xFFFF});
+            }
+            return records;
+        }
+        return List.of();
     }
 
     private static FontProgram findEmbeddedFont(byte[] input) throws Exception {

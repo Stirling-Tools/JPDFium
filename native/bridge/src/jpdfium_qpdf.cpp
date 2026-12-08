@@ -1827,11 +1827,11 @@ void ensureMicrosoftUnicodeCmap(std::string& sfnt) {
         }
     }
 
-    if (!cmapEntryOff || cmapOffset + 4 > sfnt.size() || cmapOffset + cmapLength > sfnt.size())
-        return;
+    // 64-bit sums so a hostile offset/length cannot wrap past the bounds check.
+    if (!cmapEntryOff || cmapLength < 4 || uint64_t{cmapOffset} + cmapLength > sfnt.size()) return;
 
     uint16_t numSubtables = read16(cmapOffset + 2);
-    if (cmapOffset + 4 + static_cast<size_t>(numSubtables) * 8 > sfnt.size()) return;
+    if (4 + uint64_t{numSubtables} * 8 > cmapLength) return;
 
     bool hasMsUnicode = false;
     size_t unicodeSubtableOff = 0;
@@ -1870,7 +1870,7 @@ void ensureMicrosoftUnicodeCmap(std::string& sfnt) {
     write32(cmapEntryOff + 4, cmapSum);
 
     // Recalculate head checkSumAdjustment if head table is present
-    if (headOffset && headOffset + 12 <= sfnt.size()) {
+    if (headOffset && uint64_t{headOffset} + 12 <= sfnt.size()) {
         write32(headOffset + 8, 0);
         uint32_t fontSum = 0;
         for (size_t i = 0; i < sfnt.size(); i += 4) {
@@ -3019,16 +3019,24 @@ void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool sy
         if ((code >= 0x20 || differs) &&
             (differs || (u != 0 && u != baseEncodingUnicode(BaseEncoding::WinAnsi, code)))) {
             char name[64] = "";
-            if (differs) {
-                if (const char* agl = adobeGlyphNameForUnicode(static_cast<uint32_t>(u))) {
-                    std::snprintf(name, sizeof name, "%s", agl);
-                } else if (unicodeForGlyphName(enc.differences.at(code))) {
-                    std::snprintf(name, sizeof name, "%s", enc.differences.at(code).c_str());
-                } else {
-                    std::snprintf(name, sizeof name, ".notdef");
-                }
-            } else if (const char* agl = adobeGlyphNameForUnicode(static_cast<uint32_t>(u))) {
+            auto uniName = [&] {
+                if (u) std::snprintf(name, sizeof name, u > 0xFFFF ? "u%lX" : "uni%04lX", u);
+            };
+            if (const char* agl = adobeGlyphNameForUnicode(static_cast<uint32_t>(u))) {
                 std::snprintf(name, sizeof name, "%s", agl);
+            } else if (differs) {
+                // No AGL name: keep the original, then the post name, then uniXXXX.
+                std::string const& original = enc.differences.at(code);
+                bool postName = !unicodeForGlyphName(original) && gid && FT_HAS_GLYPH_NAMES(face) &&
+                                !FT_Get_Glyph_Name(face, gid, name, sizeof name) && name[0] &&
+                                std::strcmp(name, ".notdef") != 0;
+                if (!postName) {
+                    name[0] = '\0';
+                    if (!unicodeForGlyphName(original)) uniName();
+                    if (!name[0]) std::snprintf(name, sizeof name, "%s", original.c_str());
+                }
+            } else {
+                uniName();
             }
             if (name[0]) {
                 if (code != lastCode + 1) {
@@ -3334,13 +3342,47 @@ int subsetEmbeddedFonts(QPDF& qpdf) {
             for (auto& child : children.getArrayAsVector()) pendingFields.push_back(child);
         }
     }
-    if (acroForm.isDictionary()) collectFromResources(acroForm.getKey("/DR"));
+    // AcroForm /DR fonts serve interactive entry and appearance regeneration, so never
+    // subset them; walk nested XObject resources with a visited set against cycles.
+    std::vector<QPDFObjectHandle> formFonts;
+    std::set<QPDFObjGen> visitedFormResources;
+    std::vector<QPDFObjectHandle> pendingFormResources{
+        acroForm.isDictionary() ? acroForm.getKey("/DR") : QPDFObjectHandle()};
+    while (!pendingFormResources.empty()) {
+        QPDFObjectHandle res = pendingFormResources.back();
+        pendingFormResources.pop_back();
+        if (!res.isDictionary()) continue;
+        if (res.isIndirect() && !visitedFormResources.insert(res.getObjGen()).second) continue;
+        auto fontDict = res.getKey("/Font");
+        if (fontDict.isDictionary()) {
+            for (auto const& [name, font] : fontDict.getDictAsMap()) {
+                if (!font.isDictionary()) continue;
+                formFonts.push_back(font);
+                auto descendants = font.getKey("/DescendantFonts");
+                if (!descendants.isArray()) continue;
+                for (auto& descendant : descendants.getArrayAsVector())
+                    if (descendant.isDictionary()) formFonts.push_back(descendant);
+            }
+        }
+        auto xobjects = res.getKey("/XObject");
+        if (!xobjects.isDictionary()) continue;
+        for (auto const& [name, xobject] : xobjects.getDictAsMap()) {
+            if (!xobject.isStream()) continue;
+            if (xobject.isIndirect() && !visitedFormResources.insert(xobject.getObjGen()).second)
+                continue;
+            pendingFormResources.push_back(xobject.getDict().getKey("/Resources"));
+        }
+    }
+    std::set<QPDFObjGen> formFontObjects;
+    for (auto const& font : formFonts)
+        if (font.isIndirect()) formFontObjects.insert(font.getObjGen());
 
     // Deduplicate indirect font dictionaries and count shared descriptors/streams.
     std::set<QPDFObjGen> seenFonts;
     std::vector<QPDFObjectHandle> uniqueFonts;
     for (auto const& font : fonts) {
         if (font.isIndirect() && !seenFonts.insert(font.getObjGen()).second) continue;
+        if (font.isIndirect() && formFontObjects.contains(font.getObjGen())) continue;
         uniqueFonts.push_back(font);
     }
 
@@ -3360,6 +3402,19 @@ int subsetEmbeddedFonts(QPDF& qpdf) {
                 stream = ff3;
         }
         if (stream.isIndirect()) ++streamUseCount[stream.getObjGen()];
+    }
+
+    // Sentinel counts keep /DR descriptors and programs out of subsetting even when a
+    // page font shares them.
+    for (auto const& font : formFonts) {
+        auto descriptor = font.getKey("/FontDescriptor");
+        if (!descriptor.isDictionary()) continue;
+        if (descriptor.isIndirect()) descriptorUseCount[descriptor.getObjGen()] = 999999;
+        for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"}) {
+            auto stream = descriptor.getKey(key);
+            if (stream.isStream() && stream.isIndirect())
+                streamUseCount[stream.getObjGen()] = 999999;
+        }
     }
 
     FT_Library lib = nullptr;
@@ -5097,14 +5152,6 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt_file(const char*, const char*, const
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char*, const char*, const char*,
                                                          const char*) {
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_subset_fonts(const uint8_t*, int64_t, uint8_t** output,
-                                                 int64_t* outputLen, int32_t* fontsSubset) {
-    if (output) *output = nullptr;
-    if (outputLen) *outputLen = 0;
-    if (fontsSubset) *fontsSubset = 0;
     return -1;
 }
 
