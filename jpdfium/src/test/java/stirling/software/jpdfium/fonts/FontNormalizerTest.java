@@ -314,6 +314,19 @@ class FontNormalizerTest {
     }
 
     @Test
+    void fixToUnicodeSkipsCmapWhenEveryMappingIsInvalid() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        try (PdfDocument doc = PdfDocument.open(invalidUnicodeDifferencesPdf())) {
+            assertEquals(0, FontNormalizer.fixToUnicode(doc, 0),
+                    "a CMap with every entry filtered out must not count as repaired");
+            try (PDDocument loaded = Loader.loadPDF(doc.saveBytes())) {
+                assertFalse(firstFontDictionary(loaded).containsKey(COSName.TO_UNICODE),
+                        "no empty /ToUnicode stream may be written");
+            }
+        }
+    }
+
+    @Test
     void fixToUnicodeKeepsMappingAfterEmptyCmapSection() throws Exception {
         assumeTrue(NativeRuntime.isFull(), "needs real native library");
         byte[] pdf = withMultiSectionToUnicode(embeddedTrueTypePdf(false, false));
@@ -746,6 +759,28 @@ class FontNormalizerTest {
      * Builds a PDF whose embedded TrueType font uses WinAnsi with a
      * {@code /Differences} array for the 0x80/0x81 high range.
      */
+    // Code 0 resolves to the real .null glyph; every other code maps only to U+FEFF.
+    private static byte[] invalidUnicodeDifferencesPdf() throws IOException {
+        try (PDDocument doc = Loader.loadPDF(embeddedTrueTypePdf(true, false))) {
+            COSDictionary font = firstFontDictionary(doc);
+            assertNotNull(font, "fixture must contain a font");
+
+            COSArray differences = new COSArray();
+            differences.add(COSInteger.get(0));
+            differences.add(COSName.getPDFName(".null"));
+            for (int code = 1; code <= 255; code++) {
+                differences.add(COSName.getPDFName("uniFEFF"));
+            }
+            COSDictionary encoding = new COSDictionary();
+            encoding.setItem(COSName.DIFFERENCES, differences);
+            font.setItem(COSName.ENCODING, encoding);
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
     private static byte[] winAnsiDifferencesPdf() throws IOException {
         try (PDDocument doc = Loader.loadPDF(embeddedTrueTypePdf(true, false))) {
             COSDictionary font = firstFontDictionary(doc);
