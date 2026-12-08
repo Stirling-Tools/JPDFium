@@ -152,8 +152,8 @@ public final class PdfFontEmbedder {
             Map.entry("boldital", "bolditalic"));
 
     private static final List<String> CJK_FAMILY_HINTS = List.of(
-            "heisei", "mincho", "gothic", "simsun", "simhei", "fangsong", "kaiti",
-            "kozgothic", "msmincho", "msgothic");
+            "heisei", "mincho", "simsun", "simhei", "fangsong", "kaiti",
+            "kozgothic", "msmincho", "msgothic", "mspgothic", "gothicpro", "gothicstd");
     private static final List<List<String>> METRIC_COMPATIBLE = List.of(
             List.of("liberationsans", "helvetica", "arial", "nimbussans", "nimbussanl", "arimo", "freesans"),
             List.of("liberationserif", "times", "timesnewroman", "nimbusroman", "nimbusromno9l", "tinos",
