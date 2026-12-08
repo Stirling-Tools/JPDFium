@@ -2066,9 +2066,10 @@ static void repair_font_tounicode(QPDF& pdf, QPDFObjectHandle& font, FT_Face fac
         }
     }
 
-    if (!code_to_unicode.empty()) {
-        font.replaceKey("/ToUnicode", QPDFObjectHandle::newStream(
-                                          &pdf, build_tounicode_cmap(code_to_unicode, cid)));
+    // Every entry may be filtered as invalid Unicode; never write an empty CMap.
+    std::string cmap = build_tounicode_cmap(code_to_unicode, cid);
+    if (!cmap.empty()) {
+        font.replaceKey("/ToUnicode", QPDFObjectHandle::newStream(&pdf, cmap));
         ++state.tuc_fixed;
         state.changed = true;
     }
