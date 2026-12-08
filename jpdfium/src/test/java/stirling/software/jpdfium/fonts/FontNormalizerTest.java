@@ -450,6 +450,36 @@ class FontNormalizerTest {
     }
 
     @Test
+    void normalizeAllKeepsProducerGlyphNamesInDifferences() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        byte[] pdf = withProducerDifferences(embeddedTrueTypePdf(true, false));
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            FontNormalizer.normalizeAll(doc);
+            byte[] repaired = doc.saveBytes();
+            try (PDDocument loaded = Loader.loadPDF(repaired)) {
+                COSDictionary font = firstFontDictionary(loaded);
+                assertNotNull(font);
+                COSDictionary encoding =
+                        (COSDictionary) font.getDictionaryObject(COSName.ENCODING);
+                assertNotNull(encoding, "producer /Differences encoding was erased");
+                COSArray differences =
+                        (COSArray) encoding.getDictionaryObject(COSName.DIFFERENCES);
+                assertNotNull(differences, "producer /Differences array was erased");
+                boolean found = false;
+                for (int i = 0; i < differences.size(); i++) {
+                    COSBase item = differences.get(i);
+                    if (item instanceof COSName name && "breve.cyr".equals(name.getName())) {
+                        found = true;
+                        break;
+                    }
+                }
+                assertTrue(found,
+                        "a glyph name present in the font post table must survive: " + differences);
+            }
+        }
+    }
+
+    @Test
     void perPageRepairsRejectNegativePageIndex() throws Exception {
         try (PdfDocument doc = PdfDocument.open(embeddedTrueTypePdf(false, false))) {
             assertThrows(IllegalArgumentException.class, () -> FontNormalizer.fixToUnicode(doc, -1));
@@ -983,6 +1013,29 @@ class FontNormalizerTest {
                 float value = ((COSNumber) widths.get(i)).floatValue();
                 widths.set(i, new COSFloat(value + 0.25f));
             }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    /**
+     * Uses a real glyph name from LiberationSans's post table that is not an
+     * Adobe Glyph List member, matching producer fonts that name glyphs /g3 or
+     * /glyph12 and rely on the embedded program for resolution.
+     */
+    private static byte[] withProducerDifferences(byte[] pdf) throws IOException {
+        try (PDDocument doc = Loader.loadPDF(pdf)) {
+            COSDictionary font = firstFontDictionary(doc);
+            assertNotNull(font, "fixture must contain a font");
+            COSDictionary encoding = new COSDictionary();
+            encoding.setItem(COSName.BASE_ENCODING, COSName.WIN_ANSI_ENCODING);
+            COSArray differences = new COSArray();
+            differences.add(COSInteger.get(128));
+            differences.add(COSName.getPDFName("breve.cyr"));
+            encoding.setItem(COSName.DIFFERENCES, differences);
+            font.setItem(COSName.ENCODING, encoding);
+            font.removeItem(COSName.TO_UNICODE);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             doc.save(out);
             return out.toByteArray();
