@@ -179,6 +179,7 @@ bool publish_staged(const std::string& staging, const char* destination) {
 #ifdef JPDFIUM_HAS_QPDF
 
 #include <qpdf/Buffer.hh>
+#include <qpdf/BufferInputSource.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFObjectHandle.hh>
@@ -445,8 +446,11 @@ std::shared_ptr<QPDF> tryRebuildTruncatedUpdate(const uint8_t* input, size_t inp
         try {
             auto candidate = std::make_shared<QPDF>();
             candidate->setSuppressWarnings(true);
-            candidate->processMemoryFile("repair-trunc", reinterpret_cast<const char*>(buf.data()),
-                                         buf.size());
+            // QPDF keeps a pointer to processMemoryFile input for the object's lifetime.
+            // BufferInputSource owns its copy so the repaired document never reads a
+            // destroyed local vector when QPDFWriter later materializes stream data.
+            candidate->processInputSource(std::make_shared<BufferInputSource>(
+                "repair-trunc", std::string(reinterpret_cast<const char*>(buf.data()), buf.size())));
             if (jpdfium::qpdf_detail::pdfHasDigitalSignature(*candidate)) return {};
             treeRepaired = repairBrokenPageTree(*candidate);
             if (safePageCount(*candidate) == 0) return {};
