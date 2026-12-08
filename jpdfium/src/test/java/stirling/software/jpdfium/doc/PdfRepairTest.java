@@ -10,8 +10,15 @@ import stirling.software.jpdfium.panama.RepairLib;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.text.PDFTextStripper;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -405,6 +412,55 @@ class PdfRepairTest {
         try (PDDocument reopened = Loader.loadPDF(result.repairedPdf())) {
             assertTrue(reopened.getNumberOfPages() >= 2,
                     "Expected base document pages preserved after truncated incremental rebuild");
+        }
+    }
+
+    @Test
+    void repairsTruncatedUpdateWithLargeImageWithoutReadingFreedBuffer() throws Exception {
+        Assumptions.assumeTrue(NativeRuntime.isFull(), "Requires full native repair bridge");
+
+        // A document-sized image stream makes QPDFWriter materialize stream
+        // data after tryRebuildTruncatedUpdate() returns. Before the owning
+        // BufferInputSource fix that read from a freed std::vector.
+        BufferedImage image = new BufferedImage(1200, 1200, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                image.setRGB(x, y, (x * 31 + y * 17) ^ (x << 8) ^ y);
+            }
+        }
+        byte[] base;
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(new PDRectangle(600, 600));
+            doc.addPage(page);
+            PDImageXObject img = LosslessFactory.createFromImage(doc, image);
+            try (PDPageContentStream content = new PDPageContentStream(doc, page)) {
+                content.drawImage(img, 0, 0, 600, 600);
+                content.beginText();
+                content.newLineAtOffset(20, 20);
+                content.showText("LARGE_IMAGE_REPAIR");
+                content.endText();
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            doc.save(out);
+            base = out.toByteArray();
+        }
+
+        StringBuilder tail = new StringBuilder(8192);
+        for (int id = 200; id < 260; id++) {
+            tail.append(id).append(" 0 obj\n<< /Type /ExtGState /CA 1.0 >>\nendobj\n");
+        }
+        tail.append("340 0 obj\n<< /Length 120 >>\nstream\nBT (PARTIAL_UPDATE");
+        byte[] tailBytes = tail.toString().getBytes(StandardCharsets.US_ASCII);
+        byte[] damaged = new byte[base.length + tailBytes.length];
+        System.arraycopy(base, 0, damaged, 0, base.length);
+        System.arraycopy(tailBytes, 0, damaged, base.length, tailBytes.length);
+
+        RepairResult result = PdfRepair.builder().input(damaged).all().build().execute();
+        assertTrue(result.isUsable(), "Expected large-image truncated update to repair: "
+                + result.status());
+        try (PDDocument reopened = Loader.loadPDF(result.repairedPdf())) {
+            assertEquals(1, reopened.getNumberOfPages());
+            assertTrue(new PDFTextStripper().getText(reopened).contains("LARGE_IMAGE_REPAIR"));
         }
     }
 

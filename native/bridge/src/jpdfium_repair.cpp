@@ -180,6 +180,7 @@ bool publish_staged(const std::string& staging, const char* destination) {
 
 #include <qpdf/Buffer.hh>
 #include <qpdf/BufferInputSource.hh>
+#include <qpdf/InputSource.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFObjectHandle.hh>
@@ -437,21 +438,64 @@ size_t safePageCount(QPDF& pdf) {
     }
 }
 
+// qpdf's Buffer(std::string&&) is not guaranteed to adopt the allocation in
+// every build. This source owns the moved repair string directly, so a large
+// patched document is never duplicated on the truncated-update path.
+class OwnedStringInputSource final : public InputSource {
+  public:
+    explicit OwnedStringInputSource(std::string&& data)
+        : data_(std::move(data)), name_("repair-trunc") {}
+
+    qpdf_offset_t findAndSkipNextEOL() override {
+        const qpdf_offset_t start = static_cast<qpdf_offset_t>(pos_);
+        while (pos_ < data_.size()) {
+            if (data_[pos_++] == '\n') break;
+        }
+        return start;
+    }
+    std::string const& getName() const override { return name_; }
+    qpdf_offset_t tell() override { return static_cast<qpdf_offset_t>(pos_); }
+    void seek(qpdf_offset_t offset, int whence) override {
+        qpdf_offset_t base = 0;
+        if (whence == SEEK_CUR) base = static_cast<qpdf_offset_t>(pos_);
+        if (whence == SEEK_END) base = static_cast<qpdf_offset_t>(data_.size());
+        const qpdf_offset_t target = base + offset;
+        pos_ = target < 0 ? 0 : static_cast<size_t>(target);
+    }
+    void rewind() override { pos_ = 0; }
+    size_t read(char* buffer, size_t length) override {
+        const size_t n = std::min(length, data_.size() - pos_);
+        if (n) std::memcpy(buffer, data_.data() + pos_, n);
+        pos_ += n;
+        return n;
+    }
+    void unreadCh(char) override {
+        if (pos_ > 0) --pos_;
+    }
+
+  private:
+    std::string data_;
+    size_t pos_ = 0;
+    std::string name_;
+};
+
 std::shared_ptr<QPDF> tryRebuildTruncatedUpdate(const uint8_t* input, size_t inputLen,
                                                 size_t startxrefPos, bool& treeRepaired) {
-    std::vector<uint8_t> patched(input, input + inputLen);
-    if (startxrefPos < patched.size()) patched[startxrefPos] = '%';
+    auto makePatched = [&]() {
+        std::string patched(reinterpret_cast<const char*>(input), inputLen);
+        if (startxrefPos < patched.size()) patched[startxrefPos] = '%';
+        return patched;
+    };
 
-    auto tryBytes = [&](std::vector<uint8_t> const& buf) -> std::shared_ptr<QPDF> {
+    auto tryBytes = [&](std::string&& content) -> std::shared_ptr<QPDF> {
         try {
             auto candidate = std::make_shared<QPDF>();
             candidate->setSuppressWarnings(true);
-            // QPDF keeps a pointer to processMemoryFile input for the object's lifetime.
-            // BufferInputSource owns its copy so the repaired document never reads a
-            // destroyed local vector when QPDFWriter later materializes stream data.
-            candidate->processInputSource(std::make_shared<BufferInputSource>(
-                "repair-trunc",
-                std::string(reinterpret_cast<const char*>(buf.data()), buf.size())));
+            // QPDF keeps the input source for the document's lifetime. The source
+            // owns the moved string directly, avoiding both a second copy and the
+            // former use-after-free when the repair writer lazily reads streams.
+            candidate->processInputSource(
+                std::make_shared<OwnedStringInputSource>(std::move(content)));
             if (jpdfium::qpdf_detail::pdfHasDigitalSignature(*candidate)) return {};
             treeRepaired = repairBrokenPageTree(*candidate);
             if (safePageCount(*candidate) == 0) return {};
@@ -461,17 +505,18 @@ std::shared_ptr<QPDF> tryRebuildTruncatedUpdate(const uint8_t* input, size_t inp
         }
     };
 
-    if (auto ok = tryBytes(patched)) return ok;
+    if (auto ok = tryBytes(makePatched())) return ok;
 
     // If the final incremental object was truncated mid-stream or mid-dict, clip back to
     // the last complete "endobj" after the neutralized startxref and retry recovery.
     static constexpr char kEndobj[] = "endobj";
+    std::string patched = makePatched();
     for (size_t pos = patched.size(); pos >= startxrefPos + 6; --pos) {
         if (std::memcmp(patched.data() + pos - 6, kEndobj, 6) == 0 &&
             (pos == patched.size() || isPdfDelim(patched[pos])) &&
             (pos - 6 == 0 || isPdfDelim(patched[pos - 7]))) {
             patched.resize(pos);
-            if (auto ok = tryBytes(patched)) return ok;
+            if (auto ok = tryBytes(std::move(patched))) return ok;
             break;
         }
     }
