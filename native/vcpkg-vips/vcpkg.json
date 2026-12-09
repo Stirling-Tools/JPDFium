@@ -6,7 +6,7 @@
   "overrides": [
     {
       "name": "libheif",
-      "version": "1.20.2"
+      "version": "1.23.4"
     },
     {
       "name": "aom",
@@ -37,7 +37,9 @@
       "default-features": false,
       "features": [
         "aom",
-        "openjpeg"
+        "jpeg",
+        "openjpeg",
+        "header-compression"
       ]
     },
     "libjxl",
