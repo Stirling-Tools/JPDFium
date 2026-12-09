@@ -1247,8 +1247,8 @@ static void process_font(QPDF& pdf, QPDFObjectHandle font, bool do_fix_tounicode
     std::map<uint32_t, uint32_t> gid_to_unicode;
     std::set<uint32_t> ambiguous_gids;
     auto is_intended_alias = [](uint32_t a, uint32_t b) {
-        return (a == 0x20 && b == 0xA0) || (a == 0xA0 && b == 0x20) ||
-               (a == 0x2D && b == 0xAD) || (a == 0xAD && b == 0x2D);
+        return (a == 0x20 && b == 0xA0) || (a == 0xA0 && b == 0x20) || (a == 0x2D && b == 0xAD) ||
+               (a == 0xAD && b == 0x2D);
     };
     if (has_unicode_charmap) {
         FT_UInt gid = 0;
