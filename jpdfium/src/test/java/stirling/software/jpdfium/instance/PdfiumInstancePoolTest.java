@@ -164,7 +164,7 @@ class PdfiumInstancePoolTest {
         PdfiumInstance only = single.acquire();
         ExecutorService threads = Executors.newFixedThreadPool(2);
         try {
-            Future<?> untimed = threads.submit(() -> single.acquire());
+            Future<?> untimed = threads.submit((java.util.concurrent.Callable<PdfiumInstance>) single::acquire);
             Future<?> timed = threads.submit(() -> single.acquire(Duration.ofMinutes(5)));
             while (single.waiting() < 2) {
                 Thread.onSpinWait();

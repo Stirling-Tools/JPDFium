@@ -12,6 +12,7 @@ import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -37,10 +38,10 @@ class ProgressiveAndQualityRenderTest {
         assertNotNull(RenderQuality.SCREEN);
         assertNotNull(RenderQuality.FAST);
 
-        assertTrue((RenderQuality.SCREEN.flags() & RenderFlags.LCD_TEXT) != 0);
-        assertTrue((RenderQuality.FAST.flags() & RenderFlags.NO_SMOOTH_TEXT) != 0);
-        assertTrue((RenderQuality.FAST.flags() & RenderFlags.NO_SMOOTH_IMAGE) != 0);
-        assertTrue((RenderQuality.FAST.flags() & RenderFlags.NO_SMOOTH_PATH) != 0);
+        assertNotEquals(0, RenderQuality.SCREEN.flags() & RenderFlags.LCD_TEXT);
+        assertNotEquals(0, RenderQuality.FAST.flags() & RenderFlags.NO_SMOOTH_TEXT);
+        assertNotEquals(0, RenderQuality.FAST.flags() & RenderFlags.NO_SMOOTH_IMAGE);
+        assertNotEquals(0, RenderQuality.FAST.flags() & RenderFlags.NO_SMOOTH_PATH);
 
         RenderQuality custom = RenderQuality.custom(RenderFlags.ANNOTATIONS | RenderFlags.GRAYSCALE);
         assertEquals(RenderFlags.ANNOTATIONS | RenderFlags.GRAYSCALE, custom.flags());

@@ -81,6 +81,14 @@ tasks.withType<Pmd>().configureEach {
     exclude("**/stirling/software/jpdfium/panama/**")
 }
 
+// Test sources run under a test-scoped ruleset: the main ruleset's
+// assertion-message and resource-ownership rules do not fit fixtures.
+tasks.withType<Pmd>().configureEach {
+    if (name == "pmdTest") {
+        ruleSetFiles = files(rootProject.file("config/pmd/ruleset-test.xml"))
+    }
+}
+
 configure<SpotlessExtension> {
     java {
         target("src/**/*.java")

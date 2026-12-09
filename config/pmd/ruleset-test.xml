@@ -1,0 +1,131 @@
+<?xml version="1.0"?>
+<ruleset name="JPDFium PMD Ruleset"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+
+    <description>PMD ruleset for JPDFium Java 25 library.</description>
+
+    <!-- Exclude auto-generated jextract panama bindings and sample code from PMD -->
+    <exclude-pattern>.*stirling/software/jpdfium/panama/.*</exclude-pattern>
+    <exclude-pattern>.*stirling/software/jpdfium/samples/.*</exclude-pattern>
+    <exclude-pattern>.*stirling/software/jpdfium/bench/.*</exclude-pattern>
+
+    <rule ref="category/java/bestpractices.xml">
+        <exclude name="SystemPrintln"/>
+        <exclude name="GuardLogStatement"/>
+        <exclude name="ArrayIsStoredDirectly"/>
+        <exclude name="MethodReturnsInternalArray"/>
+        <exclude name="PreserveStackTrace"/>
+        <exclude name="UseEnumCollections"/>
+        <exclude name="UnitTestContainsTooManyAsserts"/>
+        <exclude name="UnitTestShouldIncludeAssert"/>
+        <exclude name="AvoidReassigningParameters"/>
+        <exclude name="AvoidReassigningLoopVariables"/>
+        <exclude name="UnusedFormalParameter"/>
+        <exclude name="UseVarargs"/>
+        <exclude name="NonExhaustiveSwitch"/>
+        <exclude name="ForLoopVariableCount"/>
+        <exclude name="LooseCoupling"/>
+        <!-- @SuppressWarnings annotations here also serve Error Prone; PMD cannot see those uses. -->
+        <exclude name="UnnecessaryWarningSuppression"/>
+        <!-- Test sources: assertion messages and helper-owned resources are
+             governed by test readability, not the main-source rules. -->
+        <exclude name="UnitTestAssertionsShouldIncludeMessage"/>
+        <exclude name="UseTryWithResources"/>
+    </rule>
+    <rule ref="category/java/codestyle.xml">
+        <exclude name="OnlyOneReturn"/>
+        <exclude name="AtLeastOneConstructor"/>
+        <exclude name="LocalVariableCouldBeFinal"/>
+        <exclude name="MethodArgumentCouldBeFinal"/>
+        <exclude name="CommentDefaultAccessModifier"/>
+        <exclude name="ShortVariable"/>
+        <exclude name="LongVariable"/>
+        <exclude name="ClassNamingConventions"/>
+        <exclude name="FieldNamingConventions"/>
+        <exclude name="FormalParameterNamingConventions"/>
+        <exclude name="LocalVariableNamingConventions"/>
+        <exclude name="MethodNamingConventions"/>
+        <exclude name="ControlStatementBraces"/>
+        <exclude name="UnnecessaryModifier"/>
+        <exclude name="UselessParentheses"/>
+        <exclude name="PrematureDeclaration"/>
+        <exclude name="LinguisticNaming"/>
+        <exclude name="EmptyControlStatement"/>
+        <exclude name="TooManyStaticImports"/>
+        <exclude name="ShortMethodName"/>
+        <exclude name="UseUnderscoresInNumericLiterals"/>
+        <exclude name="UseExplicitTypes"/>
+        <exclude name="FieldDeclarationsShouldBeAtStartOfClass"/>
+        <exclude name="VariableDeclarationUsageDistance"/>
+        <exclude name="ShortClassName"/>
+        <exclude name="ConfusingTernary"/>
+        <exclude name="UnnecessaryCast"/>
+        <exclude name="VariableCanBeInlined"/>
+    </rule>
+    <rule ref="category/java/design.xml">
+        <exclude name="LawOfDemeter"/>
+        <exclude name="LoosePackageCoupling"/>
+        <exclude name="ExcessiveImports"/>
+        <exclude name="CouplingBetweenObjects"/>
+        <exclude name="NPathComplexity"/>
+        <exclude name="CyclomaticComplexity"/>
+        <exclude name="TooManyMethods"/>
+        <exclude name="TooManyFields"/>
+        <exclude name="CognitiveComplexity"/>
+        <exclude name="UseUtilityClass"/>
+        <exclude name="AvoidDeeplyNestedIfStmts"/>
+        <exclude name="SignatureDeclareThrowsException"/>
+        <exclude name="ExceptionAsFlowControl"/>
+        <exclude name="SimplifiedTernary"/>
+        <exclude name="ImmutableField"/>
+        <exclude name="GodClass"/>
+        <exclude name="ExcessiveParameterList"/>
+        <exclude name="AvoidCatchingGenericException"/>
+        <exclude name="DataClass"/>
+        <exclude name="NcssCount"/>
+        <exclude name="AvoidThrowingNullPointerException"/>
+        <exclude name="LogicInversion"/>
+        <exclude name="ExcessivePublicCount"/>
+        <exclude name="SwitchDensity"/>
+    </rule>
+    <rule ref="category/java/errorprone.xml">
+        <exclude name="NullAssignment"/>
+        <exclude name="AvoidLiteralsInIfCondition"/>
+        <exclude name="CompareObjectsWithEquals"/>
+        <exclude name="AvoidCatchingGenericException"/>
+        <exclude name="AvoidCatchingThrowable"/>
+        <exclude name="AssignmentInOperand"/>
+        <exclude name="EmptyCatchBlock"/>
+        <exclude name="ReturnEmptyCollectionRatherThanNull"/>
+        <exclude name="DontUseFloatTypeForLoopIndices"/>
+        <exclude name="MissingStaticMethodInNonInstantiatableClass"/>
+        <exclude name="AvoidDuplicateLiterals"/>
+        <exclude name="AvoidBranchingStatementAsLastInLoop"/>
+        <exclude name="AvoidFieldNameMatchingMethodName"/>
+        <exclude name="DoNotCallGarbageCollectionExplicitly"/>
+        <exclude name="CloseResource"/>
+        <exclude name="AvoidInstanceofChecksInCatchClause"/>
+        <exclude name="DoNotThrowExceptionInFinally"/>
+        <exclude name="UseProperClassLoader"/>
+        <exclude name="AvoidAccessibilityAlteration"/>
+        <exclude name="TestClassWithoutTestCases"/>
+    </rule>
+    <!-- Treat the project's explicit release methods as closing a resource. -->
+    <!-- Test sources: CloseResource stays excluded (see category excludes above); fixtures close resources through helpers and teardown. -->
+
+    <rule ref="category/java/performance.xml">
+        <exclude name="AvoidInstantiatingObjectsInLoops"/>
+        <exclude name="TooFewBranchesForSwitch"/>
+        <!-- String-append micro-optimizations: the JIT handles these chains, and JMH
+             owns measured hot paths. Enforcing them would only churn readable builders. -->
+        <exclude name="ConsecutiveAppendsShouldReuse"/>
+        <exclude name="ConsecutiveLiteralAppends"/>
+        <exclude name="AppendCharacterWithChar"/>
+        <exclude name="InsufficientStringBufferDeclaration"/>
+        <exclude name="UseStringBufferForStringAppends"/>
+        <exclude name="InefficientStringBuffering"/>
+    </rule>
+    <rule ref="category/java/security.xml"/>
+</ruleset>

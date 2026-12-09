@@ -337,6 +337,7 @@ public class PdfOperationBenchmark {
      * low-allocation path, where the pixel destination is caller storage.
      */
     @Benchmark
+    @SuppressWarnings("MustBeClosedChecker") // renderArena is trial state, closed on reallocation/teardown
     public long renderIntoSuppliedBuffer() throws IOException {
         try (var page = doc.page(0)) {
             var size = page.size();

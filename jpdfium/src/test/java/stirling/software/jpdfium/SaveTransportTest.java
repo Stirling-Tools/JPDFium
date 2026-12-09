@@ -93,7 +93,9 @@ class SaveTransportTest {
         assertTrue(viaChannel.length > 0);
         // Byte-identical: both paths serialize the same untouched document, so
         // equal length alone would let a corrupt payload of the same size pass.
-        assertArrayEquals(expected, viaChannel,
+        // PDFium regenerates the trailer /ID on every save; mask the pair,
+        // spacing-agnostic. Everything else must be byte-identical.
+        assertEquals(maskDocumentId(expected), maskDocumentId(viaChannel),
                 "channel spool must carry the same bytes as saveBytes for minimal.pdf");
     }
 
@@ -337,5 +339,10 @@ class SaveTransportTest {
             Files.deleteIfExists(linkDir);
             Files.deleteIfExists(realDir);
         }
+    }
+
+    private static String maskDocumentId(byte[] pdf) {
+        String text = new String(pdf, StandardCharsets.ISO_8859_1);
+        return text.replaceAll("/ID\\s*\\[\\s*<[^>]*>\\s*<[^>]*>\\s*\\]", "/ID[<id><id>]");
     }
 }

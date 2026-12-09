@@ -23,7 +23,7 @@ class SaveEncodingNativeSmokeTest {
     void fileSaveWritesWhatTheByteSaveWrites() throws Exception {
         requireFullNative();
         Path fileSave = tmp.resolve("file-save.pdf");
-        byte[] byteSave = null;
+        byte[] byteSave;
         try (PdfDocument doc = PdfDocument.open(SyntheticPdfFactory.createDiverse(1))) {
             doc.save(fileSave);
             byteSave = doc.saveBytes();
@@ -47,7 +47,7 @@ class SaveEncodingNativeSmokeTest {
     void fileSaveOfAMutatedDocumentStaysReadable() throws Exception {
         requireFullNative();
         Path fileSave = tmp.resolve("redacted.pdf");
-        byte[] byteSave = null;
+        byte[] byteSave;
         try (PdfDocument doc = PdfDocument.open(SyntheticPdfFactory.createDiverse(1))) {
             try (PdfPage page = doc.page(0)) {
                 page.redactPattern("Synthetic", 0xFF000000);
