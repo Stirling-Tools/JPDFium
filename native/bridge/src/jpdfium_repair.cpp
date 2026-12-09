@@ -469,9 +469,9 @@ class OwnedStringInputSource final : public InputSource {
     void rewind() override {
         pos_ = 0;
     }
-    size_t read(char* buffer, size_t length) override {
+    size_t read(char* buf, size_t length) override {
         const size_t n = std::min(length, data_.size() - pos_);
-        if (n) std::memcpy(buffer, data_.data() + pos_, n);
+        if (n) std::memcpy(buf, data_.data() + pos_, n);
         pos_ += n;
         return n;
     }
