@@ -652,7 +652,7 @@ class FontNormalizerTest {
                 byte[] repairedSet = streamBytes(descriptor, COSName.CID_SET);
                 assertTrue(repairedSet.length > validCidSet.length,
                         "/CIDSet must be expanded to describe the whole embedded program");
-                assertFalse(java.util.Arrays.equals(validCidSet, repairedSet),
+                assertFalse(Arrays.equals(validCidSet, repairedSet),
                         "an incomplete /CIDSet must be repaired");
             }
 
