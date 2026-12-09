@@ -2132,6 +2132,9 @@ mod shaping_tests {
             Err(JPDFIUM_ERR_NATIVE),
             "partial glyph output must not be published"
         );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
