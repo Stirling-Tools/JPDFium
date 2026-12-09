@@ -1067,8 +1067,9 @@ public final class PdfFontEmbedder {
     static List<String> scriptFallbackKeys(String key) {
         if (key.isEmpty()) return List.of();
         List<String> keys = new ArrayList<>();
-        boolean jp = containsAny(key, "mincho", "gothic", "heisei", "koz", "ryumin", "msgothic",
-                "msmincho", "hiragino", "futogo", "shin", "toppan", "ipa");
+        boolean jp = containsAny(key, "mincho", "heisei", "koz", "ryumin", "msgothic",
+                "mspgothic", "msmincho", "hiragino", "futogo", "shin", "toppan", "ipa",
+                "gothicpro", "gothicstd");
         boolean kr = containsAny(key, "batang", "gulim", "dotum", "gungsuh", "nanum", "malgun",
                 "baekmuk", "myeongjo", "haansoft");
         boolean tc = containsAny(key, "mingliu", "pmingliu", "msung", "dfkai", "lihei",

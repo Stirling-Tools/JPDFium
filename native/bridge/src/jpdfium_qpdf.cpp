@@ -392,7 +392,7 @@ bool readBilevelImage(QPDFObjectHandle& image, BilevelImage& out) {
         widthValue * heightValue > kBilevelMaxPixels) {
         return false;
     }
-    auto decoded = readStreamBufferBounded(image, qpdf_dl_all);
+    auto decoded = readStreamBufferBounded(image, qpdf_dl_all, kMaxQpdfStreamBytes, true);
     if (!decoded) return false;
     size_t rowBytes = (static_cast<size_t>(widthValue) + 7) / 8;
     if (decoded->getSize() < rowBytes * static_cast<size_t>(heightValue)) return false;

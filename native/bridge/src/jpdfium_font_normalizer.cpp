@@ -1333,9 +1333,15 @@ static void normalizeSimpleTrueTypeEncoding(QPDFObjectHandle& font, QPDFObjectHa
                             const bool algorithmicName =
                                 rawName.size() >= 4 &&
                                 (rawName.rfind("uni", 0) == 0 || rawName[0] == 'u');
-                            const bool validGlyph =
-                                cleanedName != "/.notdef" && !rawName.empty() &&
-                                (isAdobeGlyphListMember(rawName) || algorithmicName);
+                            // Producer glyph names such as /g3 or /glyph12 are
+                            // valid when the embedded font's post table maps
+                            // them. Dropping them silently blanks text.
+                            const bool fontGlyphName =
+                                FT_HAS_GLYPH_NAMES(face) && !rawName.empty() &&
+                                FT_Get_Name_Index(face, rawName.c_str()) != 0;
+                            const bool validGlyph = cleanedName != "/.notdef" && !rawName.empty() &&
+                                                    (isAdobeGlyphListMember(rawName) ||
+                                                     algorithmicName || fontGlyphName);
                             if (curCode <= 255) {
                                 if (!redundantControl && validGlyph) {
                                     cleanDiffs[curCode] = cleanedName;

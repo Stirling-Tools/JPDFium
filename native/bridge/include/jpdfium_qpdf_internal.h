@@ -65,7 +65,7 @@ class BoundedBufferPipeline final : public Pipeline {
 
 inline std::shared_ptr<Buffer> readStreamBufferBounded(
     QPDFObjectHandle stream, qpdf_stream_decode_level_e dl = qpdf_dl_generalized,
-    size_t maxBytes = kMaxQpdfStreamBytes) {
+    size_t maxBytes = kMaxQpdfStreamBytes, bool requireDecoded = false) {
     if (!stream.isStream()) return nullptr;
     try {
         BoundedBufferPipeline sink("qpdf-bounded", maxBytes);
@@ -73,6 +73,9 @@ inline std::shared_ptr<Buffer> readStreamBufferBounded(
         if (!stream.pipeStreamData(&sink, &filtered, 0, dl, true)) {
             return nullptr;
         }
+        // Some callers must never treat pass-through encoded bytes as decoded
+        // samples (bilevel CCITT re-encoding would invert a fax image).
+        if (requireDecoded && !filtered) return nullptr;
         return sink.takeBuffer();
     } catch (std::exception const&) {
         return nullptr;
