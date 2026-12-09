@@ -18,6 +18,7 @@ public final class PdfEditFuzzTarget {
     private PdfEditFuzzTarget() {}
 
     public static void fuzzerTestOneInput(byte[] data) {
+        FuzzResources.initializeBaseline();
         if (data.length < 16) {
             return;
         }

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -182,6 +183,9 @@ struct DocCore {
     // replaced (document reload, page raster replacement). Pages capture it
     // at open; a mismatch means their FPDF_PAGE outlived its document.
     int64_t generation = 0;
+    // Monotonic metadata mutation counter. XMP snapshots carry the value they
+    // observed so a candidate cannot be committed after /Info was stripped.
+    int64_t metadataRevision = 0;
 
     std::unordered_set<std::string, TransparentStringHash, TransparentStringEqual>
         redactedLiteralsSet{};
@@ -202,6 +206,9 @@ struct DocCore {
     // O_TRUNC on the source would destroy the bytes PDFium is still reading.
     // Never a general-purpose ownership handle.
     std::string sourcePath{};
+    // Temp file backing a document loaded from disk after a qpdf rewrite.
+    // Removed when the document is replaced or freed.
+    std::string ownedPath{};
 
     void* redactPatternCache = nullptr;
     void (*redactPatternDeleter)(void*) = nullptr;
@@ -213,6 +220,14 @@ struct DocCore {
 
     ~DocCore() {
         clearRedactPatternCache();
+        if (!ownedPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(
+                std::filesystem::path(std::u8string(
+                    reinterpret_cast<const char8_t*>(ownedPath.data()),
+                    reinterpret_cast<const char8_t*>(ownedPath.data()) + ownedPath.size())),
+                ec);
+        }
     }
 
     void clearRedactPatternCache() {
@@ -363,6 +378,9 @@ class PageHandleRegistry {
     }
     bool contains(const PageWrapper* w) const {
         return registry().contains(w);
+    }
+    void snapshot(std::vector<const void*>& out) const {
+        registry().snapshot(out);
     }
 
    private:

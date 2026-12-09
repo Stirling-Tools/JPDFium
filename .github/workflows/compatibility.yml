@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
@@ -29,7 +31,7 @@ jobs:
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
 
-      - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
       - name: Install deps (stub build needs no PDFium)
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake
 
@@ -46,9 +48,11 @@ jobs:
             echo "No previous release tag found — skipping binary-compat check (first release)."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "tag=$TAG"
+              echo "version=${TAG#v}"
+              echo "skip=false"
+            } >> "$GITHUB_OUTPUT"
           fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -144,6 +148,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: temurin
@@ -155,7 +161,7 @@ jobs:
           curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
-      - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
       - name: Install build deps
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake
       - name: Build stub
@@ -182,6 +188,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: temurin
@@ -193,7 +201,7 @@ jobs:
           curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
-      - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
       - name: Install build deps
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake
       - name: Regenerate FFM bindings and diff (strict - drift is a failure)

@@ -41,6 +41,7 @@ public final class PdfPathDrawer {
 
     /** @deprecated the document handle is unused; use {@link #on(MemorySegment)}. */
     @Deprecated(since = "1.3.3", forRemoval = true)
+    @SuppressWarnings("unused")
     public static PdfPathDrawer on(MemorySegment rawDoc, MemorySegment rawPage) {
         return on(rawPage);
     }

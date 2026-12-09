@@ -1,6 +1,9 @@
 package stirling.software.jpdfium.redact;
 
 import java.util.regex.Pattern;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.common.PDMetadata;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import stirling.software.jpdfium.PdfDocument;
@@ -213,6 +216,48 @@ class SanitizeStageRedactTest {
             assertTrue(indexOf(saved, "/Info".getBytes(StandardCharsets.US_ASCII), 0) >= 0,
                     "unredacted save unexpectedly scrubbed");
         }
+    }
+
+    @Test
+    void xmpPatternRedactionBlanksInfoAndXmpValues() throws Exception {
+        Path pdf = testPdf("redact-test-sanitize-remnants.pdf");
+        byte[] saved;
+        int redacted;
+        try (var doc = PdfDocument.open(pdf)) {
+            redacted = XmpRedactor.redactPatterns(doc,
+                    "SECRET-XMP-AUTHOR", "SECRET-XMP-TITLE",
+                    "SECRET-AUTHOR", "SECRET-TITLE", "SECRET-SUBJECT");
+            assertEquals(5, redacted, "all matching Info and XMP fields must be redacted");
+            assertFalse(doc.metadata("Author").orElse("").contains("SECRET"),
+                    "Info /Author still contains the secret");
+            saved = doc.saveBytes();
+        }
+        try (var reopened = PdfDocument.open(saved)) {
+            for (String key : new String[] {"Author", "Title", "Subject"}) {
+                assertFalse(reopened.metadata(key).orElse("").contains("SECRET"),
+                        "saved Info /" + key + " still contains the secret");
+            }
+        }
+
+        try (PDDocument loaded = Loader.loadPDF(saved)) {
+            PDMetadata metadata = loaded.getDocumentCatalog().getMetadata();
+            assertNotNull(metadata, "saved document lost its XMP metadata packet");
+            String xmp = new String(metadata.toByteArray(), StandardCharsets.UTF_8);
+            assertTrue(xmp.contains("x:xmpmeta"),
+                    "redaction must preserve the XMP packet, not delete it");
+            assertFalse(xmp.contains("SECRET-XMP-AUTHOR"), "XMP creator still present");
+            assertFalse(xmp.contains("SECRET-XMP-TITLE"), "XMP title still present");
+        }
+
+        // The qpdf rewrite compresses streams; inflate before the byte-level
+        // search so the XMP packet cannot hide the secret from the assertion.
+        byte[] view = inflatedView(saved);
+        assertFalse(indexOf(view, "SECRET-XMP-AUTHOR".getBytes(StandardCharsets.US_ASCII), 0) >= 0,
+                "XMP creator still present");
+        assertFalse(indexOf(view, "SECRET-XMP-TITLE".getBytes(StandardCharsets.US_ASCII), 0) >= 0,
+                "XMP title still present");
+        assertFalse(indexOf(view, "SECRET-AUTHOR".getBytes(StandardCharsets.US_ASCII), 0) >= 0,
+                "Info author still present");
     }
 
     @Test

@@ -5,6 +5,7 @@ import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.DocBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.OutputTransaction;
+import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.PageImportBindings;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
 
@@ -123,8 +124,24 @@ public final class NUpLayout {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment nupDoc;
                 try {
+                    MemorySegment sourceDoc = doc.rawHandleForRead();
+                    int sourcePages = (int) DocBindings.FPDF_GetPageCount.invokeExact(sourceDoc);
+                    if (sourcePages <= 0) {
+                        throw new JPDFiumException("N-up source document has no pages");
+                    }
+                    // FPDF_ImportNPagesToOne dereferences malformed page
+                    // dictionaries without checking them. Match the bridge's
+                    // load-and-close validation before the direct stream path.
+                    for (int i = 0; i < sourcePages; i++) {
+                        MemorySegment sourcePage = (MemorySegment) DocBindings.FPDF_LoadPage
+                                .invokeExact(sourceDoc, i);
+                        if (sourcePage == null || sourcePage.equals(MemorySegment.NULL)) {
+                            throw new JPDFiumException("N-up source page " + i + " cannot be loaded");
+                        }
+                        PageEditBindings.FPDF_ClosePage.invokeExact(sourcePage);
+                    }
                     nupDoc = (MemorySegment) PageImportBindings.FPDF_ImportNPagesToOne
-                            .invokeExact(doc.rawHandleForRead(), outputWidth, outputHeight,
+                            .invokeExact(sourceDoc, outputWidth, outputHeight,
                                     (long) cols, (long) rows);
                 } catch (Throwable t) {
                     NativeRuntime.rethrowFatal(t);

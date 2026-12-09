@@ -53,7 +53,7 @@ extern "C" {
 // combinations handshake on JPDFIUM_ABI_VERSION and verify platform-sensitive
 // layout facts (pointer width, PDFium struct geometry) instead of trusting
 // handwritten FFM patches. Bump the version on any ABI-breaking change.
-#define JPDFIUM_ABI_VERSION (2)
+#define JPDFIUM_ABI_VERSION (3)
 
 // Query ids for jpdfium_abi_query. Unknown ids return -1.
 #define JPDFIUM_ABI_QUERY_PTR_SIZE (0)
@@ -453,6 +453,12 @@ JPDFIUM_EXPORT int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len
 JPDFIUM_EXPORT int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len,
                                           const char* utf8_text, float font_size, char** json);
 
+// Packed shaping output for the Rust HarfBuzz backend. Only defined when the
+// bridge is built with JPDFIUM_HAS_RUST_HARFBUZZ.
+JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64_t font_len,
+                                                 const char* utf8_text, float font_size, void** out,
+                                                 int32_t* count);
+
 // Fix /ToUnicode CMap for all fonts on a page using the font's internal cmap table.
 // This is the most critical step for reliable auto-redact: wrong ToUnicode -> wrong text
 // extraction -> patterns miss -> redact silently fails.
@@ -518,6 +524,19 @@ JPDFIUM_EXPORT int32_t jpdfium_redact_glyph_aware(int64_t page, const char** wor
 // Returns the number of fields blanked via *fields_redacted.
 JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns,
                                                    int32_t pattern_count, int32_t* fields_redacted);
+
+// Three-phase metadata redaction for callers that must release PDFium
+// admission while qpdf runs. Snapshot and commit touch PDFium and must run
+// under the execution domain; file does not touch PDFium and may run outside.
+// All returned paths are owned by the caller (free with jpdfium_free_string).
+JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char** path,
+                                                   int64_t* mutation_revision);
+JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_file(const char* input_path, const char** patterns,
+                                               int32_t pattern_count, char** output_path,
+                                               int32_t* fields_redacted);
+JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_commit(int64_t doc, const char* output_path,
+                                                 int64_t mutation_revision,
+                                                 int32_t* fields_redacted);
 
 // Strip specific /Info dictionary entries by key (e.g., "Author", "Creator", "Producer").
 // The document is serialized and reloaded in memory, so it must stay within

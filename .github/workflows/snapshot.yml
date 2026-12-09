@@ -41,10 +41,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - name: Verify prebuilt PDFium assets exist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          BUILD_MODE: ${{ inputs.build_mode }}
         run: |
           set -euo pipefail
           TAG=$(grep -v '^#' native/pdfium.version | grep -v '^$' | head -n1 || true)
@@ -67,9 +70,9 @@ jobs:
               ASSETS+="$repo_assets"$'\n'
             fi
           done
-          if [ "${{ inputs.build_mode }}" = "v8" ] || [ "${{ inputs.build_mode }}" = "xfa" ]; then
-            echo "$ASSETS" | grep -qx "pdfium-linux-x64-${{ inputs.build_mode }}.tar.gz" || {
-              echo "::error::missing prebuild asset pdfium-linux-x64-${{ inputs.build_mode }}.tar.gz in release $TAG"; exit 1;
+          if [ "$BUILD_MODE" = "v8" ] || [ "$BUILD_MODE" = "xfa" ]; then
+            echo "$ASSETS" | grep -qx "pdfium-linux-x64-${BUILD_MODE}.tar.gz" || {
+              echo "::error::missing prebuild asset pdfium-linux-x64-${BUILD_MODE}.tar.gz in release $TAG"; exit 1;
             }
           else
             # Required platforms (component + static): missing -> fail fast.
@@ -99,8 +102,10 @@ jobs:
 
       - name: Configure natives build matrix
         id: set-matrix
+        env:
+          BUILD_MODE: ${{ inputs.build_mode }}
         run: |
-          if [ "${{ inputs.build_mode }}" = "v8" ] || [ "${{ inputs.build_mode }}" = "xfa" ]; then
+          if [ "$BUILD_MODE" = "v8" ] || [ "$BUILD_MODE" = "xfa" ]; then
             echo 'matrix={"include":[{"platform":"linux-x64","runner":"ubuntu-24.04"}]}' >> "$GITHUB_OUTPUT"
           else
             echo 'matrix={"include":[{"platform":"linux-x64","runner":"ubuntu-24.04"},{"platform":"linux-arm64","runner":"ubuntu-24.04-arm"},{"platform":"linux-musl-x64","runner":"ubuntu-latest","libc":"musl"},{"platform":"linux-musl-arm64","runner":"ubuntu-24.04-arm","libc":"musl"},{"platform":"darwin-x64","runner":"macos-15-intel","icu_major":"78"},{"platform":"darwin-arm64","runner":"macos-15","icu_major":"79"},{"platform":"windows-x64","runner":"windows-latest"},{"platform":"windows-arm64","runner":"windows-11-arm"},{"platform":"freebsd-x64","runner":"ubuntu-latest"}]}' >> "$GITHUB_OUTPUT"
@@ -118,6 +123,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build deps (Linux + mingw-w64)
         run: |
           sudo sed -i \
@@ -125,7 +132,7 @@ jobs:
             -e 's|http://archive\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             -e 's|http://security\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
-          for attempt in 1 2 3; do
+          for _ in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y \
               build-essential icu-devtools libicu-dev \
               mingw-w64 binutils-mingw-w64 \
@@ -167,6 +174,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Select the Skia renderer for this run
         # With build_mode=skia the fetched PDFium has both backends and the
@@ -329,7 +338,7 @@ jobs:
           # DLLs (arm64-windows on windows-11-arm runners, x64-windows on x64).
           # vcpkg-install.sh adds our freetype overlay port (GitHub mirror, the
           # stock gitlab.freedesktop.org source is chronically flaky) + retries.
-          if [ "${{ matrix.platform }}" = "windows-arm64" ]; then
+          if [ "${MATRIX_PLATFORM}" = "windows-arm64" ]; then
             TRIPLET="arm64-windows-jpdfium"
             PLAT_GEN="ARM64"
           else
@@ -348,6 +357,8 @@ jobs:
             echo "CMAKE_GENERATOR_PLATFORM=$PLAT_GEN"
           } >> "$GITHUB_ENV"
           echo "$VCPKG_INSTALLATION_ROOT/installed/$TRIPLET/tools/pkgconf" >> "$GITHUB_PATH"
+        env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
 
       - name: Fetch prebuilt PDFium (pinned)
         id: fetch
@@ -401,7 +412,7 @@ jobs:
               # cannot link, so skip the leg like a missing prebuild instead of
               # failing it (freebsd is experimental and previously skipped).
               SYSROOT="${FREEBSD_SYSROOT:-$PWD/native/freebsd-sysroot}"
-              if ! PKG_CONFIG_DIR= \
+              if ! PKG_CONFIG_DIR="" \
                    PKG_CONFIG_LIBDIR="$SYSROOT/usr/libdata/pkgconfig:$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/local/libdata/pkgconfig" \
                    pkg-config --exists \
                      libpcre2-8 libpcre2-32 harfbuzz harfbuzz-subset icu-uc libqpdf pugixml 2>/dev/null; then
@@ -440,7 +451,8 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           # Shipped jar: the musl bundle must be held to the strict size gate too.
           SIZE_GATE_STRICT: '1'
-        run: bash native/ci/alpine-exec.sh ${{ matrix.platform }} natives smoke
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+        run: bash native/ci/alpine-exec.sh "${MATRIX_PLATFORM}" natives smoke
 
       - name: Skip musl natives (missing musl PDFium prebuild)
         if: matrix.libc == 'musl' && steps.fetch.outputs.musl_missing == 'true'
@@ -543,10 +555,10 @@ jobs:
       - name: Stage binaries (bridge + PDFium siblings)
         if: matrix.libc != 'musl' && steps.fetch.outputs.freebsd_missing != 'true'
         run: |
-          mkdir -p native/dist/${{ matrix.platform }}
+          mkdir -p native/dist/"${MATRIX_PLATFORM}"
           find native/build-real -maxdepth 3 -type f \( \
                 -name 'libjpdfium.*' -o -name 'jpdfium.dll' \
-             \) -exec cp -v {} native/dist/${{ matrix.platform }}/ \;
+             \) -exec cp -v {} native/dist/"${MATRIX_PLATFORM}"/ \;
           # Component-built PDFium siblings (libabsl, icuuc, libpng, libc++ ...).
           # Filter out Windows debug helpers that PDFium's gn build pulls into
           # out/Release/ (dbghelp.dll, msdia140.dll, symsrv.dll, dbgcore.dll,
@@ -558,8 +570,10 @@ jobs:
                ! -name 'dbghelp.dll' ! -name 'dbgcore.dll' \
                ! -name 'msdia*.dll'   ! -name 'symsrv.dll' \
                ! -name 'vccorlib*.dll' \
-               -exec cp -v {} native/dist/${{ matrix.platform }}/ \;
+               -exec cp -v {} native/dist/"${MATRIX_PLATFORM}"/ \;
           fi
+        env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
 
       - name: Override ICU data DLLs with trimmed copies (Windows only)
         # Run AFTER the PDFium-siblings find above (which would copy PDFium's
@@ -607,20 +621,23 @@ jobs:
           # Shipped jar: a platform with no size budget entry must FAIL, not
           # silently disable the gate.
           SIZE_GATE_STRICT: '1'
+          MATRIX_PLATFORM: ${{ matrix.platform }}
         run: |
           # Bridge runtime deps - walk the bridge's import table and copy
           # only what's actually referenced, skipping system libs. Also
           # strips debug symbols from the bridge. Bundler's "skip if dest
           # exists" guard preserves any pre-staged trimmed files (Linux
           # libicudata.so.74 / Windows icudt<major>.dll).
-          bash native/bundle-runtime-deps.sh ${{ matrix.platform }}
-          ls -la native/dist/${{ matrix.platform }}/
+          bash native/bundle-runtime-deps.sh "${MATRIX_PLATFORM}"
+          ls -la native/dist/"${MATRIX_PLATFORM}"/
 
       - name: Check glibc floor
         # The natives must load on the oldest supported glibc distribution,
         # not just the runner that linked them.
         if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64'
-        run: bash native/ci/check-glibc-floor.sh native/dist/${{ matrix.platform }}
+        run: bash native/ci/check-glibc-floor.sh native/dist/"${MATRIX_PLATFORM}"
+        env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
 
       # Functionally verify the freshly-built native instead of trusting that a
       # file was produced: load it via the production NativeLoader and open a
@@ -661,8 +678,10 @@ jobs:
 
       - name: Check Linux runtime compatibility and preservation
         if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64'
-        run: bash native/ci/check-linux-compatibility.sh ${{ matrix.platform }}
+        run: bash native/ci/check-linux-compatibility.sh "${MATRIX_PLATFORM}"
         timeout-minutes: 60
+        env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
 
       - name: Upload Linux compatibility reports
         if: always() && (matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64')
@@ -750,11 +769,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: ${{ matrix.platform == 'windows-arm64' && 'microsoft' || 'temurin' }}
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       # The vips smoke test renders a PDF via the core PDFium natives, so stage
       # that platform's natives bundle next to the vips one.
@@ -802,6 +823,8 @@ jobs:
           DIST="native/dist/vips-${{ matrix.platform }}"
           rm -rf "$DIST" && mkdir -p "$DIST"
           tar -xf "/tmp/vips-pinned/$ASSET" -C "$DIST"
+          # shellcheck disable=SC2193
+          # The expression is expanded by Actions before Bash runs.
           if [[ "${{ matrix.platform }}" == darwin-* ]]; then
             # Older vips prebuilds embedded a PDFium snapshot from a
             # different native/pdfium.version. Both bundles use the same install
@@ -997,13 +1020,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |

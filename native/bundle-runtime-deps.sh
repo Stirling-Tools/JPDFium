@@ -411,7 +411,7 @@ bundle_windows() {
         windows-arm64|vips-windows-arm64) vcpkg_triplet="arm64-windows" ;;
     esac
     case "$PLATFORM" in
-        windows-*) vcpkg_triplet="${VCPKG_TARGET_TRIPLET:-$vcpkg_triplet}" ;;
+        windows-*|vips-windows-*) vcpkg_triplet="${VCPKG_TARGET_TRIPLET:-$vcpkg_triplet}" ;;
     esac
     local vcpkg_root="${VCPKG_ROOT:-${VCPKG_INSTALLATION_ROOT:-C:/vcpkg}}"
     local search_dirs=(

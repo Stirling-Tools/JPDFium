@@ -220,7 +220,8 @@ val jpdfiumFunctions = listOf(
     // Glyph-Level Redaction
     "jpdfium_redact_glyph_aware",
     // XMP Metadata Redaction
-    "jpdfium_xmp_redact_patterns", "jpdfium_metadata_strip", "jpdfium_metadata_strip_all",
+    "jpdfium_xmp_redact_patterns", "jpdfium_xmp_redact_snapshot", "jpdfium_xmp_redact_file",
+    "jpdfium_xmp_redact_commit", "jpdfium_metadata_strip", "jpdfium_metadata_strip_all",
     // ICU4C Text Processing
     "jpdfium_icu_normalize_nfc", "jpdfium_icu_break_sentences", "jpdfium_icu_bidi_reorder",
     // Annotation-Based Redaction (Mark → Commit pattern)

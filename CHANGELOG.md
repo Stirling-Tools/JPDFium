@@ -27,6 +27,10 @@ publishing workflows, not library releases, so they are not listed here.
 - `NativeLoader.loadedDirectory()`, `loadPrepared(Path, Path)` and
   `libraryFileName(String)` for loading a prepared copy of the natives.
 
+- ClusterFuzzLite code-change and batch fuzzing, with dedicated libFuzzer
+  targets for document split/merge/crop/sanitize and redaction/metadata
+  handling. New untrusted-input features must extend this suite.
+
 - The Linux bridge is compiled with `-fno-gnu-unique` under GCC, so each
   loaded copy keeps its own template statics.
 

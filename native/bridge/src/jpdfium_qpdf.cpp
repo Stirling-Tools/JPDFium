@@ -59,12 +59,15 @@
 #include <qpdf/QUtil.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
+#include "jpdfium_rust.h"
 #include FT_FREETYPE_H
 #include FT_ADVANCES_H
 #include FT_FONT_FORMATS_H
 #include FT_TRUETYPE_TABLES_H
+#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
 #include <hb-subset.h>
 #include <hb.h>
+#endif
 
 namespace {
 
@@ -1727,6 +1730,32 @@ bool loadProgram(FT_Library lib, std::span<const uint8_t> data, FontProgram& p) 
 }
 
 std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs) {
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    std::vector<uint32_t> gids;
+    gids.reserve(glyphs.size());
+    for (FT_UInt g : glyphs) gids.push_back(static_cast<uint32_t>(g));
+    std::vector<uint32_t> unicodes;
+    FT_UInt gid = 0;
+    if (!FT_Select_Charmap(p.face, FT_ENCODING_UNICODE)) {
+        for (FT_ULong u = FT_Get_First_Char(p.face, &gid); gid;
+             u = FT_Get_Next_Char(p.face, u, &gid)) {
+            if (glyphs.contains(gid)) unicodes.push_back(static_cast<uint32_t>(u));
+        }
+    }
+    RustBuffer subset;
+    int64_t outLen = 0;
+    int rc = jpdfium_rust_font_subset_glyphs(
+        reinterpret_cast<const uint8_t*>(p.bytes.data()), static_cast<int64_t>(p.bytes.size()),
+        gids.data(), static_cast<int32_t>(gids.size()), unicodes.data(),
+        static_cast<int32_t>(unicodes.size()), &subset.ptr, &outLen);
+    std::string out;
+    if (rc == JPDFIUM_OK && subset.ptr && outLen > 0) {
+        out.assign(reinterpret_cast<const char*>(subset.ptr), static_cast<size_t>(outLen));
+    }
+    // An empty result makes the caller keep the original program, which is
+    // the required fallback for bare CFF/Type1 fonts skera cannot parse.
+    return out;
+#else
     if (p.bytes.size() > std::numeric_limits<unsigned int>::max()) return {};
     hb_blob_t* blob = hb_blob_create(p.bytes.data(), static_cast<unsigned int>(p.bytes.size()),
                                      HB_MEMORY_MODE_READONLY, nullptr, nullptr);
@@ -1755,6 +1784,7 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
     }
     hb_face_destroy(face);
     return out;
+#endif
 }
 
 QPDFObjectHandle makeProgramStream(QPDF& qpdf, FontProgram const& p, ProgramKind kind, bool cid,
@@ -2252,12 +2282,15 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
         auto qpdf = QPDF::create();
         load(*qpdf);
 
+        // Reject signed documents before touching any object: incremental
+        // saves and signature byte ranges cannot survive a font rewrite.
         auto hasSignatureValue = [](QPDFObjectHandle const& field) {
             if (!field.isDictionary()) return false;
             auto value = field.getKey("/V");
             return field.hasKey("/ByteRange") ||
                    (value.isDictionary() && value.hasKey("/ByteRange"));
         };
+        // Index every font resource and the streams that can draw it.
         std::vector<QPDFObjectHandle> fonts;
         std::vector<std::pair<QPDFObjectHandle, std::string>> fontNames;
         std::vector<QPDFObjectHandle> contents;
@@ -2288,6 +2321,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             if (type.isName() && type.getName() == "/Font" && !cidDescendant) fonts.push_back(dict);
             collectFromResources(dict.getKey("/Resources"));
         }
+        // AcroForm /DR fonts are live resources too, and signed fields abort.
         auto acroForm = qpdf->getRoot().getKey("/AcroForm");
         std::vector<QPDFObjectHandle> pendingFields{acroForm};
         std::set<QPDFObjGen> visitedFields;
@@ -2314,6 +2348,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             collectFromResources(acroForm.getKey("/DR"));
         }
 
+        // Parse each supplied program once. Unusable programs are fatal unless
+        // the caller asked for best-effort missing-only embedding.
         for (size_t i = 0; i < sources.size(); ++i) {
             programs[i].usable = loadProgram(lib, sources[i].data, programs[i]);
             if (!programs[i].usable && mode <= 0) {
@@ -2332,6 +2368,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             }
             return utf8;
         };
+        // Lazily scan content streams for the CIDs actually drawn. A failed
+        // scan means unknown coverage, so glyph-order remapping is refused.
         std::optional<std::map<std::string, std::set<uint32_t>>> drawnByName;
         bool drawnScanFailed = false;
         auto drawnCids = [&](QPDFObjectHandle const& font) -> std::optional<std::set<uint32_t>> {
@@ -2355,6 +2393,9 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             }
             return drawn;
         };
+        // Rewrite matching fonts in place. Only the mode 1 path skips CID
+        // descendants shared by several fonts; other modes mutate a shared
+        // descendant directly, so every font that uses it sees the change.
         int embedded = 0;
         bool openType = false;
         std::set<QPDFObjGen> seen;
@@ -2478,6 +2519,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                     target.replaceKey("/CIDToGIDMap", QPDFObjectHandle::newName("/Identity"));
                 if (!cid && glyf) pinTrueTypeMapping(*qpdf, target, program.face, symbolic);
             }
+            // Identity CID fonts need a CIDToGIDMap that follows the donor's
+            // glyph order plus a ToUnicode CMap that keeps extraction stable.
             if (cid && glyf && !hasProgram &&
                 (font.getKey("/Encoding").isNameAndEquals("/Identity-H") ||
                  font.getKey("/Encoding").isNameAndEquals("/Identity-V")) &&
@@ -2504,6 +2547,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 }
                 setToUnicode(*qpdf, font, codes, true);
             }
+            // Reuse the generated program stream for fonts with identical kind,
+            // CID mode and glyph subset.
             auto& stream = program.streams[{kind, cid, glyphs}];
             if (!stream.isInitialized())
                 stream = makeProgramStream(*qpdf, program, kind, cid, subset);
@@ -2527,6 +2572,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
         }
         if (embedded == 0) return {nullptr, "no matching font", 1};
 
+        // Write once, after every matching font has been updated.
         QPDFWriter writer{*qpdf};
         writer.setCompressStreams(true);
         writer.setDecodeLevel(qpdf_dl_none);

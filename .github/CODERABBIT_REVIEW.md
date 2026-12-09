@@ -137,3 +137,9 @@ For each substantive issue, state:
 5. Focused test or measurement needed.
 
 For style-only issues, give a short actionable comment, group repetitions, and do not inflate severity. Do not duplicate formatter diagnostics or demand broad rewrites. If evidence is insufficient, request the specific missing verification rather than inventing certainty.
+
+## Fuzzing coverage
+
+- Every new PDF feature, native entry point, parser, document mutation, redaction path, or codec must add or extend a libFuzzer target under `native/bridge/fuzz/` and wire it into `native/CMakeLists.txt`, `.github/workflows/fuzz.yml`, and the ClusterFuzzLite build.
+- A feature that accepts untrusted bytes or performs structural mutation is not sufficiently covered by unit tests alone; flag the missing fuzz target as an actionable finding.
+- New targets must exercise the real bridge, bound input size and output allocation, free every native buffer/report, and include a deterministic seed corpus where the input is a complete document.

@@ -30,7 +30,9 @@ jobs:
   scorecard:
     name: OpenSSF Scorecard
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    # Scorecard only accepts the default branch, so a feature-branch dispatch
+    # must skip it instead of failing with "Only the default branch main is supported".
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       security-events: write
       contents: read

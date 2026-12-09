@@ -49,9 +49,21 @@ public final class XmpRedactor {
      * @param doc      open PDF document
      * @param patterns PCRE2 regex patterns to match against metadata values
      * @return number of metadata fields that were redacted
+     * <p>A successful rewrite reloads the native document. Open {@code PdfPage} handles become
+     * invalid and must be reopened; this method refreshes the document handle.
      */
     public static int redactPatterns(PdfDocument doc, String... patterns) {
-        return XmpLib.redactPatterns(doc.nativeHandle(), patterns);
+        int redacted = XmpLib.redactPatterns(doc, patterns);
+        if (redacted > 0) {
+            // The native side reloads the PDF after rewriting XMP/Info, so the
+            // Java-side cached FPDF_DOCUMENT must be refreshed before the next
+            // metadata or page call. Mark it modified first: PdfCompressor
+            // otherwise returns the open-time bytes for encrypted documents
+            // whose serialization is not byte-comparable.
+            doc.markContentModified();
+            doc.refreshRawHandle();
+        }
+        return redacted;
     }
 
     /**
@@ -63,10 +75,49 @@ public final class XmpRedactor {
      * @return number of metadata fields that were redacted
      */
     public static int redactWords(PdfDocument doc, List<String> words) {
+        return redactWords(doc, words, false);
+    }
+
+    /**
+     * Redact XMP metadata using the same word list used for text redaction.
+     *
+     * @param doc           open PDF document
+     * @param words         words to search for in metadata
+     * @param caseSensitive whether literal word matching honours case
+     * @return number of metadata fields that were redacted
+     */
+    public static int redactWords(PdfDocument doc, List<String> words, boolean caseSensitive) {
+        if (words == null) throw new IllegalArgumentException("words must not be null");
+        for (String word : words) {
+            if (word == null || word.isEmpty()) {
+                throw new IllegalArgumentException("metadata words must be non-null and non-empty");
+            }
+        }
         String[] patterns = words.stream()
-                .map(XmpRedactor::escapeRegex)
+                .map(word -> (caseSensitive ? "" : "(?i)") + escapeRegex(word))
                 .toArray(String[]::new);
-        return XmpLib.redactPatterns(doc.nativeHandle(), patterns);
+        return redactPatterns(doc, patterns);
+    }
+
+    /**
+     * Redact XMP metadata using raw PCRE2-compatible patterns.
+     *
+     * @param doc           open PDF document
+     * @param caseSensitive whether pattern matching honours case
+     * @param patterns      regex patterns
+     * @return number of metadata fields redacted
+     */
+    public static int redactPatterns(PdfDocument doc, boolean caseSensitive, String... patterns) {
+        if (patterns == null) throw new IllegalArgumentException("patterns must not be null");
+        String[] adjusted = new String[patterns.length];
+        for (int i = 0; i < patterns.length; i++) {
+            String pattern = patterns[i];
+            if (pattern == null || pattern.isEmpty()) {
+                throw new IllegalArgumentException("metadata patterns must be non-null and non-empty");
+            }
+            adjusted[i] = caseSensitive ? pattern : "(?i)(?:" + pattern + ")";
+        }
+        return redactPatterns(doc, adjusted);
     }
 
     /**

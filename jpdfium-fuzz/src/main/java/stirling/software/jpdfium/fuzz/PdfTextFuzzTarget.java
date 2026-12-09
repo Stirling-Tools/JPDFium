@@ -18,6 +18,7 @@ public final class PdfTextFuzzTarget {
     private PdfTextFuzzTarget() {}
 
     public static void fuzzerTestOneInput(byte[] data) {
+        FuzzResources.initializeBaseline();
         if (data.length < 8) {
             return;
         }

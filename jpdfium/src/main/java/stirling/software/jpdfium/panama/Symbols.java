@@ -77,6 +77,24 @@ public final class Symbols {
     }
 
     /**
+     * Optional symbol lookup that still records a missing symbol for
+     * {@link #auditMissing()}. Use for optional bridge features whose caller
+     * turns null into a hard failure, so FULL-mode audit coverage is preserved
+     * without failing class initialization.
+     */
+    public static MethodHandle downcallOptionalAudited(
+            String name, FunctionDescriptor desc, Linker.Option... options) {
+        Optional<MemorySegment> symbolOpt = find(name);
+        if (symbolOpt.isEmpty()) {
+            MISSING_SYMBOLS.add(name);
+            return null;
+        }
+        RESOLVED_SYMBOLS.add(name);
+        MethodHandle handle = LINKER.downcallHandle(symbolOpt.get(), desc, options);
+        return PdfiumRuntime.guarded(handle);
+    }
+
+    /**
      * Create a downcall handle that does NOT enter the PDFium domain.
      *
      * <p>For native entry points proven independent of PDFium's process-wide

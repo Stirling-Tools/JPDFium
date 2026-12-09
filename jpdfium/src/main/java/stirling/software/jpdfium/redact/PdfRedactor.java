@@ -150,6 +150,16 @@ public final class PdfRedactor {
         long[] pagePrefilterNs = new long[totalPages];
         int[] pageCharCounts = new int[totalPages];
 
+        // Metadata patterns are native PCRE2 patterns. Run them before any page
+        // edit so an invalid pattern cannot leave a partially redacted document.
+        int metadataRedacted = 0;
+        if (options.stripAllMetadata()) {
+            XmpRedactor.stripAll(doc);
+            metadataRedacted = -1;
+        } else if (options.redactMetadata()) {
+            metadataRedacted = runMetadataRedaction(doc, options);
+        }
+
         try (PageTextScratchBuffer scratch = new PageTextScratchBuffer()) {
             if (!options.words().isEmpty()) {
                 if (options.useRegex() || (!needPageTexts && options.words().size() < PREFILTER_MIN_WORDS)) {
@@ -311,14 +321,6 @@ public final class PdfRedactor {
         }
 
         long outputStart = System.nanoTime();
-        int metadataRedacted = 0;
-        if (options.stripAllMetadata()) {
-            XmpRedactor.stripAll(doc);
-            metadataRedacted = -1;
-        } else if (options.redactMetadata()) {
-            metadataRedacted = runMetadataRedaction(doc, options);
-        }
-
         long durationMs = (System.nanoTime() - t0) / 1_000_000;
         if (profiler != null) {
             profiler.recordOutput(System.nanoTime() - outputStart);
@@ -410,7 +412,12 @@ public final class PdfRedactor {
         int total = 0;
 
         if (!options.words().isEmpty()) {
-            total += XmpRedactor.redactWords(doc, options.words());
+            if (options.useRegex()) {
+                total += XmpRedactor.redactPatterns(
+                        doc, options.caseSensitive(), options.words().toArray(String[]::new));
+            } else {
+                total += XmpRedactor.redactWords(doc, options.words(), options.caseSensitive());
+            }
         }
 
         if (!options.piiPatterns().isEmpty()) {

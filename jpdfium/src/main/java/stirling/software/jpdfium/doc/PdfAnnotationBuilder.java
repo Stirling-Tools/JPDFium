@@ -6,10 +6,14 @@ import stirling.software.jpdfium.panama.AnnotationBindings;
 import stirling.software.jpdfium.panama.EmbedPdfAnnotationBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 
+import stirling.software.jpdfium.exception.JPDFiumException;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import stirling.software.jpdfium.exception.JPDFiumException;
+import java.net.URI;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Builder for creating annotations on PDF pages.
@@ -80,8 +84,13 @@ public final class PdfAnnotationBuilder {
         this.contents = text;
         return this;
     }
+    /**
+     * Set the link target. Only {@code http}, {@code https}, {@code mailto}, {@code tel}, and
+     * scheme-less relative links are allowed, so a generated PDF cannot carry a script or custom
+     * handler action.
+     */
     public PdfAnnotationBuilder uri(String uri) {
-        this.uri = uri;
+        this.uri = validateUri(uri);
         return this;
     }
     public PdfAnnotationBuilder borderWidth(float w) {
@@ -164,7 +173,11 @@ public final class PdfAnnotationBuilder {
     public int build() {
         if (rect == null) throw new IllegalStateException("rect is required");
         if (AnnotationBindings.FPDFPage_CreateAnnot == null) {
-            return 0;
+            if (NativeRuntime.isFull()) {
+                throw new JPDFiumException(
+                        "FPDFPage_CreateAnnot is not available in this native build");
+            }
+            return 0;  // stub bridge keeps its historical no-op contract
         }
 
         MemorySegment annot;
@@ -283,5 +296,26 @@ public final class PdfAnnotationBuilder {
             try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
             catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
+    }
+
+    private static final Set<String> ALLOWED_URI_SCHEMES =
+            Set.of("http", "https", "mailto", "tel");
+
+    private static String validateUri(String uri) {
+        if (uri == null) return null;
+        final URI parsed;
+        try {
+            parsed = URI.create(uri);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid annotation URI: " + uri, e);
+        }
+        final String scheme = parsed.getScheme();
+        if (scheme != null) {
+            final String lower = scheme.toLowerCase(Locale.ROOT);
+            if (!ALLOWED_URI_SCHEMES.contains(lower)) {
+                throw new IllegalArgumentException("Annotation URI scheme is not allowed: " + scheme);
+            }
+        }
+        return uri;
     }
 }
