@@ -300,6 +300,7 @@ final class NativeDownloader {
             throw new NativeLoadException("Cannot create a private natives download directory.", e);
         }
         Path staging = null;
+        HttpClient client = null;
         try {
             staging = Files.createTempFile(parent, ".download-", ".jar");
             // Never follow redirects: repoBase() already allows plain HTTP
@@ -307,7 +308,7 @@ final class NativeDownloader {
             // compromised mirror) to non-loopback HTTP would deliver native
             // code over cleartext. Legitimate Maven repositories serve
             // artifacts without redirects; a 3xx fails closed below.
-            HttpClient client = HttpClient.newBuilder()
+            client = HttpClient.newBuilder()
                     .followRedirects(HttpClient.Redirect.NEVER)
                     .connectTimeout(CONNECT_TIMEOUT)
                     .build();
@@ -352,6 +353,7 @@ final class NativeDownloader {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new NativeLoadException("Natives download failed: " + url, e);
         } finally {
+            if (client != null) client.close();
             if (staging != null) {
                 try {
                     Files.deleteIfExists(staging);
