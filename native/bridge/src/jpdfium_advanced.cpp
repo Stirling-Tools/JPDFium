@@ -3688,6 +3688,9 @@ int32_t jpdfium_strip_fonts(int64_t, int32_t* fonts_removed) {
 
 #if defined(JPDFIUM_HAS_PUGIXML) && defined(JPDFIUM_HAS_QPDF) && defined(JPDFIUM_HAS_PCRE2)
 
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+
 #include <pugixml.hpp>
 
 namespace {
