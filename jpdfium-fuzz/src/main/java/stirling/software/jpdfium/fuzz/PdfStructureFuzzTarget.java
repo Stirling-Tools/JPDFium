@@ -80,9 +80,11 @@ public final class PdfStructureFuzzTarget {
             byte[] saved = document.saveBytes();
             try (PdfDocument reopened = PdfDocument.open(saved)) {
                 // PDFium may canonicalize a malformed/duplicate page tree on
-                // save. The fuzz contract is a valid, non-empty output; exact
-                // preservation is asserted for the merged branch above.
-                if (reopened.pageCount() <= 0) {
+                // save. The fuzz contract is a valid, non-empty output when
+                // the input had pages; exact preservation is asserted for
+                // the merged branch above. Inputs PDFium opens leniently
+                // with no pages at all legitimately save as empty documents.
+                if (pages > 0 && reopened.pageCount() <= 0) {
                     throw new IllegalStateException("saved output reopened with no pages");
                 }
             }

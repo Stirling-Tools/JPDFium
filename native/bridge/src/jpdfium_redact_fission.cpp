@@ -2077,6 +2077,15 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
             }
         }
     }
+    // Forms whose content changed or that are dropped can leave a stream only
+    // the structure tree still references. Read before any object is freed.
+    const bool formContentChanged =
+        !dirtyForms.empty() ||
+        std::any_of(destroyList.begin(), destroyList.end(), [&](FPDF_PAGEOBJECT obj) {
+            if (FPDFPageObj_GetType(obj) == FPDF_PAGEOBJ_FORM) return true;
+            auto it = objPtrToIndex.find(reinterpret_cast<uintptr_t>(obj));
+            return it != objPtrToIndex.end() && allObjs[it->second].parentForm != nullptr;
+        });
     for (FPDF_PAGEOBJECT f : reParentForms) {
         if (objsToDestroy.count(f) || hasMarkedAncestor(f)) continue;
         auto it = objPtrToIndex.find(reinterpret_cast<uintptr_t>(f));
@@ -2147,7 +2156,9 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     // Any content REMOVAL means an incremental save would keep the original,
     // un-redacted revision recoverable in the file body - record that so the
     // save APIs can refuse.
-    recordContentRedaction(
-        !objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased, core);
+    bool contentRemoved =
+        !objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased;
+    recordContentRedaction(contentRemoved, core);
+    if (contentRemoved && formContentChanged && core) core->formContentRedacted = true;
     return pendingError;
 }
