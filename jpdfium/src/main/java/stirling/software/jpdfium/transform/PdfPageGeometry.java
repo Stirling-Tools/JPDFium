@@ -271,7 +271,7 @@ public final class PdfPageGeometry {
         try (PdfPage page = doc.page(pageIndex)) {
             try {
                 for (TextWord word : text.allWords()) {
-                    if (word.chars().isEmpty() || word.text().trim().isEmpty()
+                    if (word.chars().isEmpty() || word.text().isBlank()
                             || word.width() <= 0 || word.height() <= 0) {
                         continue;
                     }

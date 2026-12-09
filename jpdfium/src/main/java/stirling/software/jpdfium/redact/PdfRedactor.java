@@ -71,6 +71,7 @@ public final class PdfRedactor {
      * @param options   redaction configuration
      * @return result containing the modified document and statistics
      */
+    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
     public static RedactResult redact(Path inputPath, RedactOptions options) {
         PdfDocument doc = PdfDocument.open(inputPath);
         boolean success = false;
@@ -92,6 +93,7 @@ public final class PdfRedactor {
      * @param options  redaction configuration
      * @return result containing the modified document and statistics
      */
+    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
     public static RedactResult redact(byte[] pdfBytes, RedactOptions options) {
         PdfDocument doc = PdfDocument.open(pdfBytes);
         boolean success = false;

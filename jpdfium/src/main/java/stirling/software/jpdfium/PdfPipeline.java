@@ -247,6 +247,7 @@ public final class PdfPipeline {
     /**
      * Parallel split-process-merge staged through temp files, so heap is one chunk per worker.
      */
+    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
     private static PdfDocument processParallelFromFile(Path input, ProcessingMode mode, PageOperation op) {
         // One handle serves both the page-count probe and the per-chunk
         // extraction, so the input is parsed a single time.
@@ -380,6 +381,7 @@ public final class PdfPipeline {
         }
     }
 
+    @SuppressWarnings("PMD.CloseResource")
     private static PdfDocument processParallel(byte[] sourceBytes, ProcessingMode mode, PageOperation op) {
         int totalPages;
         try (PdfDocument probe = PdfDocument.open(sourceBytes)) {
@@ -566,6 +568,7 @@ public final class PdfPipeline {
      * Native calls serialize internally via the PdfiumRuntime execution domain; no caller locking here
      * (holding a monitor across a downcall pins vthread carriers).
      */
+    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
     private static byte[] processChunkBytes(byte[] chunkBytes, ProcessingMode mode, PageOperation op) {
         PdfDocument doc = PdfDocument.open(chunkBytes);
         try {
@@ -587,6 +590,7 @@ public final class PdfPipeline {
     }
 
     /** File-backed twin of {@link #processChunkBytes}: chunk in from disk, result back to disk. */
+    @SuppressWarnings("PMD.CloseResource") // doc is reassigned by flushViaTempFile; closed in finally
     private static void processChunkFile(Path chunkFile, Path resultFile,
                                          ProcessingMode mode, PageOperation op) {
         PdfDocument doc = PdfDocument.open(chunkFile);

@@ -533,15 +533,15 @@ public final class JpdfiumCli {
     }
 
     private static int opMirrorH(Args a) throws Exception {
-        return transform(a, "mirrored", doc -> PdfPageMirror.mirrorHorizontalAll(doc));
+        return transform(a, "mirrored", PdfPageMirror::mirrorHorizontalAll);
     }
 
     private static int opMirrorV(Args a) throws Exception {
-        return transform(a, "mirrored", doc -> PdfPageMirror.mirrorVerticalAll(doc));
+        return transform(a, "mirrored", PdfPageMirror::mirrorVerticalAll);
     }
 
     private static int opGrayscale(Args a) throws Exception {
-        return transform(a, "grayscaled", doc -> PdfColorConverter.toGrayscale(doc));
+        return transform(a, "grayscaled", PdfColorConverter::toGrayscale);
     }
 
     private static int opBackground(Args a) throws Exception {
@@ -590,7 +590,7 @@ public final class JpdfiumCli {
     }
 
     private static int opReverse(Args a) throws Exception {
-        return transform(a, "reversed", doc -> PdfPageReorder.reverse(doc));
+        return transform(a, "reversed", PdfPageReorder::reverse);
     }
 
     private static int opNup(Args a) throws Exception {
@@ -615,11 +615,11 @@ public final class JpdfiumCli {
     }
 
     private static int opSanitize(Args a) throws Exception {
-        return transform(a, "sanitized", doc -> PdfSecurity.sanitize(doc));
+        return transform(a, "sanitized", PdfSecurity::sanitize);
     }
 
     private static int opToc(Args a) throws Exception {
-        return transform(a, "added TOC to", doc -> PdfTocGenerator.generate(doc));
+        return transform(a, "added TOC to", PdfTocGenerator::generate);
     }
 
 

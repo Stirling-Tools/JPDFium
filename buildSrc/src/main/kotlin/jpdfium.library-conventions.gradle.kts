@@ -74,7 +74,6 @@ pmd {
 
 tasks.withType<Pmd>().configureEach {
     exclude("**/stirling/software/jpdfium/panama/**")
-    classpath = files()
 }
 
 configure<SpotlessExtension> {
