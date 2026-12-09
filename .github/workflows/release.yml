@@ -140,7 +140,6 @@ jobs:
       - name: Install build deps (Linux)
         if: (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'freebsd-')) && matrix.libc != 'musl'
         # Azure apt mirror + 3x retry + mingw-w64 (for Windows ICU cross-build)
-        # + meson (for harfbuzz-no-glib rebuild).
         run: |
           sudo sed -i \
             -e 's|http://ports\.ubuntu\.com|http://azure.ports.ubuntu.com|g' \
@@ -149,8 +148,8 @@ jobs:
             /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
           for attempt in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y \
-              build-essential cmake ninja-build pkg-config meson \
-              libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev icu-devtools \
+              build-essential cmake ninja-build pkg-config \
+              libpcre2-dev libfreetype6-dev libicu-dev icu-devtools \
               libqpdf-dev libpugixml-dev libunibreak-dev \
               mingw-w64 binutils-mingw-w64 \
               lld zstd \
@@ -173,7 +172,7 @@ jobs:
           HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
         run: |
           brew install cmake ninja \
-            pcre2 freetype harfbuzz icu4c@78 qpdf pugixml libunibreak \
+            pcre2 freetype icu4c@78 qpdf pugixml libunibreak \
             pkg-config
           echo "PKG_CONFIG_PATH=$(brew --prefix icu4c@78)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
 
@@ -228,8 +227,8 @@ jobs:
           # brew needs it writable regardless of which path above installed it.
           sudo chown -R "$(whoami):admin" /usr/local/share/man 2>/dev/null || true
           # Build tools only generate files; native bottles are fine.
-          brew install cmake meson ninja
-          # qpdf and harfbuzz are rebuilt from source below, so brew only
+          brew install cmake ninja
+          # qpdf is rebuilt from source below, so brew only
           # needs the bridge deps plus qpdf's zlib/libjpeg inputs.
           if arch -x86_64 /usr/local/bin/brew list --versions \
               pcre2 freetype icu4c@78 pugixml libunibreak pkg-config zlib jpeg-turbo \
@@ -282,7 +281,7 @@ jobs:
           fi
           bash native/vcpkg-install.sh \
             pkgconf:$TRIPLET \
-            pcre2:$TRIPLET freetype:$TRIPLET harfbuzz:$TRIPLET \
+            pcre2:$TRIPLET freetype:$TRIPLET \
             icu:$TRIPLET qpdf:$TRIPLET pugixml:$TRIPLET \
             libunibreak:$TRIPLET
           {
@@ -348,7 +347,7 @@ jobs:
               if ! PKG_CONFIG_DIR='' \
                    PKG_CONFIG_LIBDIR="$SYSROOT/usr/libdata/pkgconfig:$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/local/libdata/pkgconfig" \
                    pkg-config --exists \
-                     libpcre2-8 libpcre2-32 harfbuzz harfbuzz-subset icu-uc libqpdf pugixml 2>/dev/null; then
+                     libpcre2-8 libpcre2-32 icu-uc libqpdf pugixml 2>/dev/null; then
                 echo "freebsd_missing=true" >> "$GITHUB_OUTPUT"
                 echo "freebsd cross dependencies are missing from $SYSROOT; skipping freebsd natives"
                 exit 0
@@ -401,10 +400,6 @@ jobs:
       - name: Build qpdf with native crypto (Linux + macOS)
         if: matrix.libc != 'musl' && (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'darwin-'))
         run: bash native/build-qpdf-native-crypto.sh
-
-      - name: Build harfbuzz without GLib (Linux + macOS)
-        if: matrix.libc != 'musl' && env.JPDFIUM_BUILD_MODE != 'static' && (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'darwin-'))
-        run: bash native/build-harfbuzz-no-glib.sh
 
       - name: Build native bridge
         if: matrix.libc != 'musl' && steps.fetch.outputs.freebsd_missing != 'true'
@@ -660,7 +655,7 @@ jobs:
 
   # CLI: single self-contained GraalVM native binary per platform
   # Each binary embeds the FULL staged natives jar for its platform (the bridge
-  # + PDFium + all component deps + qpdf/pcre2/freetype/harfbuzz/icu/unibreak
+  # + PDFium + all component deps + qpdf/pcre2/freetype/icu/unibreak
   # + the Rust static lib) via -H:IncludeResources, and NativeLoader extracts
   # and loads them at first run. Result: one executable, everything included.
   #

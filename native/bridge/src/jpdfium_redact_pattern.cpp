@@ -48,10 +48,6 @@
 #include <graphemebreak.h>
 #endif
 
-#if defined(JPDFIUM_HAS_HARFBUZZ) && !defined(JPDFIUM_HAS_RUST_HARFBUZZ)
-#include <hb.h>
-#endif
-
 #ifdef JPDFIUM_HAS_PCRE2
 void deletePatternCache(void* p) {
     delete reinterpret_cast<PatternCache*>(p);
@@ -1129,7 +1125,6 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
     std::unordered_map<FPDF_PAGEOBJECT, ShapeRun> runs;
     std::vector<FPDF_PAGEOBJECT> ordered;
 
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
     // Per-font cache: the embedded program plus the Rust shaping session that
     // borrows it. The session is destroyed before the cache goes out of scope.
     struct SessionDeleter {
@@ -1166,45 +1161,6 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
             entry.data.data(), static_cast<int64_t>(entry.data.size())));
         return &entry;
     };
-#else
-    // Shape font cache: FPDF_FONT pointer -> hb_font (owns its face).
-    struct HbFont {
-        hb_font_t* font = nullptr;
-        hb_face_t* face = nullptr;
-    };
-    std::unordered_map<uintptr_t, HbFont> hbCache;
-
-    auto shapeFont = [&](FPDF_PAGEOBJECT textObj) -> hb_font_t* {
-        FPDF_FONT f = FPDFTextObj_GetFont(textObj);
-        if (!f) return nullptr;
-        auto it = hbCache.find(reinterpret_cast<uintptr_t>(f));
-        if (it != hbCache.end()) return it->second.font;
-        size_t buflen = 0;
-        if (!FPDFFont_GetFontData(f, nullptr, 0, &buflen) || buflen == 0) {
-            hbCache[reinterpret_cast<uintptr_t>(f)] = {nullptr, nullptr};
-            return nullptr;
-        }
-        std::vector<uint8_t> fontData(buflen);
-        size_t actual = 0;
-        if (!FPDFFont_GetFontData(f, fontData.data(), buflen, &actual) || actual == 0) {
-            hbCache[reinterpret_cast<uintptr_t>(f)] = {nullptr, nullptr};
-            return nullptr;
-        }
-        // DUPLICATE, not READONLY: HarfBuzz keeps the bytes, and fontData dies
-        // with this function - a reading blob against freed memory crashed the
-        // shaping path on Windows.
-        hb_blob_t* blob = hb_blob_create(reinterpret_cast<const char*>(fontData.data()),
-                                         static_cast<unsigned>(actual), HB_MEMORY_MODE_DUPLICATE,
-                                         nullptr, nullptr);
-        if (!blob) return nullptr;
-        hb_face_t* face = hb_face_create(blob, 0);
-        hb_blob_destroy(blob);  // face holds its own reference
-        if (!face) return nullptr;
-        hb_font_t* hf = hb_font_create(face);
-        hbCache[reinterpret_cast<uintptr_t>(f)] = HbFont{hf, face};
-        return hf;
-    };
-#endif
 
     // Which objects do the matches touch?
     std::unordered_set<FPDF_PAGEOBJECT> touched;
@@ -1235,7 +1191,6 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         cps.reserve(run.chars.size());
         for (int ci : run.chars) cps.push_back(FPDFText_GetUnicode(tp, ci));
 
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
         FontEntry* fontEntry = loadFontEntry(o);
         if (!fontEntry || !fontEntry->session) continue;
         run.clusterOf.resize(cps.size());
@@ -1245,32 +1200,6 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
             run.clusterOf.clear();
             continue;
         }
-#else
-        hb_font_t* hf = shapeFont(o);
-        if (!hf) continue;
-
-        hb_buffer_t* buf = hb_buffer_create();
-        hb_buffer_set_direction(buf, HB_DIRECTION_LTR);
-        hb_buffer_set_cluster_level(buf, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
-        hb_buffer_add_utf32(buf, cps.data(), static_cast<int>(cps.size()), 0,
-                            static_cast<int>(cps.size()));
-        hb_shape(hf, buf, nullptr, 0);
-
-        unsigned nGlyphs = 0;
-        hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buf, &nGlyphs);
-        // For each buffer position, the start position of its cluster.
-        run.clusterOf.resize(cps.size());
-        for (int p = 0; p < static_cast<int>(cps.size()); p++) run.clusterOf[p] = p;
-        for (unsigned g = 0; g < nGlyphs; g++) {
-            unsigned cluster = infos[g].cluster;  // first codepoint of the cluster
-            unsigned next =
-                (g + 1 < nGlyphs) ? infos[g + 1].cluster : static_cast<unsigned>(cps.size());
-            if (cluster >= cps.size()) continue;
-            for (unsigned p = cluster; p < next && p < cps.size(); p++)
-                run.clusterOf[p] = static_cast<int>(cluster);
-        }
-        hb_buffer_destroy(buf);
-#endif
     }
 
     // Extend every match span to full clusters within each object.
@@ -1379,14 +1308,6 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
             recomputeMatchBbox(chars, m);
         }
     }
-
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-#else
-    for (auto& [k, e] : hbCache) {
-        if (e.font) hb_font_destroy(e.font);
-        if (e.face) hb_face_destroy(e.face);
-    }
-#endif
 }
 #endif
 

@@ -80,7 +80,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config libqpdf-dev qpdf unzip ghostscript \
-            libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev libpugixml-dev libunibreak-dev
+            libpcre2-dev libfreetype6-dev libicu-dev libpugixml-dev libunibreak-dev
           # Optional system CMYK profile; tests fall back to the bundled
           # compact profile when it is unavailable.
           sudo apt-get install -y --no-install-recommends icc-profiles-free || true

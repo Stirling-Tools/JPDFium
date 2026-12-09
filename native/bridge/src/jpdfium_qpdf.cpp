@@ -64,10 +64,6 @@
 #include FT_ADVANCES_H
 #include FT_FONT_FORMATS_H
 #include FT_TRUETYPE_TABLES_H
-#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
-#include <hb-subset.h>
-#include <hb.h>
-#endif
 
 namespace {
 
@@ -1730,7 +1726,6 @@ bool loadProgram(FT_Library lib, std::span<const uint8_t> data, FontProgram& p) 
 }
 
 std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs) {
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
     std::vector<uint32_t> gids;
     gids.reserve(glyphs.size());
     for (FT_UInt g : glyphs) gids.push_back(static_cast<uint32_t>(g));
@@ -1755,36 +1750,6 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
     // An empty result makes the caller keep the original program, which is
     // the required fallback for bare CFF/Type1 fonts skera cannot parse.
     return out;
-#else
-    if (p.bytes.size() > std::numeric_limits<unsigned int>::max()) return {};
-    hb_blob_t* blob = hb_blob_create(p.bytes.data(), static_cast<unsigned int>(p.bytes.size()),
-                                     HB_MEMORY_MODE_READONLY, nullptr, nullptr);
-    hb_face_t* face = hb_face_create(blob, 0);
-    hb_blob_destroy(blob);
-    std::string out;
-    if (hb_subset_input_t* input = hb_subset_input_create_or_fail()) {
-        for (FT_UInt g : glyphs) hb_set_add(hb_subset_input_glyph_set(input), g);
-        FT_UInt gid = 0;
-        if (!FT_Select_Charmap(p.face, FT_ENCODING_UNICODE)) {
-            for (FT_ULong u = FT_Get_First_Char(p.face, &gid); gid;
-                 u = FT_Get_Next_Char(p.face, u, &gid))
-                if (glyphs.contains(gid)) hb_set_add(hb_subset_input_unicode_set(input), u);
-        }
-        hb_subset_input_set_flags(input, HB_SUBSET_FLAGS_RETAIN_GIDS | HB_SUBSET_FLAGS_GLYPH_NAMES |
-                                             HB_SUBSET_FLAGS_NOTDEF_OUTLINE);
-        if (hb_face_t* subset = hb_subset_or_fail(face, input)) {
-            hb_blob_t* result = hb_face_reference_blob(subset);
-            unsigned length = 0;
-            const char* data = hb_blob_get_data(result, &length);
-            out.assign(data, length);
-            hb_blob_destroy(result);
-            hb_face_destroy(subset);
-        }
-        hb_subset_input_destroy(input);
-    }
-    hb_face_destroy(face);
-    return out;
-#endif
 }
 
 QPDFObjectHandle makeProgramStream(QPDF& qpdf, FontProgram const& p, ProgramKind kind, bool cid,

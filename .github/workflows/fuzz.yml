@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build pkg-config clang lld \
-            libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev icu-devtools \
+            libpcre2-dev libfreetype6-dev libicu-dev icu-devtools \
             libqpdf-dev libpugixml-dev libunibreak-dev
           # Fail fast if the libFuzzer runtime is missing - without it
           # -fsanitize=fuzzer can't link and the "fuzzing" would be a lie.
@@ -455,7 +455,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build pkg-config clang lld \
-            libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev \
+            libpcre2-dev libfreetype6-dev libicu-dev \
             libqpdf-dev libpugixml-dev libunibreak-dev libjpeg-dev zlib1g-dev
 
       - name: Build qpdf 12 for the bridge

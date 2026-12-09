@@ -215,7 +215,7 @@ jobs:
           for attempt in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y \
               build-essential cmake ninja-build pkg-config meson \
-              libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev icu-devtools \
+              libpcre2-dev libfreetype6-dev libicu-dev icu-devtools \
               libqpdf-dev libpugixml-dev libunibreak-dev \
               mingw-w64 binutils-mingw-w64 \
               lld zstd \
@@ -479,14 +479,6 @@ jobs:
         # Must run BEFORE build-real.sh so the bridge links against the new
         # /usr/local (Linux) or $(brew --prefix) (macOS) libqpdf.
         run: bash native/build-qpdf-native-crypto.sh
-
-      - name: Build harfbuzz without GLib (Linux + macOS)
-        if: matrix.libc != 'musl' && env.JPDFIUM_BUILD_MODE != 'static' && (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'darwin-'))
-        # Rebuild libharfbuzz with all language bindings disabled to drop
-        # libglib (~1.4 MB on Linux, ~1.25 MB + libintl ~230 KB on macOS).
-        # apt's libharfbuzz0b and brew's harfbuzz both link glib for the
-        # hb-glib bindings we don't use; the bridge calls plain hb_*.
-        run: bash native/build-harfbuzz-no-glib.sh
 
       - name: Cache cargo registry & Rust target
         if: matrix.libc != 'musl'

@@ -533,28 +533,10 @@ if(JPDFIUM_USE_PDFIUM)
     endif()
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_FREETYPE)
 
-    # HarfBuzz - text shaping + hb-subset for font subsetting.
-    # `rust` swaps those calls for harfrust (shaping) and skera (subsetting),
-    # both pure Rust, dropping the static libharfbuzz/libharfbuzz-subset link
-    # on macOS/Linux and the two DLLs on Windows. Kept selectable for A/B.
-    # Default is rust: measured about 3x faster shaping than the system
-    # backend on the same inputs, with the fonts suite green on both.
-    set(JPDFIUM_HARFBUZZ_BACKEND "rust" CACHE STRING
-        "HarfBuzz backend: system (libharfbuzz) or rust (harfrust + skera)")
-    set_property(CACHE JPDFIUM_HARFBUZZ_BACKEND PROPERTY STRINGS system rust)
-    message(STATUS "HarfBuzz backend: ${JPDFIUM_HARFBUZZ_BACKEND}")
-    if(JPDFIUM_HARFBUZZ_BACKEND STREQUAL "rust")
-        target_compile_definitions(jpdfium PRIVATE
-            JPDFIUM_HAS_HARFBUZZ JPDFIUM_HAS_RUST_HARFBUZZ)
-    elseif(JPDFIUM_SINGLE_LIBRARY)
-        pkg_check_modules(HARFBUZZ REQUIRED harfbuzz harfbuzz-subset)
-        target_include_directories(jpdfium PRIVATE ${HARFBUZZ_INCLUDE_DIRS})
-        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
-    else()
-        pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz harfbuzz-subset)
-        target_link_libraries(jpdfium PRIVATE PkgConfig::HARFBUZZ)
-        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
-    endif()
+    # Shaping and subsetting are harfrust/skera in Rust. There is no system
+    # HarfBuzz link. JPDFIUM_HAS_HARFBUZZ still gates the shaping call sites.
+    target_compile_definitions(jpdfium PRIVATE
+        JPDFIUM_HAS_HARFBUZZ JPDFIUM_HAS_RUST_HARFBUZZ)
 
     # ICU4C - Unicode normalization, BiDi, sentence segmentation. All of those
     # live in libicuuc: the bridge references u_init, u_setDataDirectory and the
@@ -743,7 +725,7 @@ if(JPDFIUM_USE_PDFIUM)
     endif()
 
     # Hermetic natives jar: the publish workflows bundle each third-party
-    # dynamic dependency (pcre2, freetype, harfbuzz, icu, qpdf, pugixml,
+    # dynamic dependency (pcre2, freetype, icu, qpdf, pugixml,
     # libunibreak - and their transitive deps) next to libjpdfium.* in the
     # platform's natives jar so downstream users don't need apt/brew installs.
     # The bridge needs to look in its own directory FIRST for those deps:

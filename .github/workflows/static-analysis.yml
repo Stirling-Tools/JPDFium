@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-tidy cppcheck clang-format build-essential cmake ninja-build pkg-config \
-            libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev libqpdf-dev libpugixml-dev libunibreak-dev
+            libpcre2-dev libfreetype6-dev libicu-dev libqpdf-dev libpugixml-dev libunibreak-dev
       - name: clang-format check
         run: |
           find native/bridge -type f \( -name "*.cpp" -o -name "*.h" \) -print0 \

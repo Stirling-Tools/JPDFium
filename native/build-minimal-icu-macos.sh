@@ -28,7 +28,7 @@ esac
 set -u
 
 # Pick the right target arch + dist subdir. Same selection logic as the
-# other macOS scripts (build-harfbuzz-no-glib.sh, build-qpdf-native-crypto.sh).
+# the other macOS build script (build-qpdf-native-crypto.sh).
 if [ "${CMAKE_OSX_ARCHITECTURES:-}" = "x86_64" ]; then
     TARGET_ARCH=x86_64
     PLATFORM=darwin-x64
