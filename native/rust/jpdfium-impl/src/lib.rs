@@ -22,6 +22,11 @@ use std::slice;
 
 use std::cell::RefCell;
 
+/// Glyph-count above which a thread-local shaping buffer is dropped
+/// instead of retained: one huge run must not pin its allocations for
+/// the thread's lifetime. Ordinary runs keep reusing the buffer.
+const MAX_RETAINED_SHAPED_GLYPHS: usize = 8192;
+
 thread_local! {
     /// Reused encoding buffer. JPEG output is copied into a libc allocation
     /// for the C ABI, but the scratch Vec keeps its capacity between images.
@@ -1192,7 +1197,11 @@ unsafe fn with_shaped_utf8<R>(
             harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
             &buffer,
         )?;
-        Ok(use_buffer(&buffer))
+        let out = use_buffer(&buffer);
+        if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
+            *buffer = HarfBuffer::new();
+        }
+        Ok(out)
     })
 }
 
@@ -1395,6 +1404,9 @@ pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
         }
         let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
         fill_cluster_starts(cps.len(), buffer.glyph_infos(), slots);
+        if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
+            *buffer = HarfBuffer::new();
+        }
         count
     })
 }

@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "jpdfium.h"
@@ -311,6 +312,7 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
 
         uint8_t* cursor = buf.get() + 8;
         std::vector<std::string> fonts;
+        std::unordered_map<std::string, int32_t> fontIndex;
         int32_t lastFontId = -1;
         int32_t emitted = 0;
 
@@ -328,20 +330,21 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
             fontbuf[sizeof(fontbuf) - 1] = '\0';
             float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
 
-            // Fonts repeat across long runs and pages hold few distinct
-            // fonts, so a last-font check plus linear scan beats a hash
-            // map keyed by per-character strings.
+            // Fonts repeat across long runs, so a last-font check avoids
+            // the map on the common path; on a miss the durable index
+            // keeps interleaved multi-font pages linear instead of
+            // rescanning every distinct font. Keys are copied strings:
+            // fontName views into the reused stack fontbuf.
             const std::string_view fontName(fontbuf);
             int32_t fontId = lastFontId;
             if (fontId < 0 || fontName != fonts[static_cast<size_t>(fontId)]) {
-                fontId = -1;
-                auto it = std::ranges::find(fonts, fontName);
-                if (it != fonts.end()) {
-                    fontId = static_cast<int32_t>(it - fonts.begin());
-                }
-                if (fontId < 0) {
+                auto it = fontIndex.find(std::string(fontName));
+                if (it != fontIndex.end()) {
+                    fontId = it->second;
+                } else {
                     fontId = static_cast<int32_t>(fonts.size());
                     fonts.emplace_back(fontName);
+                    fontIndex.emplace(fonts.back(), fontId);
                 }
                 lastFontId = fontId;
             }
