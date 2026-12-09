@@ -62,7 +62,7 @@ jobs:
           tar -xzf /tmp/jx.tar.gz -C "$HOME/jextract-install" --strip-components=1 2>/dev/null || true
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
 
-      - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Build stub bridge (native availability probe covers resource wiring; real PDFium probe is snapshot.yml)
         run: bash native/build-stub.sh ${{ matrix.platform }}
