@@ -856,7 +856,7 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 // output would pass kMaxInMemorySaveBytes, JPDFIUM_ERR_IO for any other failure.
 static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t>* buf;
+        std::vector<uint8_t>* buf = nullptr;
         bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
@@ -1482,7 +1482,7 @@ class NamespaceScope {
    private:
     struct Saved {
         std::string prefix;
-        bool hadPrevious;
+        bool hadPrevious = false;
         std::string previous;
     };
     NamespaceMap& bindings_;

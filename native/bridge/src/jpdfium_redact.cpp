@@ -783,7 +783,7 @@ namespace {
 
 bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct Writer : FPDF_FILEWRITE {
-        std::vector<uint8_t>* out;
+        std::vector<uint8_t>* out = nullptr;
         bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* writer = static_cast<Writer*>(self);

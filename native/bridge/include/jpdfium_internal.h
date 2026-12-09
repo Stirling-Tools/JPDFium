@@ -281,6 +281,9 @@ inline std::shared_ptr<DocCore> makeDocCore(FPDF_DOCUMENT doc, uint8_t* buf = nu
     struct PendingDoc {
         FPDF_DOCUMENT doc;
         uint8_t* buf;
+        PendingDoc(FPDF_DOCUMENT d, uint8_t* b) : doc(d), buf(b) {}
+        PendingDoc(const PendingDoc&) = delete;
+        PendingDoc& operator=(const PendingDoc&) = delete;
         ~PendingDoc() {
             if (doc) FPDF_CloseDocument(doc);
             free(buf);

@@ -648,7 +648,7 @@ QpdfResult optimize(std::span<const uint8_t> input, const OptimizeOptions& optio
 
 // Pages taken from one input, in output order. Out-of-range indices are skipped.
 struct PageSelection {
-    QPDF* source;
+    QPDF* source = nullptr;
     std::vector<int32_t> pages;
 };
 
@@ -1060,6 +1060,9 @@ struct RangeSource {
     std::vector<QPDFObjectHandle> const& pages;
     QPDFAcroFormDocumentHelper forms;
     QPDFPageLabelDocumentHelper labels;
+
+    RangeSource(QPDF& p, std::vector<QPDFObjectHandle> const& pg)
+        : pdf(p), pages(pg), forms(p), labels(p) {}
 };
 
 QPDFObjectHandle copyInto(QPDF& dest, QPDF& source, const QPDFObjectHandle& value) {
@@ -3421,8 +3424,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
     int32_t written = 0;
     try {
         std::vector<QPDFObjectHandle> srcPages = src->getAllPages();
-        RangeSource source{*src, srcPages, QPDFAcroFormDocumentHelper{*src},
-                           QPDFPageLabelDocumentHelper{*src}};
+        RangeSource source{*src, srcPages};
         for (; written < rangeCount; ++written) {
             if (!out_paths[written] || writeRange(source, firstPages[written], lastPages[written],
                                                   out_paths[written]) != 0) {

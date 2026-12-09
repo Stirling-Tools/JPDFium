@@ -455,7 +455,7 @@ bool rewriteErasedGrayImages(QPDF& q, const DocCore& core) {
         if (w <= 0 || h <= 0) continue;
         bool sizeMatches = false;
         for (const ErasedGrayImage& img : core.erasedGrayImages) {
-            if (img.width == w && img.height == h) {
+            if (static_cast<int64_t>(img.width) == w && static_cast<int64_t>(img.height) == h) {
                 sizeMatches = true;
                 break;
             }
@@ -468,7 +468,8 @@ bool rewriteErasedGrayImages(QPDF& q, const DocCore& core) {
         const uint64_t hash = fnv1a(kFnvOffset, gray, n);
         bool ours = false;
         for (const ErasedGrayImage& img : core.erasedGrayImages) {
-            if (img.width == w && img.height == h && img.hash == hash) {
+            if (static_cast<int64_t>(img.width) == w && static_cast<int64_t>(img.height) == h &&
+                img.hash == hash) {
                 ours = true;
                 break;
             }

@@ -240,7 +240,7 @@ struct ProgressiveState {
 // completing in a single Start call. The deadline is armed before each
 // Start/Continue; the callback pauses once the budget is exceeded. A set
 // cancel flag pauses immediately so cancellation is observed promptly.
-// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization,cert-err58-cpp)
 static thread_local std::chrono::steady_clock::time_point g_pauseDeadline{};
 static constexpr std::chrono::milliseconds kProgressiveSliceBudget{8};
 
@@ -780,7 +780,7 @@ int32_t prepare_replacement_page(DocWrapper* dw, int32_t insertAt, UniquePage& p
 
         if (!FPDFPage_InsertObject(newPage.get(), imgObj.get())) return JPDFIUM_ERR_NATIVE;
         // NOLINTNEXTLINE(bugprone-unused-return-value)
-        imgObj.release();  // the page owns it now
+        (void)imgObj.release();  // the page owns it now
         if (!FPDFPage_GenerateContent(newPage.get())) return JPDFIUM_ERR_NATIVE;
         // A generated replacement page must carry the image object; PDFium drops
         // an image it cannot stream, so never import a content-less page.
@@ -987,7 +987,7 @@ int32_t jpdfium_page_replace_with_jpeg(int64_t docHandle, int32_t pageIndex,
 
         if (!FPDFPage_InsertObject(newPage.get(), imgObj.get())) return JPDFIUM_ERR_NATIVE;
         // NOLINTNEXTLINE(bugprone-unused-return-value)
-        imgObj.release();
+        (void)imgObj.release();
         if (!FPDFPage_GenerateContent(newPage.get())) return JPDFIUM_ERR_NATIVE;
         newPage.reset();
 

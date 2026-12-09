@@ -51,7 +51,7 @@ struct TextFragment {
     std::vector<uint16_t> utf16;            // UTF-16LE null-terminated text (original codepoints)
     std::vector<uint16_t> utf16Ligated;     // origin-sharing pairs recombined into U+FB00-FB06
     std::vector<uint16_t> utf16Decomposed;  // ligature-decomposed variant (empty if identical)
-    FS_MATRIX matrix;    // page space: linear part from FPDFText_GetMatrix (includes
+    FS_MATRIX matrix{};  // page space: linear part from FPDFText_GetMatrix (includes
                          // rotation, Tz and the form chain), e/f from FPDFText_GetCharOrigin
     float fontSize = 0;  // font size of the first surviving char
     bool unicodeUnreliable = false;  // any char in the run has a broken ToUnicode mapping
