@@ -92,7 +92,7 @@ public final class VipsNatives {
                     && System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
                 addWindowsDllDirectory(dir);
                 preloadWindows(extracted);
-                loadVipsPlugins(dir, extracted);
+                loadVipsPlugins(extracted);
             }
         } catch (IOException e) {
             // Extraction failed - leave vips-ffm to its defaults (system libvips)
@@ -197,7 +197,7 @@ public final class VipsNatives {
      * (it only looks next to its own install dir, which is the temporary directory
      * without the versioned modules subdirectory).
      */
-    private static void loadVipsPlugins(Path dir, List<Path> extracted) {
+    private static void loadVipsPlugins(List<Path> extracted) {
         List<Path> plugins = new ArrayList<>();
         for (Path lib : extracted) {
             String n = Objects.requireNonNull(lib.getFileName(), "extracted library has no name")

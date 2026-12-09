@@ -58,7 +58,7 @@ class FormFlattenValueTest {
             stream.setBBox(new PDRectangle(0, 0, 200, 30));
             stream.setResources(resources);
             try (var output = stream.getContentStream().createOutputStream()) {
-                output.write(("q BT /Helv 12 Tf 2 10 Td (FILLEDVALUE) Tj ET Q")
+                output.write("q BT /Helv 12 Tf 2 10 Td (FILLEDVALUE) Tj ET Q"
                         .getBytes(StandardCharsets.US_ASCII));
             }
             appearance.setNormalAppearance(stream);

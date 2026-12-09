@@ -666,7 +666,7 @@ public final class PdfBookmarkEditor {
 
     private static void deleteQuietly(Path path) {
         if (path != null) {
-            try { Files.deleteIfExists(path); } catch (IOException _) {}
+            try { Files.deleteIfExists(path); } catch (IOException _) { /* best-effort temp cleanup */ }
         }
     }
 

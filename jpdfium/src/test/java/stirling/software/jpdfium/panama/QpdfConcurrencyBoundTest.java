@@ -48,7 +48,7 @@ class QpdfConcurrencyBoundTest {
             Semaphore[] held = new Semaphore[4];
             for (int i = 0; i < 4; i++) held[i] = QpdfLib.acquireSlot();
             Thread extra = Thread.ofPlatform().unstarted(() -> {
-                try { QpdfLib.acquireSlot(); } catch (InterruptedException ignored) { }
+                try { QpdfLib.acquireSlot(); } catch (InterruptedException ignored) { /* test teardown interrupts this thread */ }
             });
             extra.start();
             extra.join(1_000);

@@ -69,6 +69,7 @@ final class InstanceNatives {
             PosixFilePermissions.fromString("rw-------");
     private static final Map<Path, Object> IN_PROCESS_LOCKS = new ConcurrentHashMap<>();
     private static final Pattern PATTERN = Pattern.compile("\\s+");
+    private static final Pattern NEWLINE = Pattern.compile("\n");
 
     record Prepared(Path pdfium, Path bridge) {}
 
@@ -369,7 +370,7 @@ final class InstanceNatives {
         String pdfiumName = NativeLoader.libraryFileName("pdfium");
         String bridgeName = NativeLoader.libraryFileName("jpdfium");
         Set<Path> mapped = new HashSet<>();
-        for (String line : maps.split("\n")) {
+        for (String line : NEWLINE.split(maps)) {
             Path path = mappedPath(line);
             if (path != null) {
                 mapped.add(path);

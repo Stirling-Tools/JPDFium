@@ -93,6 +93,7 @@ public final class JpdfiumCli {
     }
 
     @FunctionalInterface
+    @SuppressWarnings("ExposedPrivateType") // Args is file-private by design
     interface OpHandler {
         int run(Args a) throws Exception;
     }
@@ -752,7 +753,9 @@ public final class JpdfiumCli {
         if (binPath != null) {
             try {
                 binSize = Files.size(binPath);
-            } catch (IOException _) {}
+            } catch (IOException _) {
+                // size is informational only
+            }
         }
 
         System.out.println("JPDFium CLI");

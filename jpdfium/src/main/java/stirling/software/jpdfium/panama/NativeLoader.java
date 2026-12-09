@@ -16,11 +16,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.tukaani.xz.XZInputStream;
 
+@SuppressWarnings("StaticAssignmentOfThrowable") // loadError caches the first failure for every caller
 public final class NativeLoader {
 
     private static volatile boolean loaded = false;
@@ -37,7 +39,7 @@ public final class NativeLoader {
 
     /** Re-entry guard for the ABI handshake; see verifyBridgeAbi(). */
     private static boolean verifyingBridgeAbi;
-    private static volatile Throwable loadError = null;
+    private static volatile Throwable loadError = null; // cached first failure, rethrown to every caller
     private static volatile Boolean muslLibc = null;
 
     private NativeLoader() {}
@@ -374,7 +376,7 @@ public final class NativeLoader {
      */
     private static void loadLegacyDependencies(
             Path tmpDir, List<String> libs, String pdfiumName, String bridgeName) {
-        boolean isWindows = System.getProperty("os.name").toLowerCase().contains("win");
+        boolean isWindows = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
         if (isWindows && !libs.isEmpty()) {
             preloadDependencies(tmpDir, libs, pdfiumName, bridgeName);
         }
@@ -493,7 +495,7 @@ public final class NativeLoader {
     }
 
     private static boolean isJvmHazardLib(String lib) {
-        String l = lib.toLowerCase();
+        String l = lib.toLowerCase(Locale.ROOT);
         return l.contains("allocator_shim")
                 || l.contains("raw_ptr")
                 || l.startsWith("api-ms-win-") || l.startsWith("ext-ms-");
@@ -504,7 +506,7 @@ public final class NativeLoader {
      * From dumpbin of the windows bundles. Unknown names go to tier 2.
      */
     static int windowsLoadTier(String lib) {
-        String l = lib.toLowerCase();
+        String l = lib.toLowerCase(Locale.ROOT);
         // Tier 0: CRT + leaves with no bundled deps.
         if (l.contains("libc++")
                 || l.startsWith("vcruntime")
@@ -562,7 +564,7 @@ public final class NativeLoader {
     }
 
     public static String detectPlatform() {
-        String os = System.getProperty("os.name").toLowerCase();
+        String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
         if (os.contains("win")) return "windows-" + Architecture.detect().key();
         if (os.contains("mac")) return "darwin-" + Architecture.detect().key();
         if (os.contains("freebsd")) return "freebsd-" + Architecture.detect().key();
@@ -605,7 +607,7 @@ public final class NativeLoader {
     }
 
     static String nativeFilename(String lib) {
-        String os = System.getProperty("os.name").toLowerCase();
+        String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
         if (os.contains("win")) return lib + ".dll";
         if (os.contains("mac")) return "lib" + lib + ".dylib";
         return "lib" + lib + ".so";

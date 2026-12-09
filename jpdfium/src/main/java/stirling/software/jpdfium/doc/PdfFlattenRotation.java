@@ -26,6 +26,7 @@ public final class PdfFlattenRotation {
      * @param rawPage raw FPDF_PAGE segment
      * @return the original rotation in degrees (0, 90, 180, 270), or 0 if no rotation
      */
+    @SuppressWarnings("StatementSwitchToExpressionSwitch") // cases assign six matrix fields
     public static int flatten(MemorySegment rawPage) {
         int rotation;
         try {

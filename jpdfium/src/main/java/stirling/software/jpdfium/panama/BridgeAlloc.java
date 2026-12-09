@@ -13,8 +13,14 @@ public final class BridgeAlloc {
 
     /** Transfer families with independent budgets. */
     public enum Tag {
-        SAVE_OUTPUT,
-        RENDER_OUTPUT
+        SAVE_OUTPUT(0),
+        RENDER_OUTPUT(1);
+
+        final int index;
+
+        Tag(int index) {
+            this.index = index;
+        }
     }
 
     private static final class Counters {
@@ -40,36 +46,36 @@ public final class BridgeAlloc {
 
     /** Records a bridge-owned allocation of {@code bytes} under {@code tag}. */
     public static void alloc(Tag tag, long bytes) {
-        Counters c = COUNTERS[tag.ordinal()];
+        Counters c = COUNTERS[tag.index];
         c.totalAllocated.add(bytes);
         updatePeak(c, c.current.addAndGet(bytes));
     }
 
     /** Records the release of {@code bytes} previously allocated under {@code tag}. */
     public static void freed(Tag tag, long bytes) {
-        Counters c = COUNTERS[tag.ordinal()];
+        Counters c = COUNTERS[tag.index];
         c.totalFreed.add(bytes);
         c.current.addAndGet(-bytes);
     }
 
     /** Live bridge-owned bytes currently outstanding under {@code tag}. */
     public static long liveBytes(Tag tag) {
-        return COUNTERS[tag.ordinal()].current.get();
+        return COUNTERS[tag.index].current.get();
     }
 
     /** High-water mark of live bytes under {@code tag}. */
     public static long peakBytes(Tag tag) {
-        return COUNTERS[tag.ordinal()].peak.get();
+        return COUNTERS[tag.index].peak.get();
     }
 
     /** Total bytes ever allocated under {@code tag} since JVM start. */
     public static long totalAllocatedBytes(Tag tag) {
-        return COUNTERS[tag.ordinal()].totalAllocated.sum();
+        return COUNTERS[tag.index].totalAllocated.sum();
     }
 
     /** Total bytes ever released under {@code tag} since JVM start. */
     public static long totalFreedBytes(Tag tag) {
-        return COUNTERS[tag.ordinal()].totalFreed.sum();
+        return COUNTERS[tag.index].totalFreed.sum();
     }
 
     /** Raise the high-water mark to {@code observed} if it exceeds the current peak. */

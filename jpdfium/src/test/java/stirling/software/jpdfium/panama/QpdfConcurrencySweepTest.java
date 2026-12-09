@@ -56,6 +56,7 @@ class QpdfConcurrencySweepTest {
                     try {
                         Files.deleteIfExists(p);
                     } catch (Exception ignored) {
+                        // best-effort cleanup of the temp dir
                     }
                 });
             }

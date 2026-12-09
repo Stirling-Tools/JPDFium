@@ -100,6 +100,7 @@ class CorpusSyntheticPdfBoxTest {
             try {
                 Files.deleteIfExists(pdf);
             } catch (IOException ignored) {
+                // Best-effort cleanup of generated fixtures.
             }
         }
     }

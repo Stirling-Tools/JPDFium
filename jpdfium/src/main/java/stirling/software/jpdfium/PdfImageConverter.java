@@ -238,7 +238,7 @@ public final class PdfImageConverter {
         try (PdfPage page = doc.page(pageIndex)) {
             PageSize size = page.size();
             float longer = Math.max(size.width(), size.height());
-            int dpi = (int) Math.max(1.0, Math.round(72.0 * maxSize / Math.max(1.0f, longer)));
+            int dpi = (int) Math.max(1.0, (double) Math.round(72.0 * maxSize / Math.max(1.0f, longer)));
             BufferedImage img = pageToImage(page, dpi, false);
             img = resizeToFit(img, maxSize, maxSize);
             return imageToBytes(img, format, 85);

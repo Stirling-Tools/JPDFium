@@ -329,6 +329,7 @@ public final class EmbedPdfAnnotations {
      * the all-at-once entry point synthesising a misplaced overlay once
      * Acrobat's {@code /RO} key has been removed.
      */
+    @SuppressWarnings("Finally") // gen is thrown only when pending == null; cleanup already done
     private static ApplyAllResult applyAllRedactMarks(MemorySegment page) {
         MethodHandle apply = EmbedPdfAnnotationBindings.EPDFPage_ApplyRedactions;
         if (apply == null) {

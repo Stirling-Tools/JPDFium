@@ -384,7 +384,7 @@ class PdfXColourConversionTest {
             page.setResources(resources);
             COSStream content = doc.getDocument().createCOSStream();
             try (var os = content.createOutputStream()) {
-                os.write(("/Sep cs 0.5 sc 0 0 10 10 re f /DN cs 0.2 0.7 sc 20 0 10 10 re f")
+                os.write("/Sep cs 0.5 sc 0 0 10 10 re f /DN cs 0.2 0.7 sc 20 0 10 10 re f"
                         .getBytes(StandardCharsets.US_ASCII));
             }
             page.getCOSObject().setItem(COSName.CONTENTS, content);

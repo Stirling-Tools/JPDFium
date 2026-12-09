@@ -47,7 +47,6 @@ public class S91_AnnotationExchange {
             try (PdfDocument doc = PdfDocument.open(input)) {
                 if (doc.pageCount() > 0) {
                     try (PdfPage page = doc.page(0)) {
-                        float pw = page.size().width();
                         float ph = page.size().height();
 
                         // Add highlight

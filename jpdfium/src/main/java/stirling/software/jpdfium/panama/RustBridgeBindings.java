@@ -35,11 +35,6 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  */
 public final class RustBridgeBindings {
 
-    // JPDFIUM_ERR_NATIVE - returned when Rust is not compiled in
-    private static final int JPDFIUM_ERR_NATIVE = -99;
-    // JPDFIUM_REPAIR_FIXED / JPDFIUM_REPAIR_FAILED
-    private static final int JPDFIUM_REPAIR_FIXED  =  1;
-    private static final int JPDFIUM_REPAIR_FAILED = -1;
 
     // Whether all required native symbols were found. When false the convenience
     // wrappers return null immediately without even attempting a native call.

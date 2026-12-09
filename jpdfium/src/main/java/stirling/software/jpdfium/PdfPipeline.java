@@ -317,13 +317,17 @@ public final class PdfPipeline {
                 collectVoidResults(futures);
 
                 List<PdfDocument> documentsToMerge = new ArrayList<>();
+                RuntimeException closeFailure = null;
+                Throwable primary = null;
                 try {
                     for (Path resultFile : resultFiles) {
                         documentsToMerge.add(PdfDocument.open(resultFile));
                     }
                     merged = PdfMerge.merge(documentsToMerge);
+                } catch (RuntimeException | Error e) {
+                    primary = e;
+                    throw e;
                 } finally {
-                    RuntimeException closeFailure = null;
                     for (PdfDocument document : documentsToMerge) {
                         try {
                             document.close();
@@ -335,9 +339,12 @@ public final class PdfPipeline {
                             }
                         }
                     }
-                    if (closeFailure != null) {
-                        throw closeFailure;
+                    if (primary != null && closeFailure != null) {
+                        primary.addSuppressed(closeFailure);
                     }
+                }
+                if (closeFailure != null) {
+                    throw closeFailure;
                 }
                 shutdownAttempted = true;
                 try {
@@ -536,6 +543,8 @@ public final class PdfPipeline {
      * <p>Daemon so it can never keep the JVM alive; the document is already
      * detached from the caller by the time this runs.
      */
+    // Deliberately deprioritized: the reaper only closes a drained pool.
+    @SuppressWarnings("ThreadPriorityCheck")
     private static void closeAfterPoolDrains(ExecutorService executor, PdfDocument doc, String op) {
         Thread reaper = Thread.ofPlatform().daemon().name("jpdfium-" + op + "-doc-reaper").start(() -> {
             boolean interrupted = false;

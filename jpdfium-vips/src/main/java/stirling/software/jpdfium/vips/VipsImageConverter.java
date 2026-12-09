@@ -83,12 +83,20 @@ public final class VipsImageConverter {
         return IMAGE_BOUND;
     }
 
-    /** @return raw bytes of page {@code pageIndex} rendered at {@code dpi} and encoded to {@code format}. */
+    /**
+     * Render one page to encoded bytes.
+     *
+     * @return raw bytes of page {@code pageIndex} rendered at {@code dpi} and encoded to {@code format}
+     */
     public static byte[] pageToBytes(PdfDocument doc, int pageIndex, int dpi, VipsFormat format) {
         return pageToBytes(doc, pageIndex, dpi, format, 75);
     }
 
-    /** @return encoded page bytes; {@code quality} is the codec quality (1-100). */
+    /**
+     * Render one page to encoded bytes with an explicit quality.
+     *
+     * @return encoded page bytes; {@code quality} is the codec quality (1-100)
+     */
     public static byte[] pageToBytes(PdfDocument doc, int pageIndex, int dpi,
                                      VipsFormat format, int quality) {
         try (PdfPage page = doc.page(pageIndex)) {
@@ -96,12 +104,20 @@ public final class VipsImageConverter {
         }
     }
 
-    /** @return raw bytes of an open {@link PdfPage} rendered at {@code dpi} and encoded to {@code format}. */
+    /**
+     * Render an open page to encoded bytes.
+     *
+     * @return raw bytes of the page rendered at {@code dpi} and encoded to {@code format}
+     */
     public static byte[] pageToBytes(PdfPage page, int dpi, VipsFormat format) {
         return pageToBytes(page, dpi, format, 75);
     }
 
-    /** @return raw bytes of an open {@link PdfPage} rendered at {@code dpi} and encoded with custom quality. */
+    /**
+     * Render an open page to encoded bytes with an explicit quality.
+     *
+     * @return raw bytes of the page rendered at {@code dpi} and encoded with custom quality
+     */
     public static byte[] pageToBytes(PdfPage page, int dpi, VipsFormat format, int quality) {
         // Hold on to the semaphore that granted the slot: the bound can be
         // swapped while this encode runs, and releasing to the new semaphore
@@ -163,12 +179,20 @@ public final class VipsImageConverter {
         }
     }
 
-    /** @return SVG rasterized and encoded with the codec's default quality. */
+    /**
+     * Rasterize an SVG and encode it at the default quality.
+     *
+     * @return SVG rasterized and encoded with the codec's default quality
+     */
     public static byte[] svgToBytes(byte[] svg, int width, int height, VipsFormat format) {
         return svgToBytes(svg, width, height, format, 75);
     }
 
-    /** @return one encoded byte buffer per page, in page order. */
+    /**
+     * Encode every page of a document.
+     *
+     * @return one encoded byte buffer per page, in page order
+     */
     public static List<byte[]> pdfToBytes(PdfDocument doc, int dpi, VipsFormat format) {
         int pageCount = doc.pageCount();
         List<byte[]> outputBytesList = new ArrayList<>(pageCount);
@@ -209,7 +233,7 @@ public final class VipsImageConverter {
     public static byte[] thumbnail(PdfDocument doc, int pageIndex, int maxDimPx, VipsFormat format) {
         PageSize size = doc.page(pageIndex).size();
         int longer = (int) Math.max(size.width(), size.height());
-        int dpi = (int) Math.max(72.0, Math.round(72.0 * maxDimPx / longer));
+        int dpi = (int) Math.max(72.0, (double) Math.round(72.0 * maxDimPx / longer));
         try (PdfPage page = doc.page(pageIndex);
              RenderedPageView view = JpdfiumLib.renderPageView(page.nativeHandle(), dpi)) {
             return VipsEncoder.encodeToBytes(view, VipsEncodeOptions.defaults(format));

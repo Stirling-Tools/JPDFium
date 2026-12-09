@@ -120,7 +120,7 @@ public final class PdfMerge {
                     }
                     candidate.close();
                 } catch (Exception _) {
-                    if (candidate != null) try { candidate.close(); } catch (Exception _) {}
+                    if (candidate != null) try { candidate.close(); } catch (Exception _) { /* best-effort close of rejected candidate */ }
                 }
             }
         }
@@ -233,7 +233,7 @@ public final class PdfMerge {
                             }
                             candidate.close();
                         } catch (Exception _) {
-                            if (candidate != null) try { candidate.close(); } catch (Exception _) {}
+                            if (candidate != null) try { candidate.close(); } catch (Exception _) { /* best-effort close of rejected candidate */ }
                         }
                     }
                 }
@@ -273,10 +273,10 @@ public final class PdfMerge {
             return detached;
         } finally {
             if (destinationDoc != null) {
-                try { destinationDoc.close(); } catch (RuntimeException _) {}
+                try { destinationDoc.close(); } catch (RuntimeException _) { /* best-effort close */ }
             }
             for (PdfDocument openedDoc : openedDocs) {
-                try { openedDoc.close(); } catch (RuntimeException _) {}
+                try { openedDoc.close(); } catch (RuntimeException _) { /* best-effort close */ }
             }
         }
     }
@@ -397,7 +397,9 @@ public final class PdfMerge {
         if (path != null) {
             try {
                 Files.deleteIfExists(path);
-            } catch (IOException _) {}
+            } catch (IOException _) {
+                // best-effort temp cleanup
+            }
         }
     }
 

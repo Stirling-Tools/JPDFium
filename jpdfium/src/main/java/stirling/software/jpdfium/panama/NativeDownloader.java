@@ -15,6 +15,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.Set;
@@ -99,8 +100,8 @@ final class NativeDownloader {
         } catch (IllegalArgumentException e) {
             throw new NativeLoadException("Invalid natives repository URL: " + repo, e);
         }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
-        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         boolean loopback = host.equals("localhost") || host.equals("127.0.0.1")
                 || host.equals("::1") || host.equals("[::1]");
         if (!scheme.equals("https") && !(scheme.equals("http") && loopback)) {

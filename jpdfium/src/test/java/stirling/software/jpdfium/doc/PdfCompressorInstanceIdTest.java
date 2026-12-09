@@ -55,10 +55,22 @@ class PdfCompressorInstanceIdTest {
                         ascii("%PDF-1.7\ntrailer\n<< /ID[<AAAA>]>>\n%%EOF\n"),
                         ascii("%PDF-1.7\ntrailer\n<< /ID[<BBBB>]>>\n%%EOF\n"), false),
                 Arguments.of("last /ID wins, an earlier /ID is ignored",
-                        ascii("%PDF-1.7\n% /ID[<AAAA><9999>]\n1 0 obj<<>>endobj\n"
-                                + "trailer\n<< /ID[<AAAA><1111>]>>\n%%EOF\n"),
-                        ascii("%PDF-1.7\n% /ID[<AAAA><9999>]\n1 0 obj<<>>endobj\n"
-                                + "trailer\n<< /ID[<AAAA><2222>]>>\n%%EOF\n"), true),
+                        ascii("""
+                                %PDF-1.7
+                                % /ID[<AAAA><9999>]
+                                1 0 obj<<>>endobj
+                                trailer
+                                << /ID[<AAAA><1111>]>>
+                                %%EOF
+                                """),
+                        ascii("""
+                                %PDF-1.7
+                                % /ID[<AAAA><9999>]
+                                1 0 obj<<>>endobj
+                                trailer
+                                << /ID[<AAAA><2222>]>>
+                                %%EOF
+                                """), true),
                 Arguments.of("equal lengths, differently sized /ID ranges -> edited",
                         concat(pdf("1 0 obj<<>>endobj", "AAAA", "1111"), ascii("  ")),
                         pdf("1 0 obj<<>>endobj", "AAAA", "112233"), false));

@@ -117,6 +117,8 @@ class PdfFontInventoryTest {
     }
 
     @Test
+    // Page close failure must fail the test, so it is thrown from finally.
+    @SuppressWarnings("Finally")
     void inventoryUsesCurrentDocumentAfterInMemoryEdit() throws Exception {
         assumeTrue(PdfFontAuditor.inventoryAvailable(), "font inventory not in this native build");
         byte[] emptyDocBytes;

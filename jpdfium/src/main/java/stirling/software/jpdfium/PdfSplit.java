@@ -227,7 +227,7 @@ public final class PdfSplit {
      */
     private static void closeAll(List<PdfDocument> parts) {
         for (PdfDocument part : parts) {
-            try { part.close(); } catch (Exception _) {}
+            try { part.close(); } catch (Exception _) { /* best-effort close of split parts */ }
         }
         parts.clear();
     }
@@ -310,7 +310,7 @@ public final class PdfSplit {
                     }
                     candidate.close();
                 } catch (Exception _) {
-                    if (candidate != null) try { candidate.close(); } catch (Exception _) {}
+                    if (candidate != null) try { candidate.close(); } catch (Exception _) { /* best-effort close of rejected candidate */ }
                 }
             }
         }
@@ -404,7 +404,7 @@ public final class PdfSplit {
                     }
                     candidate.close();
                 } catch (Exception _) {
-                    if (candidate != null) try { candidate.close(); } catch (Exception _) {}
+                    if (candidate != null) try { candidate.close(); } catch (Exception _) { /* best-effort close of rejected candidate */ }
                 }
             }
         }
@@ -595,7 +595,9 @@ public final class PdfSplit {
         if (path != null) {
             try {
                 Files.deleteIfExists(path);
-            } catch (IOException _) {}
+            } catch (IOException _) {
+                // best-effort temp cleanup
+            }
         }
     }
 

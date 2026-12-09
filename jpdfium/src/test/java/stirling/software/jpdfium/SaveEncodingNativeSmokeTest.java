@@ -7,7 +7,6 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,15 +23,15 @@ class SaveEncodingNativeSmokeTest {
     void fileSaveWritesWhatTheByteSaveWrites() throws Exception {
         requireFullNative();
         Path fileSave = tmp.resolve("file-save.pdf");
-        AtomicReference<byte[]> byteSave = new AtomicReference<>();
+        byte[] byteSave = null;
         try (PdfDocument doc = PdfDocument.open(SyntheticPdfFactory.createDiverse(1))) {
             doc.save(fileSave);
-            byteSave.set(doc.saveBytes());
+            byteSave = doc.saveBytes();
         }
 
         byte[] fileBytes = Files.readAllBytes(fileSave);
         assertTrue(fileBytes.length > 0, "the file save produced no bytes");
-        assertSameSerialization("file save", fileBytes, byteSave.get());
+        assertSameSerialization("file save", fileBytes, byteSave);
 
         try (PdfDocument reopened = PdfDocument.open(fileSave)) {
             assertEquals(1, reopened.pageCount(), "page count changed across the file save");
@@ -48,16 +47,16 @@ class SaveEncodingNativeSmokeTest {
     void fileSaveOfAMutatedDocumentStaysReadable() throws Exception {
         requireFullNative();
         Path fileSave = tmp.resolve("redacted.pdf");
-        AtomicReference<byte[]> byteSave = new AtomicReference<>();
+        byte[] byteSave = null;
         try (PdfDocument doc = PdfDocument.open(SyntheticPdfFactory.createDiverse(1))) {
             try (PdfPage page = doc.page(0)) {
                 page.redactPattern("Synthetic", 0xFF000000);
             }
             doc.save(fileSave);
-            byteSave.set(doc.saveBytes());
+            byteSave = doc.saveBytes();
         }
 
-        assertSameSerialization("redacted file save", Files.readAllBytes(fileSave), byteSave.get());
+        assertSameSerialization("redacted file save", Files.readAllBytes(fileSave), byteSave);
         try (PdfDocument reopened = PdfDocument.open(fileSave)) {
             assertEquals(1, reopened.pageCount());
             try (PdfPage page = reopened.page(0)) {

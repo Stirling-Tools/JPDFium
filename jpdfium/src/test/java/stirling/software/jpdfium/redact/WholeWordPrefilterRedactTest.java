@@ -63,12 +63,13 @@ class WholeWordPrefilterRedactTest {
 
     /** One Helvetica line whose space glyph maps to U+0002 through its /ToUnicode CMap. */
     private static byte[] controlCharGapPdf() {
-        String cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
-                + "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
-                + "/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n"
-                + "1 begincodespacerange <00> <FF> endcodespacerange\n"
-                + "2 beginbfrange <20> <20> <0002> <21> <7E> <0021> endbfrange\n"
-                + "endcmap CMapName currentdict /CMap defineresource pop end end";
+        String cmap = """
+                /CIDInit /ProcSet findresource begin 12 dict begin begincmap
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+                /CMapName /Adobe-Identity-UCS def /CMapType 2 def
+                1 begincodespacerange <00> <FF> endcodespacerange
+                2 beginbfrange <20> <20> <0002> <21> <7E> <0021> endbfrange
+                endcmap CMapName currentdict /CMap defineresource pop end end""";
         String content = "BT /F1 14 Tf 72 700 Td (Overview of the Technology and other notes) Tj ET";
         String[] objects = {
             "<< /Type /Catalog /Pages 2 0 R >>",

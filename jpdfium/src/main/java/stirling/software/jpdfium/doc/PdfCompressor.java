@@ -664,7 +664,7 @@ public final class PdfCompressor {
 
     // Locates "num gen obj" and returns its dictionary and stream payload.
     private static ObjectStream objectStream(byte[] pdf, int num, int gen) {
-        byte[] header = ("%d %d obj".formatted(num, gen)).getBytes(StandardCharsets.US_ASCII);
+        byte[] header = "%d %d obj".formatted(num, gen).getBytes(StandardCharsets.US_ASCII);
         int at = indexOf(pdf, header);
         while (at >= 0) {
             if (at == 0 || isWhitespace(pdf[at - 1])) {

@@ -489,6 +489,7 @@ public final class PdfPage implements AutoCloseable {
      * retained sessions; the segment overloads are legacy synchronous
      * caller-thread operations.
      */
+    @SuppressWarnings("ReferenceEquality") // Throwable identity check is the point
     public ProgressiveSession startProgressiveRender(
             PdfiumBuffers.SharedRenderBuffer buffer, int flags) {
         if (buffer == null) throw new IllegalArgumentException("buffer must not be null");
@@ -541,6 +542,8 @@ public final class PdfPage implements AutoCloseable {
      * {@link #startProgressiveRender(MemorySegment, int, int, int)}; {@link #step()}
      * advances the render and {@link #close()} releases native state. Not thread-safe.
      */
+    // cancelArena is released by close(); ownership stays with the session.
+    @SuppressWarnings("MustBeClosedChecker")
     public static final class ProgressiveSession implements AutoCloseable {
         private final PdfPage owner;
         private final MemorySegment rawPage;

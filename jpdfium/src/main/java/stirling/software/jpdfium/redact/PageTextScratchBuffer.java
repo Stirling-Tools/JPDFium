@@ -9,6 +9,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
 
 // Document-scoped off-heap buffer for text extraction.
+@SuppressWarnings("MustBeClosedChecker") // arena field is closed by close()
 final class PageTextScratchBuffer implements AutoCloseable {
 
     // FPDFText_GetText always returns UTF-16LE; decode with a fixed

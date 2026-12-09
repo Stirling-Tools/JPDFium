@@ -100,7 +100,7 @@ public class DebugFormRead {
                     if (valNeeded > 2) {
                         try (Arena arena = Arena.ofConfined()) {
                             MemorySegment buf = arena.allocate(valNeeded);
-                            long valWritten = (long) AnnotationBindings.FPDFAnnot_GetFormFieldValue.invokeExact(
+                            AnnotationBindings.FPDFAnnot_GetFormFieldValue.invokeExact(
                                     formHandle, annot, buf, valNeeded);
                             String val = FfmHelper.fromWideString(buf, valNeeded);
                             System.out.printf(" val=\"%s\"", val);
@@ -119,7 +119,7 @@ public class DebugFormRead {
                     if (expNeeded > 2) {
                         try (Arena arena = Arena.ofConfined()) {
                             MemorySegment buf = arena.allocate(expNeeded);
-                            long expWritten = (long) AnnotationBindings.FPDFAnnot_GetFormFieldExportValue.invokeExact(
+                            AnnotationBindings.FPDFAnnot_GetFormFieldExportValue.invokeExact(
                                     formHandle, annot, buf, expNeeded);
                             String exp = FfmHelper.fromWideString(buf, expNeeded);
                             System.out.printf(" exportVal=\"%s\"", exp);
@@ -137,7 +137,7 @@ public class DebugFormRead {
                                 annot, keyBuf, MemorySegment.NULL, 0L);
                         if (asNeeded > 2) {
                             MemorySegment asBuf = arena.allocate(asNeeded);
-                            long asWritten = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
+                            AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
                                     annot, keyBuf, asBuf, asNeeded);
                             System.out.printf(" AS=\"%s\"", FfmHelper.fromWideString(asBuf, asNeeded));
                         } else {
@@ -162,7 +162,7 @@ public class DebugFormRead {
                                 if (optNeeded > 2) {
                                     try (Arena arena2 = Arena.ofConfined()) {
                                         MemorySegment buf2 = arena2.allocate(optNeeded);
-                                        long optWritten = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
+                                        AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
                                                 formHandle, annot, o, buf2, optNeeded);
                                         System.out.printf("%s,", FfmHelper.fromWideString(buf2, optNeeded));
                                     }
@@ -200,7 +200,7 @@ public class DebugFormRead {
                             if (optNeeded > 2) {
                                 try (Arena arena = Arena.ofConfined()) {
                                     MemorySegment buf = arena.allocate(optNeeded);
-                                    long optWritten = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
+                                    AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
                                             formHandle, annot, o, buf, optNeeded);
                                     System.out.printf("%s,", FfmHelper.fromWideString(buf, optNeeded));
                                 }

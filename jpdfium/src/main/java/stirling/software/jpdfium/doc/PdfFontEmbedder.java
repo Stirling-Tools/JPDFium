@@ -279,7 +279,8 @@ public final class PdfFontEmbedder {
                 continue;
             }
             byte[] data = programs.get(face);
-            if (data == null) programs.put(face, data = program(face));
+            if (data == null) data = program(face);
+            programs.put(face, data);
             found.put(name, data);
             statuses.add(new FontStatus(name, source(face), face.fsType(), true, "embedded"));
         }
@@ -355,6 +356,7 @@ public final class PdfFontEmbedder {
                         "embedding restricted by fsType " + restricted.fsType());
     }
 
+    @SuppressWarnings("ReferenceEquality") // bundled pack identity is the cache key
     private static Map<String, Face> indexFor(Path... fontDirs) {
         // Empty selects the default index so bundled faces win over system fonts.
         List<Path> dirs = fontDirs.length == 0 ? List.of() : List.of(fontDirs);
@@ -405,7 +407,8 @@ public final class PdfFontEmbedder {
             Face face = resolve(index, name);
             if (face == null) continue;
             byte[] data = programs.get(face);
-            if (data == null) programs.put(face, data = program(face));
+            if (data == null) data = program(face);
+            programs.put(face, data);
             found.put(name, data);
         }
         return found;
@@ -612,6 +615,7 @@ public final class PdfFontEmbedder {
                             }
                         });
             } catch (IOException | RuntimeException ignored) {
+                // unreadable dirs skipped; bundled faces still indexed
             }
             for (Path file : files.stream().sorted().toList()) indexFile(file, index);
         }
@@ -624,7 +628,7 @@ public final class PdfFontEmbedder {
 
     /** Parses a manifest line, or returns null for a blank, comment or incomplete line. */
     static ManifestRow parseManifestRow(String line) {
-        if (line.isBlank() || !line.isEmpty() && line.charAt(0) == '#') return null;
+        if (line.isBlank() || (!line.isEmpty() && line.charAt(0) == '#')) return null;
         String[] columns = line.split("\t", 3);
         if (columns.length < 2) return null;
         String resource = columns[0].trim();
@@ -764,6 +768,7 @@ public final class PdfFontEmbedder {
                 }
             }
         } catch (IOException | RuntimeException ignored) {
+            // merge failures skip this candidate; the rest of the index stands
         }
     }
 

@@ -146,7 +146,7 @@ public final class PdfColorAdjuster {
 
         /** JS {@code Math.round} rounds halves up, as does {@link Math#round(double)}. */
         private static int toByte(double unit) {
-            return (int) clamp(Math.round(unit * 255));
+            return (int) clamp((double) Math.round(unit * 255));
         }
     }
 

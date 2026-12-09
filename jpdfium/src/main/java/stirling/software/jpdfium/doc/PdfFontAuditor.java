@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 
 /**
  * Audit fonts used in a PDF document.
@@ -51,6 +52,7 @@ public final class PdfFontAuditor {
     private PdfFontAuditor() {}
 
     private static final int FPDF_PAGEOBJ_TEXT = 1;
+    private static final Pattern COMMA = Pattern.compile(",");
     private static final int FPDF_PAGEOBJ_FORM = 5;
 
     /**
@@ -389,7 +391,7 @@ public final class PdfFontAuditor {
     private static Set<Integer> parsePages(String pages) {
         if (pages == null || pages.isEmpty()) return Set.of();
         Set<Integer> result = new TreeSet<>();
-        for (String token : pages.split(",")) {
+        for (String token : COMMA.split(pages)) {
             int dash = token.indexOf('-');
             try {
                 if (dash < 0) {
@@ -400,6 +402,7 @@ public final class PdfFontAuditor {
                     for (int page = start; page <= end; page++) result.add(page);
                 }
             } catch (NumberFormatException ignored) {
+                // malformed page range token; skip it
             }
         }
         return Collections.unmodifiableSet(result);

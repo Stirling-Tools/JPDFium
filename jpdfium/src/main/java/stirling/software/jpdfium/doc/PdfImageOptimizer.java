@@ -1172,6 +1172,7 @@ public final class PdfImageOptimizer {
         }
 
         /** The 32-bit-{@code long} counterpart PDFium calls on Windows. */
+        @SuppressWarnings("UnusedMethod") // invoked by name as the upcall stub
         int getBlockInt(MemorySegment param, int position, MemorySegment pBuf, int size) {
             return getBlock(
                     param, Integer.toUnsignedLong(position), pBuf, Integer.toUnsignedLong(size));

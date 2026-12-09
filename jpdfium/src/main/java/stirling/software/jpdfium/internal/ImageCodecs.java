@@ -77,6 +77,7 @@ public final class ImageCodecs {
     }
 
     /** Decode every frame of an image file (multi-page TIFF/GIF support, codec, ImageIO fallback). */
+    @SuppressWarnings("ReferenceEquality") // default filesystem is a singleton
     public static List<byte[]> decodeFrames(Path path) throws IOException {
         if (limitsActive() && path.getFileSystem() == FileSystems.getDefault()) {
             checkPathImageLimits(path);
@@ -378,6 +379,7 @@ public final class ImageCodecs {
                     try {
                         param.setCompressionQuality(quality);
                     } catch (UnsupportedOperationException _) {
+                        // writer has no explicit quality; keep the default
                     }
                 }
             }
@@ -405,6 +407,7 @@ public final class ImageCodecs {
             try {
                 return codec.encodeView(view, format, quality);
             } catch (RuntimeException _) {
+                // fall through to the ImageIO fallback
             }
         }
         return encodeFallbackView(view, format, quality);
@@ -418,6 +421,7 @@ public final class ImageCodecs {
                 codec.encodeViewToFile(view, output, format, quality);
                 return;
             } catch (RuntimeException _) {
+                // fall through to the byte[] encode path
             }
         }
         byte[] bytes = encodeView(view, format, quality);
@@ -465,6 +469,7 @@ public final class ImageCodecs {
             try {
                 return codec.encodeFrame(frame, format, quality);
             } catch (RuntimeException _) {
+                // fall through to the ImageIO fallback
             }
         }
         boolean needAlpha = format.supportsTransparency();
@@ -479,6 +484,7 @@ public final class ImageCodecs {
             try {
                 return codec.encodeFrame(frameFromImage(image), format, quality);
             } catch (RuntimeException _) {
+                // fall through to the ImageIO fallback
             }
         }
         return imageIoEncode(image, format, quality);
