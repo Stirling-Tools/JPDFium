@@ -80,10 +80,11 @@ public final class PdfStructureFuzzTarget {
             byte[] saved = document.saveBytes();
             try (PdfDocument reopened = PdfDocument.open(saved)) {
                 // PDFium may canonicalize a malformed/duplicate page tree on
-                // save. The fuzz contract is a valid, non-empty output when
-                // the input had pages; exact preservation is asserted for
-                // the merged branch above. Inputs PDFium opens leniently
-                // with no pages at all legitimately save as empty documents.
+                // save. The fuzz contract is a valid, non-empty output; exact
+                // preservation is asserted for the merged branch above. An
+                // input that already opens with no pages (for example a
+                // damaged catalog) has no pages to preserve, so a zero-page
+                // round-trip is canonicalization, not data loss.
                 if (pages > 0 && reopened.pageCount() <= 0) {
                     throw new IllegalStateException("saved output reopened with no pages");
                 }
