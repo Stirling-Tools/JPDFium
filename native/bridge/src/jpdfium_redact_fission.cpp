@@ -2156,10 +2156,9 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     // Any content REMOVAL means an incremental save would keep the original,
     // un-redacted revision recoverable in the file body - record that so the
     // save APIs can refuse.
-    if ((!objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased) &&
-        core) {
-        core->contentRedacted = true;
-        if (formContentChanged) core->formContentRedacted = true;
-    }
+    bool contentRemoved =
+        !objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased;
+    recordContentRedaction(contentRemoved, core);
+    if (contentRemoved && formContentChanged && core) core->formContentRedacted = true;
     return pendingError;
 }

@@ -941,6 +941,11 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
         QPDF q;
         q.processMemoryFile("redacted-structure.pdf", reinterpret_cast<const char*>(bytes.data()),
                             bytes.size());
+        // Corrupt content streams can survive qpdf's reader and then make PDFium
+        // dereference a malformed object on reopen. This stage rewrites a
+        // security-sensitive structure tree, so fail closed instead of writing
+        // bytes that the next parser cannot safely consume.
+        if (q.anyWarnings()) return false;
         bool changed = false;
         QPDFObjectHandle treeRoot = q.getRoot().getKey("/StructTreeRoot");
         if ((!core.redactedMcids.empty() || !core.coverTags.empty()) && treeRoot.isDictionary() &&
