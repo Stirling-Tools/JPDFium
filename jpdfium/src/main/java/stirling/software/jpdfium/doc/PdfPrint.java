@@ -140,17 +140,14 @@ public final class PdfPrint {
     private static void placePageContent(MemorySegment rawDest, MemorySegment rawSrc,
                                           int srcPageIndex) {
         // Use page import: import the source page, then it becomes the content
-        // Booklet mode uses the N-up approach via importNPagesToOne for each pair
-        // Because importNPagesToOne creates a whole document, use direct import and transform
+        // For booklet, we use the N-up approach via importNPagesToOne for each pair
+        // But since importNPagesToOne creates a whole doc, we use direct import + transform
 
         // Import the source page as a new page at the end
         int beforeCount;
         try {
             beforeCount = (int) DocBindings.FPDF_GetPageCount.invokeExact(rawDest);
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            return;
-        }
+        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return; }
 
         PdfPageImporter.importPagesByIndex(rawDest, rawSrc, new int[]{srcPageIndex}, beforeCount);
     }
@@ -219,18 +216,9 @@ public final class PdfPrint {
 
             private Builder() {}
 
-            public Builder sheetSize(PageSize size) {
-                this.sheetSizeValue = size;
-                return this;
-            }
-            public Builder binding(Binding binding) {
-                this.bindingMode = binding;
-                return this;
-            }
-            public Builder creepCompensation(boolean v) {
-                this.isCreepCompensated = v;
-                return this;
-            }
+            public Builder sheetSize(PageSize size) { this.sheetSizeValue = size; return this; }
+            public Builder binding(Binding binding) { this.bindingMode = binding; return this; }
+            public Builder creepCompensation(boolean v) { this.isCreepCompensated = v; return this; }
 
             public BookletOptions build() { return new BookletOptions(this); }
         }

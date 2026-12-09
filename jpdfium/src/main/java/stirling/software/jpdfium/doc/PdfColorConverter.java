@@ -310,6 +310,12 @@ public final class PdfColorConverter {
         return total;
     }
 
+    private static int convertPage(MemorySegment rawPage, ColorSpace target, Set<Long> formIds) {
+        return convertPage(rawPage, ColorConvertOptions.builder()
+                .targetColorSpace(target)
+                .build(), null, formIds);
+    }
+
     private static int convertPage(MemorySegment rawPage, ColorConvertOptions options,
                                    Set<Long> formIds) {
         return convertPage(rawPage, options, null, formIds);
@@ -478,7 +484,7 @@ public final class PdfColorConverter {
                                         int[] cmyk, boolean fill) {
         try {
             ColorSpace target = options.targetColorSpace();
-            int sourceSpace;
+            int sourceSpace = -1;
             if (target == ColorSpace.CMYK) {
                 sourceSpace = fill
                         ? ColorBindings.fillColorSpace(obj)
@@ -685,7 +691,7 @@ public final class PdfColorConverter {
             private boolean convertImages = true;
             private boolean convertVectors = true;
             private boolean convertText = true;
-            private boolean convertForms;
+            private boolean convertForms = false;
             private boolean convertSpecialColors;
             private boolean convertSpotColors;
             private boolean preserveBlack = true;
@@ -697,76 +703,40 @@ public final class PdfColorConverter {
 
             private Builder() {}
 
-            public Builder targetColorSpace(ColorSpace cs) {
-                this.targetColorSpace = cs;
-                return this;
-            }
-            public Builder convertImages(boolean v) {
-                this.convertImages = v;
-                return this;
-            }
-            public Builder convertVectors(boolean v) {
-                this.convertVectors = v;
-                return this;
-            }
-            public Builder convertText(boolean v) {
-                this.convertText = v;
-                return this;
-            }
+            public Builder targetColorSpace(ColorSpace cs) { this.targetColorSpace = cs; return this; }
+            public Builder convertImages(boolean v) { this.convertImages = v; return this; }
+            public Builder convertVectors(boolean v) { this.convertVectors = v; return this; }
+            public Builder convertText(boolean v) { this.convertText = v; return this; }
             /**
              * Recurse into form XObjects when the patched PDFium is available.
              * Off by default because a form is shared content: editing it in
              * place also changes every other page that paints the same form.
              */
-            public Builder convertForms(boolean v) {
-                this.convertForms = v;
-                return this;
-            }
+            public Builder convertForms(boolean v) { this.convertForms = v; return this; }
 
             /**
              * Convert ICCBased/Cal/Lab/Indexed colours. ICCBased objects use
              * their source profile when one is available. Spots stay preserved
              * unless {@link #convertSpotColors(boolean)} is also enabled.
              */
-            public Builder convertSpecialColors(boolean v) {
-                this.convertSpecialColors = v;
-                return this;
-            }
+            public Builder convertSpecialColors(boolean v) { this.convertSpecialColors = v; return this; }
 
             /** Convert Separation/DeviceN spots to process CMYK (opt-in; names/overprint are lost). */
-            public Builder convertSpotColors(boolean v) {
-                this.convertSpotColors = v;
-                return this;
-            }
+            public Builder convertSpotColors(boolean v) { this.convertSpotColors = v; return this; }
 
-            public Builder preserveBlack(boolean v) {
-                this.preserveBlack = v;
-                return this;
-            }
+            public Builder preserveBlack(boolean v) { this.preserveBlack = v; return this; }
 
             /** Use a CMYK ICC profile for vector and image conversion through one shared LUT. */
-            public Builder iccProfile(byte[] v) {
-                this.iccProfile = v == null ? null : v.clone();
-                return this;
-            }
+            public Builder iccProfile(byte[] v) { this.iccProfile = v == null ? null : v.clone(); return this; }
 
             /** Toggle black generation for the naive (non-ICC) CMYK maths. */
-            public Builder extractBlack(boolean v) {
-                this.extractBlack = v;
-                return this;
-            }
+            public Builder extractBlack(boolean v) { this.extractBlack = v; return this; }
 
             /** JPEG quality 1-100 for CMYK image re-encoding. */
-            public Builder jpegQuality(int v) {
-                this.jpegQuality = v;
-                return this;
-            }
+            public Builder jpegQuality(int v) { this.jpegQuality = v; return this; }
 
             /** Fail the whole conversion when an image cannot be converted. */
-            public Builder strictImages(boolean v) {
-                this.strictImages = v;
-                return this;
-            }
+            public Builder strictImages(boolean v) { this.strictImages = v; return this; }
 
             /** Also convert lossless (Flate) images to JPEG; off by default. */
             public Builder convertLosslessImages(boolean v) {

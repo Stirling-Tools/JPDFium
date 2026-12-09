@@ -1,8 +1,5 @@
 package stirling.software.jpdfium.crop;
 
-import org.apache.pdfbox.pdmodel.common.PDRectangle;
-import java.util.Locale;
-
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -205,7 +202,7 @@ class CropVisualWalkthroughTest {
 
     private static byte[] wordPdf(String text, float size, float x, float y) throws Exception {
         try (PDDocument doc = new PDDocument()) {
-            PDPage page = new PDPage(new PDRectangle(612, 792));
+            PDPage page = new PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(612, 792));
             doc.addPage(page);
             try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
                 cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), size);
@@ -263,7 +260,7 @@ class CropVisualWalkthroughTest {
     }
 
     private static String fmt(double v) {
-        return String.format(Locale.ROOT, "%.3f", v);
+        return String.format(java.util.Locale.ROOT, "%.3f", v);
     }
 
     private static String shorten(String s, int max) {

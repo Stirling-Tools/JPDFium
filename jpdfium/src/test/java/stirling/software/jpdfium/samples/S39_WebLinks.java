@@ -83,6 +83,7 @@ public class S39_WebLinks {
 
             // 2. CREATE: add links on the first two words of page 0
             SampleBase.section("CREATE - add links on first two words");
+            List<Rect> linkRects = new ArrayList<>();
             try (PdfPage page = doc.page(0)) {
                 int beforeCount = PdfWebLinks.countLinkAnnotations(page.rawHandle());
                 System.out.printf("  Link annotations before: %d%n", beforeCount);
@@ -111,6 +112,7 @@ public class S39_WebLinks {
                     Rect fallback = new Rect(72, 720, 200, 20);
                     // Uses default blue underline styling
                     int idx = PdfWebLinks.addLink(page.rawHandle(), fallback, urls[0]);
+                    linkRects.add(fallback);
                     System.out.printf("  Added fallback link at index %d%n", idx);
                 } else {
                     for (int i = 0; i < firstWords.size(); i++) {
@@ -127,6 +129,7 @@ public class S39_WebLinks {
                                 word.height() + pY);
                         // Uses default blue underline styling (customizable via builder consumer)
                         int idx = PdfWebLinks.addLink(page.rawHandle(), linkRect, urls[i]);
+                        linkRects.add(linkRect);
                         System.out.printf("  Word \"%s\" at (%.1f,%.1f,%.1f,%.1f) -> link idx=%d url=%s%n",
                                 word.text(), word.x(), word.y(),
                                 word.width(), word.height(), idx, urls[i]);

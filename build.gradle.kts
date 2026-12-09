@@ -3,43 +3,8 @@ allprojects {
     version = findProperty("jpdfium.version")?.toString() ?: "0.0.0-SNAPSHOT"
 
     repositories {
+        flatDir { dirs(rootProject.file("buildSrc/libs")) }
         mavenCentral()
-    }
-
-    // Lock every resolved configuration. The lockfiles are checked in and the
-    // Dependency Hygiene workflow rejects drift; this keeps transitive
-    // resolution reproducible across machines and CI.
-    dependencyLocking {
-        lockAllConfigurations()
-    }
-
-    // Static-analysis toolchains are build-time only, but their transitive
-    // dependencies are still resolved and locked. Keep them on patched
-    // versions so the lockfile scan does not report shipped-code findings for
-    // jars that never enter the library or native bundles.
-    configurations.configureEach {
-        if (name in setOf("checkstyle", "spotbugs", "pmd", "jacocoAnt")) {
-            resolutionStrategy.force(
-                "com.google.guava:guava:33.8.0-jre",
-                "org.apache.commons:commons-lang3:3.22.0",
-                "org.apache.logging.log4j:log4j-api:2.26.1",
-                "org.apache.logging.log4j:log4j-core:2.26.1",
-                "org.codehaus.plexus:plexus-utils:4.2.0"
-            )
-        }
-    }
-
-    // Usage: ./gradlew resolveAndLockAll --write-locks
-    tasks.register("resolveAndLockAll") {
-        notCompatibleWithConfigurationCache("Resolves every configuration at execution time")
-        doFirst {
-            require(gradle.startParameter.isWriteDependencyLocks) {
-                "Run with --write-locks"
-            }
-        }
-        doLast {
-            configurations.filter { it.isCanBeResolved }.forEach { it.resolve() }
-        }
     }
 }
 
@@ -362,25 +327,4 @@ tasks.register("publishAllToCentralPortal") {
     // Publish all subprojects that apply maven-publish
     dependsOn(subprojects.filter { it.plugins.hasPlugin("maven-publish") }.map { "${it.path}:publishAllPublicationsToCentralPortalRepository" })
     finalizedBy("finalizePortalDeployment")
-}
-
-// Release layout for https://maven.stirlingpdf.com; release.yml uploads it with
-// Stirling-Tools/maven-r2-publish.
-val r2StagingDir = layout.buildDirectory.dir("r2-repo")
-
-subprojects {
-    plugins.withId("maven-publish") {
-        extensions.configure<PublishingExtension> {
-            repositories.maven {
-                name = "r2Staging"
-                url = uri(r2StagingDir)
-            }
-        }
-    }
-}
-
-tasks.register("publishAllToR2Staging") {
-    group = "publishing"
-    description = "Publish all modules into build/r2-repo for upload to the Stirling Maven repo"
-    dependsOn(subprojects.map { sub -> sub.tasks.matching { it.name == "publishAllPublicationsToR2StagingRepository" } })
 }

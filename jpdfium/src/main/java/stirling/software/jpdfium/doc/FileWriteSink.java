@@ -101,11 +101,11 @@ final class FileWriteSink {
 
     @SuppressWarnings("unused")
     private static int writeBlockCallback(MemorySegment pThis, MemorySegment pData, long size) {
-        // The receiver is always the allocated struct; verify the binding.
+        // The receiver is always the struct we allocated; verify the binding.
         if (pThis == null || pThis.equals(MemorySegment.NULL)) {
             return 0;
         }
-        OutputStream out = SINK.get();  // NOPMD - sink is owned by the save caller
+        OutputStream out = SINK.get();
         byte[] buf = CHUNK.get();
         if (out == null || buf == null || pData == null || size <= 0) {
             return 0;

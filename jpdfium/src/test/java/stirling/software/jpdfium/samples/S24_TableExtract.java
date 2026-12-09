@@ -23,7 +23,9 @@ import java.util.Map;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         List<Table> tables;
- *         tables = PdfTableExtractor.extract(doc, pageIndex);
+ *         synchronized (PdfPipeline.PDFIUM_LOCK) {
+ *             tables = PdfTableExtractor.extract(doc, pageIndex);
+ *         }
  *         // CSV/JSON export runs in parallel
  *         for (Table t : tables) {
  *             Files.writeString(csvPath, t.toCsv());

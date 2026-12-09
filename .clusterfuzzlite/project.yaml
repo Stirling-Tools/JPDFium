@@ -1,9 +1,0 @@
-homepage: "https://github.com/Stirling-Tools/JPDFium"
-language: c++
-main_repo: "https://github.com/Stirling-Tools/JPDFium"
-sanitizers:
-  - address
-fuzzing_engines:
-  - libfuzzer
-architectures:
-  - x86_64

@@ -77,10 +77,7 @@ class RotatedMatchRedactTest {
         float end = width("FORM SECRET") - 0.2f;
         float below = -0.25f * SIZE;
         float above = 0.75f * SIZE;
-        float left = Float.MAX_VALUE;
-        float right = -Float.MAX_VALUE;
-        float bottom = Float.MAX_VALUE;
-        float top = -Float.MAX_VALUE;
+        float left = Float.MAX_VALUE, right = -Float.MAX_VALUE, bottom = Float.MAX_VALUE, top = -Float.MAX_VALUE;
         for (float s : new float[]{-5, width("FORM SECRET TEXT") + 5}) {
             for (float t : new float[]{below, above}) {
                 float[] p = along(s, t, degrees);
@@ -115,8 +112,7 @@ class RotatedMatchRedactTest {
     @Test
     void theCoverOnRotatedTextStopsAtTheWord() throws Exception {
         byte[] pdf = rotatedLine("FORM SECRET TEXT", 30);
-        double left = Double.MAX_VALUE;
-        double top = -Double.MAX_VALUE;
+        double left = Double.MAX_VALUE, top = -Double.MAX_VALUE;
         for (double[] box : RedactTestPages.wordBoxes(pdf, "SECRET")) {
             left = Math.min(left, box[0]);
             top = Math.max(top, box[3]);

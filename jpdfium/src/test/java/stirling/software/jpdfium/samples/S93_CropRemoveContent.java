@@ -260,10 +260,8 @@ public class S93_CropRemoveContent {
                 continue;
             }
             int start = i;
-            float l = Float.MAX_VALUE;
-            float b = Float.MAX_VALUE;
-            float r = -Float.MAX_VALUE;
-            float t = -Float.MAX_VALUE;
+            float l = Float.MAX_VALUE, b = Float.MAX_VALUE;
+            float r = -Float.MAX_VALUE, t = -Float.MAX_VALUE;
             while (i < chars.size() && !isWordBoundary(chars.get(i))) {
                 CharPos c = chars.get(i);
                 l = Math.min(l, (float) c.l());

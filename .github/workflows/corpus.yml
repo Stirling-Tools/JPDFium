@@ -48,26 +48,20 @@ jobs:
       cache-key: ${{ steps.prep.outputs.cache-key }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
 
       - id: prep
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_PDF_COUNT: ${{ github.event.inputs.pdf-count }}
-          SEED: ${{ env.SEED }}
         run: |
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             COUNT=500
           else
-            COUNT="${INPUT_PDF_COUNT:-3000}"
+            COUNT="${{ github.event.inputs.pdf-count || '3000' }}"
           fi
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
 
@@ -75,7 +69,7 @@ jobs:
                      | cut -c1-12)
           LIST_HASH=$(sha256sum jpdfium/src/test/java/stirling/software/jpdfium/PdfCorpus.java \
                       | cut -c1-12)
-          echo "cache-key=corpus-v2-${GEN_HASH}-${LIST_HASH}-${SEED}-${COUNT}" \
+          echo "cache-key=corpus-v2-${GEN_HASH}-${LIST_HASH}-${{ env.SEED }}-${COUNT}" \
             >> "$GITHUB_OUTPUT"
 
       - name: Restore corpus cache
@@ -127,11 +121,16 @@ jobs:
           sudo apt-get install -y \
             build-essential cmake ninja-build pkg-config \
             libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev \
-            libqpdf-dev libpugixml-dev libunibreak-dev lld patchelf \
-            libjpeg-dev zlib1g-dev
+            libqpdf-dev libpugixml-dev libunibreak-dev lld patchelf
 
-      - name: Build qpdf 12 for the bridge
-        run: bash native/build-qpdf-native-crypto.sh
+      # Pinned: the guard shims below are regenerated with clang-format, and an
+      # unpinned version would reformat them and fail the diff check.
+      - name: Install pinned clang-format
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cf-venv"
+          "$RUNNER_TEMP/cf-venv/bin/pip" install clang-format==18.1.8
+          echo "$RUNNER_TEMP/cf-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/cf-venv/bin/clang-format" --version
 
       - name: Fetch prebuilt PDFium (pinned)
         env:
@@ -139,8 +138,29 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: bash native/fetch-prebuilt-pdfium.sh linux-x64
 
+      # The optional OCR module: ONNX Runtime and the model profile, each pinned by digest.
+      - name: Fetch ONNX Runtime and the OCR profile (pinned)
+        run: |
+          bash native/ocr/fetch-onnxruntime.sh linux-x64
+          python3 native/ocr/tools/fetch_profile.py native/ocr/profiles/pp-ocrv6-small.profile \
+            "$RUNNER_TEMP/ocr-profile"
+
+      # The guard shims are generated from the pinned PDFium headers; a pin bump must regenerate them.
+      - name: Guard shims match the pinned PDFium
+        run: |
+          nm -D --defined-only native/pdfium/lib/libpdfium.so | awk '{print $3}' > "$RUNNER_TEMP/pdfium.exports"
+          python3 native/tools/gen_guards.py --pdfium-include native/pdfium/include \
+            --pdfium-exports "$RUNNER_TEMP/pdfium.exports"
+          git diff --exit-code native/bridge/src/legacy
+
       - name: Build real bridge
         run: bash native/build-real.sh
+
+      # The only CI job with real PDFium: run the native suites, including the safe jpdf_* API.
+      - name: Native tests (real PDFium)
+        env:
+          JPDFIUM_OCR_PROFILE: ${{ runner.temp }}/ocr-profile
+        run: ctest --test-dir native/build-real --output-on-failure
 
       - name: Stage natives
         run: |
@@ -182,15 +202,6 @@ jobs:
           path: native/dist/linux-x64/
           if-no-files-found: error
 
-      - name: Security-critical real-bridge tests
-        run: |
-          ./gradlew :jpdfium:integrationTest \
-            -Pjpdfium.testNatives=linux-x64 \
-            --tests "stirling.software.jpdfium.redact.SanitizeStageRedactTest" \
-            --tests "stirling.software.jpdfium.redact.StreamMetadataRedactionTest" \
-            --tests "stirling.software.jpdfium.doc.PdfAnnotationBuilderTest" \
-            --no-daemon --stacktrace
-
   # ─────────────────────────────────────────────────────────────────────────
   # Stage 2: sharded corpus tests (each shard covers 1/4 of the corpus).
   # A native crash in one shard does not mask the other shards' results.
@@ -206,15 +217,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
 
       - name: Restore corpus
         uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca # v6.1.0

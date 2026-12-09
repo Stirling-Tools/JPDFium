@@ -20,7 +20,9 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         List<Column> cols;
- *         cols = PdfColumnExtractor.extract(doc, pageIndex, threshold);
+ *         synchronized (PdfPipeline.PDFIUM_LOCK) {
+ *             cols = PdfColumnExtractor.extract(doc, pageIndex, threshold);
+ *         }
  *         // Column analysis/formatting in parallel
  *         for (Column c : cols) process(c.text());
  *     });

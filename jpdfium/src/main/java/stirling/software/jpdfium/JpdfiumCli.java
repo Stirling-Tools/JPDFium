@@ -267,11 +267,11 @@ public final class JpdfiumCli {
             return 2;
         }
         String opName = args[0];
-        if ("help".equals(opName) || "--help".equals(opName) || "-h".equals(opName)) {
+        if (opName.equals("help") || opName.equals("--help") || opName.equals("-h")) {
             printHelp();
             return 0;
         }
-        if ("version".equals(opName) || "--version".equals(opName) || "-v".equals(opName)) {
+        if (opName.equals("version") || opName.equals("--version") || opName.equals("-v")) {
             return opVersion(new Args(List.of(), Map.of(), "version"));
         }
         Operation op = OPS.get(opName);
@@ -422,6 +422,13 @@ public final class JpdfiumCli {
             }
         }
     }
+
+    private static void rejectOutOfRange(String flag, int value, int max, Args a) {
+        if (value < 1 || value > max) {
+            throw new UsageError(a.opName() + ": " + flag + " " + value + " is out of range (1.." + max + ")");
+        }
+    }
+
 
     private static int opRedactRegion(Args a) throws Exception {
         Rect rect = parseRect(a.require("rect"));
@@ -650,18 +657,12 @@ public final class JpdfiumCli {
             throw new UsageError("--pages-per must be >= 1");
         }
         Files.createDirectories(outDir);
-        int parts;
-        try (PdfDocument doc = PdfDocument.open(in)) {
-            List<int[]> ranges = PdfSplit.SplitStrategy.everyNPages(per).computeRanges(doc);
-            parts = ranges.size();
-            for (int i = 0; i < ranges.size(); i++) {
-                int[] range = ranges.get(i);
-                try (PdfDocument part = PdfSplit.extractPageRange(doc, range[0], range[1])) {
-                    Path partPath = outDir.resolve(String.format("part-%03d.pdf", i + 1));
-                    part.save(partPath);
-                }
-            }
-        }
+        // Split outputs are derived artifacts: splitToFilesFast writes the
+        // one-parse QPDF batch straight to the final part paths, skipping
+        // staging, atomic rename, reopen verification and fsync. Bookmarked or
+        // symlinked destinations still fall back to the staged non-durable path.
+        int parts = PdfSplit.splitToFilesFast(
+                in, PdfSplit.SplitStrategy.everyNPages(per), outDir).size();
         if (!a.has("quiet")) {
             System.out.println("split " + in + " into " + parts + " parts in " + outDir);
         }
@@ -841,7 +842,7 @@ public final class JpdfiumCli {
 
                 // 3. Serialization
                 long tSave0 = System.nanoTime();
-                doc.saveBytes();
+                byte[] saved = doc.saveBytes();
                 long tSave1 = System.nanoTime();
                 tSaveTotal += (tSave1 - tSave0);
             }

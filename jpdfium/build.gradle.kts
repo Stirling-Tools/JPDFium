@@ -80,18 +80,6 @@ configurations.named("nativeImageClasspath") { extendsFrom(localNatives) }
 configurations.findByName("nativeImageCliClasspath")?.extendsFrom(localNatives)
 configurations.findByName("nativeImageTestClasspath")?.extendsFrom(localNatives)
 
-// CI helper: materialize the exact xz runtime jar so compatibility checks can
-// put it on the module path without a vendored copy in the repository.
-tasks.register<Copy>("copyXzRuntimeJar") {
-    group = "build"
-    description = "Copies the resolved xz runtime jar to build/ci/xz.jar"
-    from(configurations.runtimeClasspath) {
-        include("xz-*.jar")
-    }
-    into(layout.buildDirectory.dir("ci"))
-    rename { "xz.jar" }
-}
-
 dependencies {
     // No imageio-webp or imageio-tiff runtime dependency: jpdfium-vips
     // registers a libvips-backed ImageCodec and handles TIFF, including
@@ -112,9 +100,6 @@ dependencies {
     // metadata, which forced every consumer to download the Linux x64 natives
     // even on macOS/Windows/ARM. Consumers pick their platform artifact.
     localNatives(project(":jpdfium-natives:jpdfium-natives-$testNatives"))
-    // The fallback font pack is an optional published artifact; tests exercise
-    // the bundled-pack path, so keep it on the test runtime only.
-    testRuntimeOnly(project(":jpdfium-fonts"))
     testImplementation(libs.pdfbox)
     jmhImplementation(libs.jmh.core)
     jmhAnnotationProcessor(libs.jmh.annproc)
@@ -204,7 +189,6 @@ val jpdfiumFunctions = listOf(
     "jpdfium_redact_words_ex", "jpdfium_crop_remove_content",
     "jpdfium_crop_remove_content_ex",
     "jpdfium_page_flatten", "jpdfium_page_to_image",
-    "jpdfium_doc_rebuild_clean", "jpdfium_page_replace_with_jpeg",
     "jpdfium_doc_flatten_annotations", "jpdfium_doc_flatten_to_images",
     // Advanced Pattern Engine (PCRE2 JIT)
     "jpdfium_pcre2_compile", "jpdfium_pcre2_match_all", "jpdfium_pcre2_free",
@@ -220,8 +204,7 @@ val jpdfiumFunctions = listOf(
     // Glyph-Level Redaction
     "jpdfium_redact_glyph_aware",
     // XMP Metadata Redaction
-    "jpdfium_xmp_redact_patterns", "jpdfium_xmp_redact_snapshot", "jpdfium_xmp_redact_file",
-    "jpdfium_xmp_redact_commit", "jpdfium_metadata_strip", "jpdfium_metadata_strip_all",
+    "jpdfium_xmp_redact_patterns", "jpdfium_metadata_strip", "jpdfium_metadata_strip_all",
     // ICU4C Text Processing
     "jpdfium_icu_normalize_nfc", "jpdfium_icu_break_sentences", "jpdfium_icu_bidi_reorder",
     // Annotation-Based Redaction (Mark → Commit pattern)
@@ -397,9 +380,12 @@ val patchBindingsForCrossPlatform = tasks.register("patchBindingsForCrossPlatfor
                 "public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow(\"jpdfium_rust_unpack_pixels\");\n\n        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);"
             val criticalUnpackBinding =
                 "public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow(\"jpdfium_rust_unpack_pixels\");\n\n        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC, Linker.Option.critical(true));"
+            val routedUnpackBinding =
+                "public static final MemorySegment ADDR = NativeDomain.symbol(\"jpdfium_rust_unpack_pixels\");\n\n        public static final MethodHandle HANDLE = NativeDomain.downcall(ADDR, DESC, Linker.Option.critical(true));"
             // Fail loudly if jextract changes the emitted shape: silently skipping the
             // rewrite would leave the plain (heap-rejecting) binding in place.
-            check(text.contains(plainUnpackBinding) || text.contains(criticalUnpackBinding)) {
+            check(text.contains(plainUnpackBinding) || text.contains(criticalUnpackBinding)
+                    || text.contains(routedUnpackBinding)) {
                 "jpdfium_rust_unpack_pixels binding is neither the plain nor the critical form; " +
                     "jextract output changed, update this patch"
             }
@@ -414,15 +400,16 @@ val patchBindingsForCrossPlatform = tasks.register("patchBindingsForCrossPlatfor
                 val anchor = "public class JpdfiumH extends JpdfiumH\$shared {"
                 val ownershipNote = """
                     /**
-                     * Raw jextract bindings to the native bridge: no execution-domain admission,
-                     * no lifecycle accounting, no argument validation.
+                     * jextract bindings to the native bridge. PDFium entry points bind their
+                     * jpdf_guard_* shim through {@link NativeDomain}, so the native domain admits
+                     * every call; there is no lifecycle accounting or argument validation here.
                      *
                      * <p>Ownership boundary: handles created through these raw entry points bypass
                      * {@link PdfiumRuntime} tracking, so they must never be passed to the managed
                      * {@link JpdfiumLib} wrappers (e.g. a raw-created document given to
                      * {@code JpdfiumLib.docClose} would consume another document's live count and
                      * let shutdown destroy PDFium early). Normal callers use
-                     * {@code PdfDocument} and friends, which keep both
+                     * {@link stirling.software.jpdfium.PdfDocument} and friends, which keep both
                      * sides consistent.
                      */
                     """.trimIndent() + "\n"
@@ -431,6 +418,12 @@ val patchBindingsForCrossPlatform = tasks.register("patchBindingsForCrossPlatfor
                     logger.lifecycle("Re-applied JpdfiumH ownership-boundary contract")
                 }
             }
+
+            // Route every binding through NativeDomain so PDFium calls bind their native guard.
+            text = text.replace("SYMBOL_LOOKUP.findOrThrow(", "NativeDomain.symbol(")
+            text = Regex("""SYMBOL_LOOKUP\.find\(("[a-z0-9_]+")\)\.orElse\(null\)""")
+                .replace(text, "NativeDomain.optionalSymbol(\$1)")
+            text = text.replace("Linker.nativeLinker().downcallHandle(ADDR, DESC", "NativeDomain.downcall(ADDR, DESC")
 
             if (text != targetMain.readText()) {
                 targetMain.writeText(text)

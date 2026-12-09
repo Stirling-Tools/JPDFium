@@ -29,10 +29,7 @@ class CropFormZOrderTest {
 
     private static final Rect LEFT_HALF = new Rect(0, 0, 306, 792);
     /** PDF-space region covered by the opaque rect, clipped to the crop (x 270-306). */
-    private static final int RX = 270;
-    private int RY = 690;
-    private int RW = 36;
-    private int RH = 30;
+    private static final int RX = 270, RY = 690, RW = 36, RH = 30;
 
     /**
      * A single surviving run is promoted from its form and reinserted right

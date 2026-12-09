@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
- * QR Code encoder (versions 1-40, all modes).
+ * Production-grade QR Code encoder (versions 1-40, all modes).
  *
  * <p>Generates a boolean matrix where {@code true} = dark module.
  * Implements the QR Code specification (ISO 18004):
@@ -133,7 +133,7 @@ final class QrEncoder {
             case ALPHANUMERIC -> {
                 int n = text.length();
                 bits += (n / 2) * 11;
-                if ((n & 1) == 1) bits += 6;
+                if (n % 2 == 1) bits += 6;
                 yield bits;
             }
             case BYTE -> bits + utf8.length * 8;
@@ -423,14 +423,8 @@ final class QrEncoder {
     private static void placeTimingPatterns(boolean[][] m, boolean[][] r, int size) {
         for (int i = 8; i < size - 8; i++) {
             boolean dark = (i % 2 == 0);
-            if (!r[6][i]) {
-                m[6][i] = dark;
-                r[6][i] = true;
-            }
-            if (!r[i][6]) {
-                m[i][6] = dark;
-                r[i][6] = true;
-            }
+            if (!r[6][i]) { m[6][i] = dark; r[6][i] = true; }
+            if (!r[i][6]) { m[i][6] = dark; r[i][6] = true; }
         }
     }
 

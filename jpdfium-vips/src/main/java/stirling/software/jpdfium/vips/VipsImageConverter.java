@@ -106,7 +106,7 @@ public final class VipsImageConverter {
         // Hold on to the semaphore that granted the slot: the bound can be
         // swapped while this encode runs, and releasing to the new semaphore
         // would inflate its limit while waiters stayed parked on the old one.
-        Semaphore held;
+        Semaphore held = null;
         try {
             held = IMAGE_PERMITS;
             if (held != null) held.acquire();
@@ -208,6 +208,7 @@ public final class VipsImageConverter {
      */
     public static byte[] thumbnail(PdfDocument doc, int pageIndex, int maxDimPx, VipsFormat format) {
         PageSize size = doc.page(pageIndex).size();
+        @SuppressWarnings("PMD.UnnecessaryCast") // PageSize.width/height() return float; cast is required
         int longer = (int) Math.max(size.width(), size.height());
         int dpi = (int) Math.max(72.0, Math.round(72.0 * maxDimPx / longer));
         try (PdfPage page = doc.page(pageIndex);

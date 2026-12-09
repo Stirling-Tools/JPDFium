@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * SAMPLE 28 - Document Information Audit.
  *
- * <p>Demonstrates DocInfo: one-call audit of PDF properties
+ * <p>Demonstrates DocInfo: one-call comprehensive audit of PDF properties
  * including version, tags, encryption, page count, JavaScript, signatures, etc.
  */
 public class S28_DocInfo {

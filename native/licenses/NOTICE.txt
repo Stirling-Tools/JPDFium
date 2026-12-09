@@ -188,7 +188,3 @@ This distribution bundles binary forms of the following open-source projects:
     - Copyright the LLVM Project contributors
     - License: Apache License 2.0 with LLVM Exceptions
       (see LLVM-LIBCXX-APACHE-2.0-WITH-LLVM-EXCEPTION.txt)
-
-40. PartitionAlloc (allocator bundled by PDFium)
-    - Copyright 2015 The Chromium Authors
-    - License: BSD 3-Clause (see PARTITIONALLOC-BSD-3.txt)

@@ -6,9 +6,6 @@ plugins {
 }
 
 repositories {
-    maven("https://maven.stirlingpdf.com") {
-        content { includeGroup("com.stirling") }
-    }
     mavenCentral()
 }
 
@@ -38,7 +35,7 @@ val architecture = when (osArch) {
 
 // Keep on the last published release; the release workflow advances this example.
 dependencies {
-    implementation(platform("com.stirling:jpdfium-bom:1.3.3"))
+    implementation(platform("com.stirling:jpdfium-bom:1.3.1"))
     implementation("com.stirling:jpdfium")
     runtimeOnly("com.stirling:jpdfium-natives-$platform-$architecture")
 }

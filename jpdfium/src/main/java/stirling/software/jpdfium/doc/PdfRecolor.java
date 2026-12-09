@@ -212,8 +212,8 @@ public final class PdfRecolor {
             int sourceSpace = fill
                     ? ColorBindings.fillColorSpace(obj)
                     : ColorBindings.strokeColorSpace(obj);
-            // Without the patched colour-space probe, CMYK and spot colours cannot
-            // be distinguished from RGB, so leave the object untouched.
+            // Without the patched colour-space probe we cannot tell CMYK or
+            // spot colours from RGB, so leave the object untouched.
             if (sourceSpace < 0) return false;
             if (sourceSpace != ColorBindings.COLORSPACE_DEVICEGRAY
                     && sourceSpace != ColorBindings.COLORSPACE_DEVICERGB) {
@@ -347,10 +347,7 @@ public final class PdfRecolor {
 
             private Builder() {}
 
-            public Builder mode(Mode m) {
-                this.mode = Objects.requireNonNull(m, "mode");
-                return this;
-            }
+            public Builder mode(Mode m) { this.mode = Objects.requireNonNull(m, "mode"); return this; }
 
             /** Tint target colour, components 0-255. */
             public Builder tintColor(int r, int g, int b) {
@@ -361,10 +358,7 @@ public final class PdfRecolor {
             }
 
             /** Tint blend strength 0-100. */
-            public Builder strength(int s) {
-                this.strength = Math.clamp(s, 0, 100);
-                return this;
-            }
+            public Builder strength(int s) { this.strength = Math.clamp(s, 0, 100); return this; }
 
             /** Contrast multiplier for {@link Mode#HIGH_CONTRAST} (1.0 = no-op). */
             public Builder contrastFactor(double f) {
@@ -376,16 +370,10 @@ public final class PdfRecolor {
             }
 
             /** Luminance threshold 0-255; setting it enables black/white binarisation. */
-            public Builder threshold(int t) {
-                this.threshold = Math.clamp(t, 0, 255);
-                return this;
-            }
+            public Builder threshold(int t) { this.threshold = Math.clamp(t, 0, 255); return this; }
 
             /** Keep near-white fills unchanged during inversion (default true). */
-            public Builder preserveWhite(boolean v) {
-                this.preserveWhite = v;
-                return this;
-            }
+            public Builder preserveWhite(boolean v) { this.preserveWhite = v; return this; }
 
             public RecolorOptions build() { return new RecolorOptions(this); }
         }

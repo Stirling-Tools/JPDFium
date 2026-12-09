@@ -30,8 +30,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
       - name: Install build deps (Linux + mingw-w64)
         run: |
           sudo sed -i \
@@ -39,7 +37,7 @@ jobs:
             -e 's|http://archive\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             -e 's|http://security\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
-          for _ in 1 2 3; do
+          for attempt in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y \
               build-essential icu-devtools libicu-dev \
               mingw-w64 binutils-mingw-w64 \
@@ -96,10 +94,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         # The musl legs build + smoke inside an Alpine container which ships its
         # own musl JDK - a glibc host JDK is neither needed nor usable there.
         if: matrix.libc != 'musl'
@@ -259,10 +255,10 @@ jobs:
           # vcpkg-install.sh adds our freetype overlay port (GitHub mirror, the
           # stock gitlab.freedesktop.org source is chronically flaky) + retries.
           if [ "${{ matrix.platform }}" = "windows-arm64" ]; then
-            TRIPLET="arm64-windows-jpdfium"
+            TRIPLET="arm64-windows"
             PLAT_GEN="ARM64"
           else
-            TRIPLET="x64-windows-jpdfium"
+            TRIPLET="x64-windows"
             PLAT_GEN="x64"
           fi
           bash native/vcpkg-install.sh \
@@ -455,7 +451,6 @@ jobs:
         if: matrix.libc != 'musl' && steps.fetch.outputs.freebsd_missing != 'true'
         env:
           FREEBSD_SYSROOT: ${{ github.workspace }}/native/freebsd-sysroot
-          WINDOWS_ALLOW_UNSIGNED: '1'
         run: |
           # Bridge's own dynamic deps - pcre2-8, freetype, harfbuzz, icu, qpdf,
           # pugixml, libunibreak + transitive deps. bundle-runtime-deps.sh
@@ -583,17 +578,13 @@ jobs:
       packages: write   # Publish jars to GitHub Packages
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
-        with:
-          cache-disabled: true
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -627,9 +618,9 @@ jobs:
       - name: Resolve version
         id: v
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${INPUTS_VERSION}" ]; then
-            VERSION="${INPUTS_VERSION}"
-          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
             REF="${GITHUB_REF_NAME}"
             VERSION="${REF#v}"
           else
@@ -648,8 +639,6 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Publishing version: $VERSION"
-        env:
-          INPUTS_VERSION: ${{ inputs.version }}
 
       - name: Publish to GitHub Packages
         env:
@@ -659,7 +648,6 @@ jobs:
         run: |
           ./gradlew \
             :jpdfium:publishAllPublicationsToGithubPackagesRepository \
-            :jpdfium-fonts:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-bom:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-spring:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-natives:jpdfium-natives-linux-x64:publishAllPublicationsToGithubPackagesRepository \
@@ -675,12 +663,8 @@ jobs:
             --no-daemon --stacktrace
 
       - name: Summary
-        env:
-          VERSION: ${{ steps.v.outputs.version }}
         run: |
-          {
-            echo "### Published to GitHub Packages"
-            echo ""
-            echo "Version: \`$VERSION\`"
-            echo "Repo: <https://github.com/${GITHUB_REPOSITORY}/packages>"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "### Published to GitHub Packages" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Version: \`${{ steps.v.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "Repo: <https://github.com/${{ github.repository }}/packages>" >> $GITHUB_STEP_SUMMARY

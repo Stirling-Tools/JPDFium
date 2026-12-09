@@ -402,7 +402,7 @@ public final class PdfProcessPool implements AutoCloseable {
         }
 
         void destroyQuietly() {
-            try {  // NOPMD - child process cleanup is not a closable resource
+            try {
                 closeQuietly(toChild);
                 try {
                     process.destroy();

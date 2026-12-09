@@ -87,7 +87,7 @@ resolve_latest_tag() {
 
 if [ -z "${QPDF_TAG:-}" ]; then
     QPDF_TAG="$(resolve_latest_tag qpdf/qpdf)"
-    QPDF_TAG="${QPDF_TAG:-v12.4.3}"
+    QPDF_TAG="${QPDF_TAG:-v12.4.0}"
     echo "==> build-qpdf-native-crypto.sh: qpdf resolved to latest: $QPDF_TAG"
 else
     echo "==> build-qpdf-native-crypto.sh: qpdf pinned by env: $QPDF_TAG"
@@ -142,10 +142,6 @@ fi
 # can dead-strip unused objects/functions instead of shipping a complete
 # libqpdf dylib (2.5 MB) in every natives jar. PIC is required because the
 # archive ends up inside libjpdfium.so/.dylib.
-QPDF_CXX_FLAGS="-fPIC -ffunction-sections -fdata-sections"
-case " ${CXXFLAGS:-} " in
-    *" -stdlib=libc++ "*) QPDF_CXX_FLAGS="${QPDF_CXX_FLAGS} -stdlib=libc++" ;;
-esac
 cmake -S "$WORK/qpdf" -B "$WORK/qpdf/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -157,7 +153,7 @@ cmake -S "$WORK/qpdf" -B "$WORK/qpdf/build" \
     -DBUILD_STATIC_LIBS=ON \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_C_FLAGS="-fPIC -ffunction-sections -fdata-sections" \
-    -DCMAKE_CXX_FLAGS="${QPDF_CXX_FLAGS}" \
+    -DCMAKE_CXX_FLAGS="-fPIC -ffunction-sections -fdata-sections" \
     -DUSE_IMPLICIT_CRYPTO=OFF \
     -DBUILD_DOC=OFF -DBUILD_DOC_HTML=OFF -DBUILD_DOC_PDF=OFF \
     -DBUILD_DOC_DIST=OFF \

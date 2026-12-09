@@ -5,7 +5,6 @@
 // because its phases share one traversal state.
 
 #include <epdf_redact.h>
-#include <epdf_view.h>
 #include <fpdf_annot.h>
 #include <fpdf_edit.h>
 #include <fpdf_flatten.h>
@@ -118,29 +117,6 @@ struct ImageDataKey {
     uint64_t hash = 0;
 };
 
-static void inheritContentMarks(FPDF_PAGEOBJECT from, FPDF_PAGEOBJECT to) {
-    if (!from || !to) return;
-    const int count = FPDFPageObj_CountMarks(from);
-    for (int i = 0; i < count; ++i) {
-        FPDF_PAGEOBJECTMARK mark = FPDFPageObj_GetMark(from, static_cast<unsigned long>(i));
-        if (mark) FPDFPageObj_AddExistingMark(to, mark);
-    }
-}
-
-static constexpr const char* kReplacementTextKeys[] = {"ActualText", "Alt", "E"};
-
-static void dropMarkReplacementText(FPDF_PAGEOBJECT obj, std::set<int>* mcids) {
-    const int count = FPDFPageObj_CountMarks(obj);
-    for (int i = 0; i < count; ++i) {
-        FPDF_PAGEOBJECTMARK mark = FPDFPageObj_GetMark(obj, static_cast<unsigned long>(i));
-        if (!mark) continue;
-        for (const char* key : kReplacementTextKeys) FPDFPageObjMark_RemoveParam(obj, mark, key);
-        int mcid = -1;
-        if (mcids && FPDFPageObjMark_GetParamIntValue(mark, "MCID", &mcid) && mcid >= 0)
-            mcids->insert(mcid);
-    }
-}
-
 static bool readImageData(FPDF_PAGEOBJECT image, std::vector<uint8_t>& out) {
     const unsigned long len = FPDFImageObj_GetImageDataRaw(image, nullptr, 0);
     if (len == 0) return false;
@@ -171,43 +147,16 @@ static bool sameImageData(FPDF_PAGEOBJECT a, const ImageDataKey& aKey, FPDF_PAGE
     return readImageData(a, aData) && readImageData(b, bData) && aData == bData;
 }
 
-static void paintRedactionCovers(FPDF_PAGE page, const std::vector<TextMatch>& matches,
-                                 unsigned int red, unsigned int grn, unsigned int blu,
-                                 unsigned int alf, const CoverAnchors& coverAnchors,
-                                 const std::shared_ptr<DocCore>& core,
-                                 std::vector<FPDF_PAGEOBJECT>* paintedCovers) {
-    if (alf == 0) return;
-    for (auto& m : matches) {
-        FPDF_PAGEOBJECT rect =
-            FPDFPageObj_CreateNewRect(m.bboxL, m.bboxB, m.bboxR - m.bboxL, m.bboxT - m.bboxB);
-        if (!rect) continue;
-        FPDFPageObj_SetFillColor(rect, red, grn, blu, alf);
-        FPDFPath_SetDrawMode(rect, FPDF_FILLMODE_ALTERNATE, 0);
-        markRedactionCover(rect, makePageRect(m.bboxL, m.bboxB, m.bboxR, m.bboxT), &coverAnchors,
-                           core.get(), nullptr);
-        FPDFPage_InsertObject(page, rect);
-        if (paintedCovers) paintedCovers->push_back(rect);
-    }
-}
-
-static void recordContentRedaction(bool contentRemoved, const std::shared_ptr<DocCore>& core) {
-    if (contentRemoved && core) core->contentRedacted = true;
-}
-
 // Crop mode (|cropRect| non-null): |matches| are the out-of-crop margins.
 // Fully outside objects are removed, the visible part of a straddling object
 // is never destroyed (images are pixel-erased outside, vector art is clipped
 // by the page boxes).
 int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE textPage,
                             const std::vector<TextMatch>& matches, uint32_t argb,
-                            const std::shared_ptr<DocCore>& core, int32_t pageIndex,
+                            const std::shared_ptr<DocCore>& core,
                             std::vector<FPDF_PAGEOBJECT>* paintedCovers, const FS_RECTF* cropRect,
                             bool skipTextObjects, bool* refusedUnmodified) {
     if (matches.empty()) return JPDFIUM_OK;
-
-    const CoverAnchors coverAnchors =
-        cropRect ? CoverAnchors{}
-                 : snapshotCoverAnchors(doc, page, textPage, pageIndex, core.get());
 
     unsigned int alf = (argb >> 24) & 0xFF;
     unsigned int red = (argb >> 16) & 0xFF;
@@ -506,8 +455,9 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                 }
                 if (lig) {
                     ligated.replace(li, n, 1, lig);
-                    runIdx.erase(runIdx.begin() + li, runIdx.begin() + li + n);
-                    runIdx.insert(runIdx.begin() + li, ri);
+                    runIdx.erase(runIdx.begin() + static_cast<std::ptrdiff_t>(li),
+                                 runIdx.begin() + static_cast<std::ptrdiff_t>(li + n));
+                    runIdx.insert(runIdx.begin() + static_cast<std::ptrdiff_t>(li), ri);
                 } else {
                     li++;
                 }
@@ -538,8 +488,10 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
 
     // FreeType font cache: avoid re-loading font data for every fragment.
 #ifdef JPDFIUM_HAS_FREETYPE
+    // Move-only with a noexcept destructor: a std::vector throw between
+    // FT_New_Memory_Face and the explicit release below must not leak the face.
     struct FtFontCache {
-        FT_Face face = nullptr;         // owned; freed after the plans are built
+        FT_Face face = nullptr;         // owned; freed by destroy()/the destructor
         std::vector<uint8_t> fontData;  // backing store for |face|, must outlive it
         std::unordered_map<uint32_t, uint32_t> unicodeToGid;
         // glyph id -> advance (font units, FT_LOAD_NO_SCALE), loaded on first use.
@@ -547,6 +499,42 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         short upem = 0;
         bool isCidKeyed = false;
         bool valid = false;
+
+        FtFontCache() = default;
+        ~FtFontCache() noexcept {
+            destroy();
+        }
+        FtFontCache(const FtFontCache&) = delete;
+        FtFontCache& operator=(const FtFontCache&) = delete;
+        FtFontCache(FtFontCache&& other) noexcept
+            : face(other.face),
+              fontData(std::move(other.fontData)),
+              unicodeToGid(std::move(other.unicodeToGid)),
+              advances(std::move(other.advances)),
+              upem(other.upem),
+              isCidKeyed(other.isCidKeyed),
+              valid(other.valid) {
+            other.face = nullptr;
+        }
+        FtFontCache& operator=(FtFontCache&& other) noexcept {
+            if (this != &other) {
+                destroy();
+                face = other.face;
+                fontData = std::move(other.fontData);
+                unicodeToGid = std::move(other.unicodeToGid);
+                advances = std::move(other.advances);
+                upem = other.upem;
+                isCidKeyed = other.isCidKeyed;
+                valid = other.valid;
+                other.face = nullptr;
+            }
+            return *this;
+        }
+
+        void destroy() noexcept {
+            if (face) FT_Done_Face(face);
+            face = nullptr;
+        }
     };
     std::unordered_map<uintptr_t, FtFontCache> ftCache;
 
@@ -586,7 +574,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
 
     std::vector<FissionPlan> plans;
     std::unordered_set<FPDF_PAGEOBJECT> objsToDestroy;
-    std::vector<FPDF_PAGEOBJECT> contentChanged;
 
     if (!skipTextObjects)
         for (int oi = 0; oi < static_cast<int>(objChars.size()); oi++) {
@@ -709,7 +696,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                     if (computeDeviations(currentRun, devs) && devs.size() >= 2) {
                         double sum = 0;
                         for (double d : devs) sum += d;
-                        double mean = sum / devs.size();
+                        double mean = sum / static_cast<double>(devs.size());
                         // 0.25pt: above matrix-chain noise, below any real TJ
                         // adjustment (TJ numbers are integer /1000 em - at 12pt
                         // even -25 units = 0.3pt).
@@ -801,8 +788,9 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
 
 #ifdef JPDFIUM_HAS_FREETYPE
     // The deviation detector is done with the faces once every plan is built.
+    // destroy() is idempotent, so the destructor also covers an early throw.
     for (auto& [key, cache] : ftCache) {
-        if (cache.face) FT_Done_Face(cache.face);
+        cache.destroy();
     }
     ftCache.clear();
 #endif
@@ -928,13 +916,8 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     // when no object was destroyed or edited.
     bool pixelsErased = false;
     // Crop mode: visible content was dropped because it could not be handled
-    // safely (failed text replacement). Unerasable straddling images are not
-    // dropped; they stay whole and the crop boxes clip the view.
+    // safely (failed replacement or un-erasable straddling image).
     bool cropReplacementFailed = false;
-    // Crop mode: straddling images that cannot be pixel-erased or promoted
-    // without disturbing another placement. Keeping them whole preserves the
-    // visible part; the page boxes still hide the outside part.
-    std::unordered_set<FPDF_PAGEOBJECT> cropKeepWhole;
 
     // Bounds of |obj| (parent space) transformed into page space.
     auto transformedBounds = [](FPDF_PAGEOBJECT obj, const FS_MATRIX& m, float& l, float& b,
@@ -1009,13 +992,8 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     auto promoteErasedImage = [&](FPDF_PAGEOBJECT child, FPDF_PAGEOBJECT formObj,
                                   const FS_MATRIX& parentToPage, float tMinX, float tMinY,
                                   float tMaxX, float tMaxY) {
-        if (cropKeepWhole.count(child)) return;
         FS_MATRIX childMatrix;
         if (!FPDFPageObj_GetMatrix(child, &childMatrix)) {
-            if (cropRect) {
-                cropKeepWhole.insert(child);
-                return;
-            }
             objsToDestroy.insert(child);
             promotionFailed = true;
             return;
@@ -1031,16 +1009,10 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         if (!eraseImagePixels(doc, page, child, childToPage,
                               std::span<const FS_RECTF>(eraseRectsBuffer), argb, &pixelsErased,
                               core ? &core->erasedGrayImages : nullptr)) {
-            if (cropRect) {
-                // Preserve the whole image rather than dropping its visible part.
-                cropKeepWhole.insert(child);
-                return;
-            }
             objsToDestroy.insert(child);
             promotionFailed = true;
             return;
         }
-        contentChanged.push_back(child);
         auto pit = objPtrToIndex.find(reinterpret_cast<uintptr_t>(child));
         if (pit == objPtrToIndex.end()) return;
         const ObjRef& ref = allObjs[pit->second];
@@ -1059,11 +1031,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         // references, and the in-place erase never reaches the
         // file, so fail loudly instead.
         if (!FPDFFormObj_RemoveObject(formObj, child)) {
-            if (cropRect) {
-                // The erased child stays in its form; the form still paints it.
-                cropKeepWhole.insert(child);
-                return;
-            }
             promotionFailed = true;
             return;
         }
@@ -1135,10 +1102,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                     continue;
                 }
                 if (childType == FPDF_PAGEOBJ_IMAGE) {
-                    if (!cropKeepWhole.count(child)) {
-                        promoteErasedImage(child, formObj, parentToPage, tMinX, tMinY, tMaxX,
-                                           tMaxY);
-                    }
+                    promoteErasedImage(child, formObj, parentToPage, tMinX, tMinY, tMaxX, tMaxY);
                 }
                 continue;
             }
@@ -1256,12 +1220,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
             bool hasLater = false;
             classifyPaintPosition(allObjs[cit->second], hasEarlier, hasLater);
             if (hasEarlier && hasLater) {
-                if (cropRect) {
-                    // Promotion would reorder the form's visible content.
-                    // Keep the image where it is and clip the page instead.
-                    cropKeepWhole.insert(cand);
-                    continue;
-                }
                 if (refusedUnmodified) *refusedUnmodified = true;
                 return JPDFIUM_ERR_REDACT_INCOMPLETE;
             }
@@ -1280,18 +1238,11 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
             }
             for (FPDF_PAGEOBJECT erased : pixelErased) {
                 for (FPDF_PAGEOBJECT other : survivingImages) {
-                    if (other == erased ||
-                        !sameImageData(erased, keys.at(erased), other, keys.at(other))) {
-                        continue;
+                    if (other != erased &&
+                        sameImageData(erased, keys.at(erased), other, keys.at(other))) {
+                        if (refusedUnmodified) *refusedUnmodified = true;
+                        return JPDFIUM_ERR_REDACT_INCOMPLETE;
                     }
-                    if (cropRect) {
-                        // Erasing this placement would also erase the shared
-                        // bitmap under the other one. Keep both whole.
-                        cropKeepWhole.insert(erased);
-                        break;
-                    }
-                    if (refusedUnmodified) *refusedUnmodified = true;
-                    return JPDFIUM_ERR_REDACT_INCOMPLETE;
                 }
             }
         }
@@ -1320,9 +1271,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         if (!anyOverlap && !(cropRect && type == FPDF_PAGEOBJ_FORM)) continue;
 
         if (type == FPDF_PAGEOBJ_IMAGE) {
-            // Crop: a straddling image that cannot be erased safely stays
-            // whole and is clipped by the page boxes.
-            if (cropRect && cropKeepWhole.count(obj)) continue;
             // Redaction: fully contained or >70% covered images are removed.
             // Crop: only fully outside images are; a straddling image keeps
             // its visible part and is pixel-erased outside.
@@ -1357,16 +1305,14 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                         doc, page, obj, imgMatrix, std::span<const FS_RECTF>(eraseRectsBuffer),
                         argb, &pixelsErased, core ? &core->erasedGrayImages : nullptr);
                 }
-                if (erased) contentChanged.push_back(obj);
                 if (!erased) {
-                    if (cropRect) {
-                        // Drop nothing: the visible part must survive. The
-                        // boxes clip the outside part.
-                        cropKeepWhole.insert(obj);
-                    } else {
-                        // Doctrine: pixel-true erase or full removal, never cover-and-keep.
-                        objsToDestroy.insert(obj);
-                    }
+                    // Doctrine: pixel-true erase or full removal, never cover-and-keep.
+                    objsToDestroy.insert(obj);
+                    // Crop-only signal: in redaction mode the same outcome
+                    // (removal) has always meant success, and flagging it
+                    // would throw RedactIncompleteException for a fully
+                    // redacted page.
+                    if (cropRect) cropReplacementFailed = true;
                 }
             }
         } else if (type == FPDF_PAGEOBJ_PATH) {
@@ -1517,7 +1463,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
 
                     // Deferred insertion at the original's index keeps paint
                     // order (applied together with fission fragments below).
-                    inheritContentMarks(obj, newPath);
                     insertions.push_back({newPath, i, 0, 0});
                     objsToDestroy.insert(obj);
                 } else {
@@ -1815,9 +1760,12 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                     canEdit = false;
                 } else {
                     const ObjRef& ref = allObjs[pit->second];
-                    if (ref.topFormObj && objsToDestroy.count(ref.topFormObj)) {
-                        canEdit = false;  // freed with the destroyed top form
-                    } else if (!FPDFFormObj_RemoveObject(plan.parentForm, plan.originalObj)) {
+                    // A top form that is being destroyed frees the object, and a failed
+                    // detach leaves it owned by the form: both mean "do not edit in place".
+                    const bool freedWithTopForm =
+                        ref.topFormObj && objsToDestroy.count(ref.topFormObj) > 0;
+                    if (freedWithTopForm ||
+                        !FPDFFormObj_RemoveObject(plan.parentForm, plan.originalObj)) {
                         canEdit = false;
                     } else {
                         detachedFromForms.insert(plan.parentForm);
@@ -1899,7 +1847,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                 allOk = false;
                 break;
             }
-            inheritContentMarks(plan.parentForm ? plan.topFormObj : plan.originalObj, fragObj);
             createdObjs.push_back(fragObj);
         }
 
@@ -1992,25 +1939,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     //    IMPORTANT: after the first FPDFPage_RemoveObject of a TEXT object
     //    every FPDF_TEXTPAGE handle is invalid - all text-page reads happened
     //    in the analysis phase above, nothing below queries the text page.
-    {
-        std::set<FPDF_PAGEOBJECT> changed(objsToDestroy.begin(), objsToDestroy.end());
-        changed.insert(contentChanged.begin(), contentChanged.end());
-        for (const FissionPlan& plan : plans) changed.insert(plan.originalObj);
-        std::set<int> mcids;
-        for (FPDF_PAGEOBJECT obj : changed) {
-            dropMarkReplacementText(obj, nullptr);
-            auto it = objPtrToIndex.find(reinterpret_cast<uintptr_t>(obj));
-            FPDF_PAGEOBJECT owner = obj;
-            if (it != objPtrToIndex.end() && allObjs[it->second].topFormObj)
-                owner = allObjs[it->second].topFormObj;
-            dropMarkReplacementText(owner, &mcids);
-        }
-        if (core && !mcids.empty()) {
-            const unsigned int pageObjNum = EPDFDoc_GetPageObjectNumberByIndex(doc, pageIndex);
-            if (pageObjNum) core->redactedMcids[pageObjNum].insert(mcids.begin(), mcids.end());
-        }
-    }
-
     std::vector<FPDF_PAGEOBJECT> destroyList(objsToDestroy.begin(), objsToDestroy.end());
 
     // Shallowest first: page-level objects (depth 0) before form children;
@@ -2139,7 +2067,17 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     }
 
     // 10. Paint cover rectangles for all match regions (if alpha > 0)
-    paintRedactionCovers(page, matches, red, grn, blu, alf, coverAnchors, core, paintedCovers);
+    if (alf > 0) {
+        for (auto& m : matches) {
+            FPDF_PAGEOBJECT rect =
+                FPDFPageObj_CreateNewRect(m.bboxL, m.bboxB, m.bboxR - m.bboxL, m.bboxT - m.bboxB);
+            if (!rect) continue;
+            FPDFPageObj_SetFillColor(rect, red, grn, blu, alf);
+            FPDFPath_SetDrawMode(rect, FPDF_FILLMODE_ALTERNATE, 0);
+            FPDFPage_InsertObject(page, rect);
+            if (paintedCovers) paintedCovers->push_back(rect);
+        }
+    }
 
     // 11. Commit to content stream (single call for all modifications)
     if (!FPDFPage_GenerateContent(page)) return JPDFIUM_ERR_NATIVE;
@@ -2147,7 +2085,9 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     // Any content REMOVAL means an incremental save would keep the original,
     // un-redacted revision recoverable in the file body - record that so the
     // save APIs can refuse.
-    recordContentRedaction(
-        !objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased, core);
+    if ((!objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased) &&
+        core) {
+        core->contentRedacted = true;
+    }
     return pendingError;
 }

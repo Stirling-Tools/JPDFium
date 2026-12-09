@@ -28,7 +28,6 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
-import java.util.Objects;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -288,8 +287,7 @@ final class NativeCache {
     static void removeObsoleteEntries(Path platformDir, String currentKey, long minAgeMillis) {
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(platformDir)) {
             for (Path entry : entries) {
-                String name = Objects.requireNonNull(
-                        entry.getFileName(), "cache entry has no name").toString();
+                String name = entry.getFileName().toString();
                 if (!Files.isDirectory(entry) || name.equals(currentKey)
                         || name.startsWith(".")) {
                     continue;

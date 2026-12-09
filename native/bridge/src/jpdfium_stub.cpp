@@ -30,7 +30,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <regex>
 #include <set>
@@ -423,6 +422,26 @@ int32_t jpdfium_doc_open(const char* path, int64_t* handle) {
     return JPDFIUM_OK;
 }
 
+int32_t jpdfium_layer_open(const char* base_path, const char* delta_path, int64_t* handle) {
+    (void)base_path;
+    (void)delta_path;
+    (void)handle;
+    return JPDFIUM_ERR_NATIVE;
+}
+
+int32_t jpdfium_layer_save_delta(int64_t doc, const char* path, int32_t* changed) {
+    (void)doc;
+    (void)path;
+    (void)changed;
+    return JPDFIUM_ERR_NATIVE;
+}
+
+int32_t jpdfium_layer_materialize(int64_t doc, const char* path) {
+    (void)doc;
+    (void)path;
+    return JPDFIUM_ERR_NATIVE;
+}
+
 int32_t jpdfium_doc_open_bytes(const uint8_t* data, int64_t len, int64_t* handle) {
     if (!data || !handle || len <= 0) return JPDFIUM_ERR_INVALID;
     if (!stub_is_pdf(data, len)) return JPDFIUM_ERR_INVALID;
@@ -473,6 +492,18 @@ int32_t jpdfium_doc_open_bytes_protected(const uint8_t* data, int64_t len, const
 
 int32_t jpdfium_doc_open_protected(const char* path, const char*, int64_t* handle) {
     return jpdfium_doc_open(path, handle);
+}
+
+int32_t jpdfium_layer_base_sha256(int64_t, uint8_t* out32) {
+    if (!out32) return JPDFIUM_ERR_INVALID;
+    std::memset(out32, 0, 32);
+    return JPDFIUM_ERR_NATIVE;
+}
+
+int32_t jpdfium_layer_promoted_object_count(int64_t, int64_t* count) {
+    if (!count) return JPDFIUM_ERR_INVALID;
+    *count = 0;
+    return JPDFIUM_OK;
 }
 
 int32_t jpdfium_doc_page_count(int64_t handle, int32_t* count) {
@@ -656,6 +687,11 @@ int32_t jpdfium_doc_save_to_file(int64_t handle, const char* path, int64_t max_b
     return JPDFIUM_ERR_IO;
 }
 
+int32_t jpdfium_doc_save_to_file_unstaged(int64_t handle, const char* path, int64_t max_bytes,
+                                          int64_t* out_bytes) {
+    return jpdfium_doc_save_to_file(handle, path, max_bytes, out_bytes);
+}
+
 void jpdfium_doc_close(int64_t handle) noexcept {
     g_docs.erase(handle);
 }
@@ -764,6 +800,27 @@ int32_t jpdfium_render_page_form_into(void* page, void*, uint8_t* target, uint64
                                       int32_t width, int32_t height, int32_t stride,
                                       int32_t flags) {
     return jpdfium_render_page_into(page, target, target_capacity, width, height, stride, flags);
+}
+
+int32_t jpdfium_rgba_to_argb32(const uint8_t* src, uint32_t* dst, int32_t pixels) JPDFIUM_NOEXCEPT {
+    if (!src || !dst || pixels < 0) return JPDFIUM_ERR_INVALID;
+    for (int32_t i = 0; i < pixels; ++i) {
+        const std::size_t off = static_cast<std::size_t>(i) * 4;
+        dst[i] = (static_cast<uint32_t>(src[off + 3]) << 24) |
+                 (static_cast<uint32_t>(src[off]) << 16) |
+                 (static_cast<uint32_t>(src[off + 1]) << 8) | src[off + 2];
+    }
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_rgba_to_rgb32(const uint8_t* src, uint32_t* dst, int32_t pixels) JPDFIUM_NOEXCEPT {
+    if (!src || !dst || pixels < 0) return JPDFIUM_ERR_INVALID;
+    for (int32_t i = 0; i < pixels; ++i) {
+        const std::size_t off = static_cast<std::size_t>(i) * 4;
+        dst[i] = (static_cast<uint32_t>(src[off]) << 16) |
+                 (static_cast<uint32_t>(src[off + 1]) << 8) | src[off + 2];
+    }
+    return JPDFIUM_OK;
 }
 
 int32_t jpdfium_render_page_progressive_start(void*, uint8_t* target, uint64_t target_capacity,
@@ -926,41 +983,32 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t word_c
                                 float, int32_t, int32_t, int32_t remove_content,
                                 int32_t case_sensitive, int32_t* match_count) noexcept {
     if (remove_content == 0) return JPDFIUM_ERR_INVALID;  // visual-only cover is banned
-    if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
-        g_docs[dit->second].hasMutatedRedaction = true;
+    try {
+        if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
+            g_docs[dit->second].hasMutatedRedaction = true;
+        }
+        int matches = 0;
+        std::string_view text = STUB_TEXT;
+        if (auto it = g_page_text.find(page); it != g_page_text.end()) text = it->second;
+        if (words) {
+            for (int i = 0; i < word_count; ++i)
+                if (words[i]) matches += count_occurrences(text, words[i], case_sensitive != 0);
+        }
+        if (match_count) *match_count = matches;
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
     }
-    int matches = 0;
-    std::string_view text = STUB_TEXT;
-    if (auto it = g_page_text.find(page); it != g_page_text.end()) text = it->second;
-    if (words) {
-        for (int i = 0; i < word_count; ++i)
-            if (words[i]) matches += count_occurrences(text, words[i], case_sensitive != 0);
-    }
-    if (match_count) *match_count = matches;
-    return JPDFIUM_OK;
 }
 
 int32_t jpdfium_page_flatten(int64_t page) noexcept {
     return g_page_doc.find(page) == g_page_doc.end() ? JPDFIUM_ERR_INVALID : JPDFIUM_OK;
 }
-int32_t jpdfium_page_flatten_display(int64_t page) noexcept {
-    return g_page_doc.find(page) == g_page_doc.end() ? JPDFIUM_ERR_INVALID : JPDFIUM_OK;
-}
 int32_t jpdfium_page_to_image(int64_t, int32_t, int32_t) {
-    return JPDFIUM_OK;
-}
-int32_t jpdfium_doc_rebuild_clean(int64_t) JPDFIUM_NOEXCEPT {
-    return JPDFIUM_OK;
-}
-int32_t jpdfium_page_replace_with_jpeg(int64_t, int32_t, const uint8_t*, int64_t, float,
-                                       float) JPDFIUM_NOEXCEPT {
     return JPDFIUM_OK;
 }
 
 int32_t jpdfium_doc_flatten_annotations(int64_t) noexcept {
-    return JPDFIUM_OK;
-}
-int32_t jpdfium_doc_flatten_annotations_display(int64_t) noexcept {
     return JPDFIUM_OK;
 }
 
@@ -1037,7 +1085,7 @@ void jpdfium_pcre2_free(int64_t handle) noexcept {
 int32_t jpdfium_luhn_validate(const char* number) {
     if (!number) return 0;
     std::string_view sv(number);
-    // Count digits first so the doubling parity is computed from the right.
+    // Count digits first so we can compute the doubling parity from the right.
     int n = 0;
     for (char c : sv)
         if (c >= '0' && c <= '9') ++n;
@@ -1184,39 +1232,6 @@ int32_t jpdfium_xmp_redact_patterns(int64_t, const char**, int32_t, int32_t* fie
     return JPDFIUM_OK;
 }
 
-int32_t jpdfium_xmp_redact_snapshot(int64_t, char** path, int64_t* mutation_revision) {
-    if (!path || !mutation_revision) return JPDFIUM_ERR_INVALID;
-    *path = nullptr;
-    *mutation_revision = 0;
-    std::error_code ec;
-    const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
-    if (ec) return JPDFIUM_ERR_IO;
-    static std::atomic<uint64_t> sequence{0};
-    for (uint64_t attempt = 0; attempt < 32; ++attempt) {
-        const std::filesystem::path candidate =
-            dir / ("jpdfium-stub-xmp-" + std::to_string(sequence.fetch_add(1)) + ".pdf");
-        if (std::filesystem::exists(candidate, ec)) continue;
-        std::ofstream file(candidate, std::ios::binary | std::ios::trunc);
-        if (!file) continue;
-        file.close();
-        *path = dup_cstring(candidate.string());
-        return *path ? JPDFIUM_OK : JPDFIUM_ERR_ALLOC;
-    }
-    return JPDFIUM_ERR_IO;
-}
-
-int32_t jpdfium_xmp_redact_file(const char*, const char**, int32_t, char** output_path,
-                                int32_t* fields_redacted) {
-    if (output_path) *output_path = nullptr;
-    if (fields_redacted) *fields_redacted = 0;
-    return JPDFIUM_OK;
-}
-
-int32_t jpdfium_xmp_redact_commit(int64_t, const char*, int64_t, int32_t* fields_redacted) {
-    if (fields_redacted) *fields_redacted = 0;
-    return JPDFIUM_OK;
-}
-
 int32_t jpdfium_metadata_strip(int64_t, const char**, int32_t) {
     return JPDFIUM_OK;
 }
@@ -1275,20 +1290,24 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
                                   int32_t* match_count) noexcept {
     int matches = 0;
     std::string_view text = STUB_TEXT;
-    if (auto it = g_page_text.find(page); it != g_page_text.end()) text = it->second;
-    if (words) {
-        for (int i = 0; i < word_count; ++i)
-            if (words[i]) matches += count_occurrences(text, words[i], case_sensitive != 0);
-    }
-    g_page_annots[page] += matches;
-    if (match_count) *match_count = matches;
-    if (auto it = g_page_doc.find(page); it != g_page_doc.end()) {
-        g_docs[it->second].unappliedRedactMarksCount += matches;
-        if (auto pit = g_page_idx.find(page); pit != g_page_idx.end()) {
-            g_docs[it->second].pagePendingMarks[pit->second] = g_page_annots[page];
+    try {
+        if (auto it = g_page_text.find(page); it != g_page_text.end()) text = it->second;
+        if (words) {
+            for (int i = 0; i < word_count; ++i)
+                if (words[i]) matches += count_occurrences(text, words[i], case_sensitive != 0);
         }
+        g_page_annots[page] += matches;
+        if (match_count) *match_count = matches;
+        if (auto it = g_page_doc.find(page); it != g_page_doc.end()) {
+            g_docs[it->second].unappliedRedactMarksCount += matches;
+            if (auto pit = g_page_idx.find(page); pit != g_page_idx.end()) {
+                g_docs[it->second].pagePendingMarks[pit->second] = g_page_annots[page];
+            }
+        }
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
     }
-    return JPDFIUM_OK;
 }
 
 int32_t jpdfium_annot_count_redacts(int64_t page, int32_t* count) noexcept {
@@ -1382,12 +1401,16 @@ int32_t jpdfium_doc_set_sanitize_on_save(int64_t doc, int32_t enable) noexcept {
 }
 
 int32_t jpdfium_doc_save_incremental(int64_t handle, uint8_t** data, int64_t* len) noexcept {
-    auto it = g_docs.find(handle);
-    if (it != g_docs.end()) {
-        if (it->second.hasMutatedRedaction) return JPDFIUM_ERR_REDACTED_SAVE;
-        if (it->second.unappliedMarks() > 0) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
+    try {
+        auto it = g_docs.find(handle);
+        if (it != g_docs.end()) {
+            if (it->second.hasMutatedRedaction) return JPDFIUM_ERR_REDACTED_SAVE;
+            if (it->second.unappliedMarks() > 0) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
+        }
+        return jpdfium_doc_save_bytes(handle, data, len);
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
     }
-    return jpdfium_doc_save_bytes(handle, data, len);
 }
 
 static uint64_t g_stub_raw_doc = 0;
@@ -1448,31 +1471,6 @@ int32_t jpdfium_rust_svg_to_rgba(const uint8_t*, int64_t, int32_t width, int32_t
 int32_t jpdfium_rust_encode_cmyk_jpeg(const uint8_t*, int64_t, int32_t, int32_t, int32_t,
                                       uint8_t** out_ptr, int64_t* out_len) {
     return fail_native_bytes(out_ptr, out_len);
-}
-
-int32_t jpdfium_rust_encode_jpeg(const uint8_t*, int64_t, int32_t, int32_t, int32_t, int32_t,
-                                 uint8_t** out_ptr, int64_t* out_len) {
-    return fail_native_bytes(out_ptr, out_len);
-}
-
-int32_t jpdfium_rust_encode_jpeg_ex(const uint8_t*, int64_t, int32_t, int32_t, int32_t, int32_t,
-                                    int32_t, uint8_t** out_ptr, int64_t* out_len) {
-    return fail_native_bytes(out_ptr, out_len);
-}
-
-int32_t jpdfium_rust_encode_ccitt_g4(const uint8_t*, int64_t, int32_t, int32_t, int32_t,
-                                     uint8_t** out_ptr, int64_t* out_len) {
-    return fail_native_bytes(out_ptr, out_len);
-}
-
-int32_t jpdfium_rust_encode_jbig2(const uint8_t*, int64_t, int32_t, int32_t, int32_t,
-                                  uint8_t** page_out, int64_t* page_len, uint8_t** globals_out,
-                                  int64_t* globals_len) {
-    if (page_out) *page_out = nullptr;
-    if (page_len) *page_len = 0;
-    if (globals_out) *globals_out = nullptr;
-    if (globals_len) *globals_len = 0;
-    return JPDFIUM_ERR_NATIVE;
 }
 
 void jpdfium_rust_free(uint8_t* p) {
@@ -1788,12 +1786,6 @@ int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_t count, const 
     return 0;
 }
 
-int32_t jpdfium_qpdf_extract_ranges_files(const char* /*in_path*/, const int32_t* /*firstPages*/,
-                                          const int32_t* /*lastPages*/, int32_t /*rangeCount*/,
-                                          const char* const* /*out_paths*/) {
-    return -1;
-}
-
 int32_t jpdfium_qpdf_extract_pages_file(const char* in_path, const int32_t* /*pageIndices*/,
                                         int32_t pageCount, const char* out_path) {
     if (!in_path || !*in_path || !out_path || !*out_path || pageCount <= 0) return -1;
@@ -1936,20 +1928,8 @@ int32_t jpdfium_color_pdfx_file(const char*, const char*, const uint8_t*, int64_
     return JPDFIUM_ERR_NOT_FOUND;
 }
 
-int32_t jpdfium_pdfx_prepare_bytes(const uint8_t*, int64_t, int32_t, const uint8_t*, int32_t,
-                                   int32_t, int32_t, uint8_t** output, int64_t* output_len, char*,
-                                   int32_t) {
-    (void)fail_native_bytes(output, output_len);
-    return JPDFIUM_ERR_NOT_FOUND;
-}
-
-int32_t jpdfium_pdfx_prepare_file(const char*, const char*, int32_t, const uint8_t*, int32_t,
-                                  int32_t, int32_t, char*, int32_t) {
-    return JPDFIUM_ERR_NOT_FOUND;
-}
-
 int32_t jpdfium_import_n_pages_to_one(void*, float, float, int32_t, int32_t, uint8_t** output,
-                                      int64_t* outputLen) {
+                                      int64_t* outputLen) JPDFIUM_NOEXCEPT {
     constexpr std::string_view stub = "%PDF-1.4 stub n-up";
     if (!output || !outputLen) return JPDFIUM_ERR_INVALID;
     *outputLen = static_cast<int64_t>(stub.size());

@@ -7,8 +7,6 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    cooldown:
-      default-days: 7
     open-pull-requests-limit: 10
     groups:
       gradle-dependencies:
@@ -19,8 +17,6 @@ updates:
     directory: "/native/rust"
     schedule:
       interval: "weekly"
-    cooldown:
-      default-days: 7
     open-pull-requests-limit: 10
     groups:
       cargo-dependencies:
@@ -31,8 +27,6 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    cooldown:
-      default-days: 7
     open-pull-requests-limit: 10
     groups:
       github-actions:

@@ -11,7 +11,7 @@ import java.util.List;
 /**
  * SAMPLE 58 - Document Analytics.
  *
- * <p>Demonstrates document statistics including text metrics,
+ * <p>Demonstrates comprehensive document statistics including text metrics,
  * image counts, font usage, annotations, and more.
  *
  * <h3>Streaming &amp; Parallel Guidance (HIGH benefit)</h3>
@@ -22,9 +22,11 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         Map<String, Object> pageStats = new HashMap<>();
- *         try (PdfPage page = doc.page(pageIndex)) {
- *             pageStats.put("annotations", page.annotations().size());
- *             pageStats.put("size", page.size());
+ *         synchronized (PdfPipeline.PDFIUM_LOCK) {
+ *             try (PdfPage page = doc.page(pageIndex)) {
+ *                 pageStats.put("annotations", page.annotations().size());
+ *                 pageStats.put("size", page.size());
+ *             }
  *         }
  *         stats.put(pageIndex, pageStats); // aggregation in parallel
  *     });

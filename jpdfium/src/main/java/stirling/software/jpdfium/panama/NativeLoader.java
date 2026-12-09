@@ -7,7 +7,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.net.MalformedURLException;
 import java.net.URL;
@@ -24,9 +23,6 @@ import org.tukaani.xz.XZInputStream;
 public final class NativeLoader {
 
     private static volatile boolean loaded = false;
-    private static volatile Path loadedDirectory;
-    // Set once a prepared PDFium copy is loaded; it stays mapped even if the bridge then fails.
-    private static boolean preparedPdfiumLoaded;
 
     /**
      * Classpath for a Maven-downloaded natives jar. Consulted only when the
@@ -287,10 +283,31 @@ public final class NativeLoader {
                 }
             }
 
-            // A single library bundles pdfium and every dependency, so the
-            // bridge is the only thing the linker has to resolve.
-            if (!isSingleLibrary(libs, bridgeName)) {
-                loadLegacyDependencies(tmpDir, libs, pdfiumName, bridgeName);
+            // On Linux/macOS, RUNPATH=$ORIGIN in pdfium.so/.dylib makes the
+            // dynamic linker find its sibling component libs in the same dir.
+            // Windows has no equivalent - LoadLibrary doesn't search the
+            // loaded DLL's own directory. So pre-load every dependency by
+            // absolute path here. Once a DLL is loaded by name, subsequent
+            // references by name (from pdfium.dll's import table) resolve
+            // against the already-loaded module instead of re-searching disk.
+            //
+            // Multi-pass: deps have their own inter-dependencies and we don't
+            // know the topological order at runtime. Keep retrying failed
+            // loads until either all succeed or a pass makes no progress.
+            // Pre-load bundled dependencies in tmpDir before loading pdfium and bridge.
+            // On Windows this ensures LoadLibrary finds sibling DLLs.
+            // On Linux/macOS, RUNPATH=$ORIGIN / @loader_path resolves sibling dependencies
+            // hermetically; preloading via System.load causes host symbol collisions (e.g. ICU).
+            boolean isWindows =
+                    System.getProperty("os.name").toLowerCase().contains("win");
+            if (isWindows && !libs.isEmpty()) {
+                preloadDependencies(tmpDir, libs, pdfiumName, bridgeName);
+            }
+
+            // Order matters: pdfium first so the bridge resolves against it.
+            Path pdfiumPath = tmpDir.resolve(pdfiumName);
+            if (Files.exists(pdfiumPath)) {
+                System.load(pdfiumPath.toAbsolutePath().toString());
             }
 
             Path bridge = tmpDir.resolve(bridgeName);
@@ -299,88 +316,8 @@ public final class NativeLoader {
             }
             System.load(bridge.toAbsolutePath().toString());
             verifyBridgeAbi();
-            loadedDirectory = tmpDir.toAbsolutePath();
         } catch (IOException e) {
             throw new NativeLoadException("Failed to extract native library", e);
-        }
-    }
-
-    /**
-     * Directory the natives were loaded from in this class loader, or null when they came
-     * from {@code System.loadLibrary} and so have no directory of their own. Loads them first.
-     */
-    public static Path loadedDirectory() {
-        ensureLoaded();
-        return loadedDirectory;
-    }
-
-    /**
-     * Loads this class loader's natives from a prepared PDFium and bridge pair instead of the
-     * classpath. For {@code PdfiumInstancePool}: the pair must carry library names no other
-     * loaded copy uses, or the bridge binds to that copy's PDFium.
-     *
-     * @throws IllegalStateException if natives, or an earlier prepared PDFium, are already
-     *     loaded in this class loader
-     */
-    public static synchronized void loadPrepared(Path pdfium, Path bridge) {
-        if (loaded || preparedPdfiumLoaded) {
-            throw new IllegalStateException("PDFium natives are already loaded in this class loader");
-        }
-        try {
-            System.load(pdfium.toAbsolutePath().toString());
-            preparedPdfiumLoaded = true;
-            System.load(bridge.toAbsolutePath().toString());
-            // The ABI check initialises JpdfiumLib, which calls ensureLoaded(); marked loaded
-            // first, that call returns instead of loading the classpath natives as well.
-            loadedDirectory = bridge.toAbsolutePath().getParent();
-            loaded = true;
-            verifyBridgeAbi();
-        } catch (Throwable t) {
-            loaded = false;
-            loadError = t;
-            throw (t instanceof NativeLoadException nle) ? nle
-                    : new NativeLoadException("Failed to load prepared native library", t);
-        }
-    }
-
-    /**
-     * Address this class loader's bindings resolve {@code symbol} to, or 0 if they do not. Lets a
-     * caller check which loaded copy of PDFium a class loader is bound to.
-     */
-    public static long boundAddress(String symbol) {
-        ensureLoaded();
-        return SymbolLookup.loaderLookup().find(symbol).map(MemorySegment::address).orElse(0L);
-    }
-
-    /** File name of a native library on this platform, e.g. {@code libpdfium.so}. */
-    public static String libraryFileName(String lib) {
-        return nativeFilename(lib);
-    }
-
-
-    static boolean isSingleLibrary(List<String> libs, String bridgeName) {
-        return libs.size() == 1 && libs.getFirst().equals(bridgeName);
-    }
-
-    /**
-     * Loads the component layout used while a platform has no single library.
-     *
-     * <p>On Linux/macOS, RUNPATH=$ORIGIN in pdfium.so/.dylib makes the dynamic
-     * linker find its sibling component libs in the same dir. Windows has no
-     * equivalent - LoadLibrary doesn't search the loaded DLL's own directory, so
-     * every dependency is pre-loaded by absolute path. On Linux/macOS preloading
-     * via System.load causes host symbol collisions (e.g. ICU), so only pdfium
-     * is loaded and RUNPATH/@loader_path resolves the rest.
-     */
-    private static void loadLegacyDependencies(
-            Path tmpDir, List<String> libs, String pdfiumName, String bridgeName) {
-        boolean isWindows = System.getProperty("os.name").toLowerCase().contains("win");
-        if (isWindows && !libs.isEmpty()) {
-            preloadDependencies(tmpDir, libs, pdfiumName, bridgeName);
-        }
-        Path pdfiumPath = tmpDir.resolve(pdfiumName);
-        if (Files.exists(pdfiumPath)) {
-            System.load(pdfiumPath.toAbsolutePath().toString());
         }
     }
 
@@ -484,7 +421,7 @@ public final class NativeLoader {
             }
             if (failed.size() == remaining.size()) {
                 // No progress this pass - remaining libs likely depend on
-                // something not in the manifest (e.g. a system DLL that cannot
+                // something not in the manifest (e.g. a system DLL we can't
                 // help with). Let pdfium/bridge load surface the real error if any.
                 break;
             }

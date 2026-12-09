@@ -11,6 +11,9 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
     repositories {
+        // The xz runtime is vendored for buildSrc and CI resilience; keep the
+        // published POM coordinate so consumers resolve it normally.
+        flatDir { dirs("buildSrc/libs") }
         mavenCentral()
         google()
     }
@@ -20,9 +23,7 @@ rootProject.name = "JPDFium"
 
 include(
     "jpdfium",
-    "jpdfium-fonts",
     "jpdfium-bom",
-    "jpdfium-fuzz",
     "jpdfium-spring",
     "jpdfium-vips",
     "jpdfium-natives:jpdfium-natives-linux-x64",

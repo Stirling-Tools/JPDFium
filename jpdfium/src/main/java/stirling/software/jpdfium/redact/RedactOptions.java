@@ -165,8 +165,8 @@ public final class RedactOptions {
         private boolean wholeWord;
         private boolean removeContent = true;
         private boolean caseSensitive;
-        private boolean sanitizeStructure;
-        private boolean flatten;
+        private boolean sanitizeStructure = false;
+        private boolean flatten = false;
 
         private boolean convertToImage;
         private int imageDpi = 150;
@@ -238,76 +238,43 @@ public final class RedactOptions {
         }
 
         /** If true, remove underlying PDF objects; if false, only paint over (default: true). */
-        public Builder removeContent(boolean v) {
-            this.removeContent = v;
-            return this;
-        }
+        public Builder removeContent(boolean v) { this.removeContent = v; return this; }
 
         /** If true, match case-sensitively; if false, ignore case (default: false). */
-        public Builder caseSensitive(boolean v) {
-            this.caseSensitive = v;
-            return this;
-        }
+        public Builder caseSensitive(boolean v) { this.caseSensitive = v; return this; }
 
         /** If true, scrub structure/JS copies and metadata in post-sanitize (opt-in, default: false). */
-        public Builder sanitizeStructure(boolean v) {
-            this.sanitizeStructure = v;
-            return this;
-        }
+        public Builder sanitizeStructure(boolean v) { this.sanitizeStructure = v; return this; }
 
         /** Alias for {@link #sanitizeStructure(boolean)}. */
-        public Builder sanitize(boolean v) {
-            this.sanitizeStructure = v;
-            return this;
-        }
+        public Builder sanitize(boolean v) { this.sanitizeStructure = v; return this; }
 
         /** If true, flatten annotations/form fields into the page content (opt-in, default: false). */
-        public Builder flatten(boolean v) {
-            this.flatten = v;
-            return this;
-        }
+        public Builder flatten(boolean v) { this.flatten = v; return this; }
 
 
 
         /** Convert each page to an image after redaction (most secure, default: false). */
-        public Builder convertToImage(boolean v) {
-            this.convertToImage = v;
-            return this;
-        }
+        public Builder convertToImage(boolean v) { this.convertToImage = v; return this; }
 
         /** DPI for image conversion (default: 150). Only used if convertToImage is true. */
-        public Builder imageDpi(int dpi) {
-            this.imageDpi = dpi;
-            return this;
-        }
+        public Builder imageDpi(int dpi) { this.imageDpi = dpi; return this; }
 
 
 
         /** If true, use incremental save (default: false). */
-        public Builder incrementalSave(boolean v) {
-            this.incrementalSave = v;
-            return this;
-        }
+        public Builder incrementalSave(boolean v) { this.incrementalSave = v; return this; }
 
 
 
         /** Run the font normalization pipeline before redaction (default: false). */
-        public Builder normalizeFonts(boolean v) {
-            this.normalizeFonts = v;
-            return this;
-        }
+        public Builder normalizeFonts(boolean v) { this.normalizeFonts = v; return this; }
 
         /** Fix broken /ToUnicode maps (default: true, only used if normalizeFonts is true). */
-        public Builder fixToUnicode(boolean v) {
-            this.fixToUnicode = v;
-            return this;
-        }
+        public Builder fixToUnicode(boolean v) { this.fixToUnicode = v; return this; }
 
         /** Repair /W glyph widths (default: true, only used if normalizeFonts is true). */
-        public Builder repairWidths(boolean v) {
-            this.repairWidths = v;
-            return this;
-        }
+        public Builder repairWidths(boolean v) { this.repairWidths = v; return this; }
 
 
 
@@ -323,10 +290,7 @@ public final class RedactOptions {
         }
 
         /** Enable Luhn checksum validation for credit card patterns (default: true). */
-        public Builder luhnValidation(boolean v) {
-            this.luhnValidation = v;
-            return this;
-        }
+        public Builder luhnValidation(boolean v) { this.luhnValidation = v; return this; }
 
 
 
@@ -345,42 +309,24 @@ public final class RedactOptions {
 
 
         /** Enable HarfBuzz-aware glyph-level redaction (default: false). */
-        public Builder glyphAware(boolean v) {
-            this.glyphAware = v;
-            return this;
-        }
+        public Builder glyphAware(boolean v) { this.glyphAware = v; return this; }
 
         /** Ligature-aware shaping (default: true, only used if glyphAware is true). */
-        public Builder ligatureAware(boolean v) {
-            this.ligatureAware = v;
-            return this;
-        }
+        public Builder ligatureAware(boolean v) { this.ligatureAware = v; return this; }
 
         /** BiDi-aware layout (default: true, only used if glyphAware is true). */
-        public Builder bidiAware(boolean v) {
-            this.bidiAware = v;
-            return this;
-        }
+        public Builder bidiAware(boolean v) { this.bidiAware = v; return this; }
 
         /** Grapheme-safe cluster boundaries (default: true, only used if glyphAware is true). */
-        public Builder graphemeSafe(boolean v) {
-            this.graphemeSafe = v;
-            return this;
-        }
+        public Builder graphemeSafe(boolean v) { this.graphemeSafe = v; return this; }
 
 
 
         /** Redact matching words/patterns from XMP and /Info metadata (default: false). */
-        public Builder redactMetadata(boolean v) {
-            this.redactMetadata = v;
-            return this;
-        }
+        public Builder redactMetadata(boolean v) { this.redactMetadata = v; return this; }
 
         /** Strip ALL metadata (overrides redactMetadata, default: false). */
-        public Builder stripAllMetadata(boolean v) {
-            this.stripAllMetadata = v;
-            return this;
-        }
+        public Builder stripAllMetadata(boolean v) { this.stripAllMetadata = v; return this; }
 
         /** Strip specific metadata keys from XMP and /Info. */
         public Builder stripMetadataKeys(String... keys) {
@@ -391,16 +337,10 @@ public final class RedactOptions {
 
 
         /** Enable semantic coreference expansion (default: false). */
-        public Builder semanticRedact(boolean v) {
-            this.semanticRedact = v;
-            return this;
-        }
+        public Builder semanticRedact(boolean v) { this.semanticRedact = v; return this; }
 
         /** Coreference window size in sentences (default: 2). */
-        public Builder coreferenceWindow(int n) {
-            this.coreferenceWindow = n;
-            return this;
-        }
+        public Builder coreferenceWindow(int n) { this.coreferenceWindow = n; return this; }
 
         /** Add pronouns for coreference resolution. */
         public Builder addCoreferencePronouns(String... pronouns) {
@@ -409,10 +349,7 @@ public final class RedactOptions {
         }
 
         /** Set processing mode for batch operations (streaming, parallel, or both). */
-        public Builder processingMode(ProcessingMode mode) {
-            this.processingMode = mode;
-            return this;
-        }
+        public Builder processingMode(ProcessingMode mode) { this.processingMode = mode; return this; }
 
         public RedactOptions build() {
             boolean hasContentOp = !words.isEmpty() || !piiPatterns.isEmpty() || !entities.isEmpty();

@@ -19,8 +19,8 @@ import java.util.List;
  * {@code @Tag("corpus")} and guarded with {@code @EnabledIfSystemProperty} so they are skipped
  * in offline CI environments.
  * <p>
- * Sources: Mozilla pdf.js test suite and pdfcpu samples - both Apache-2.0,
- * both stable, no authentication required.
+ * Sources: Mozilla pdf.js test suite (public domain test files) and pdfcpu samples
+ * (Apache-2.0) - both stable, no authentication required.
  */
 public final class PdfCorpus {
 
@@ -799,47 +799,47 @@ public final class PdfCorpus {
     public static List<Path> download() throws IOException, InterruptedException {
         Files.createDirectories(CACHE_DIR);
 
-        try (HttpClient client = HttpClient.newBuilder()
+        HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NORMAL)
-                .build()) {
-            List<Path> result = new ArrayList<>();
-            List<String> failures = new ArrayList<>();
+                .build();
 
-            for (Entry entry : ENTRIES) {
-                Path dest = CACHE_DIR.resolve(entry.name());
+        List<Path> result = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
 
-                if (Files.exists(dest) && Files.size(dest) > 0) {
-                    result.add(dest);
+        for (Entry entry : ENTRIES) {
+            Path dest = CACHE_DIR.resolve(entry.name());
+
+            if (Files.exists(dest) && Files.size(dest) > 0) {
+                result.add(dest);
+                continue;
+            }
+
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(entry.url()))
+                    .timeout(TIMEOUT)
+                    .build();
+
+            try {
+                HttpResponse<Path> resp = client.send(req, HttpResponse.BodyHandlers.ofFile(dest));
+                if (resp.statusCode() != 200) {
+                    Files.deleteIfExists(dest);
+                    failures.add(entry.name() + " (HTTP " + resp.statusCode() + ")");
                     continue;
                 }
-
-                HttpRequest req = HttpRequest.newBuilder()
-                        .uri(URI.create(entry.url()))
-                        .timeout(TIMEOUT)
-                        .build();
-
-                try {
-                    HttpResponse<Path> resp = client.send(req, HttpResponse.BodyHandlers.ofFile(dest));
-                    if (resp.statusCode() != 200) {
-                        Files.deleteIfExists(dest);
-                        failures.add(entry.name() + " (HTTP " + resp.statusCode() + ")");
-                        continue;
-                    }
-                    result.add(dest);
-                } catch (IOException e) {
-                    Files.deleteIfExists(dest);
-                    failures.add(entry.name() + " (" + e.getMessage() + ")");
-                }
+                result.add(dest);
+            } catch (IOException e) {
+                Files.deleteIfExists(dest);
+                failures.add(entry.name() + " (" + e.getMessage() + ")");
             }
-
-            if (!failures.isEmpty()) {
-                System.err.println("[PdfCorpus] WARNING: failed to download " + failures.size()
-                        + " PDFs: " + failures);
-            }
-
-            return result;
         }
+
+        if (!failures.isEmpty()) {
+            System.err.println("[PdfCorpus] WARNING: failed to download " + failures.size()
+                    + " PDFs: " + failures);
+        }
+
+        return result;
     }
 
     /**
@@ -863,8 +863,7 @@ public final class PdfCorpus {
      *
      * @param pdfs list of PDF paths to analyze
      */
-    public static void analyze(List<Path> pdfs) {
-        System.out.printf("%n=== PdfCorpus Analysis: %d PDFs ===%n", pdfs.size());
+    public static void analyze(List<Path> pdfs) {        System.out.printf("%n=== PdfCorpus Analysis: %d PDFs ===%n", pdfs.size());
         long totalBytes = 0;
         int totalPages = 0;
 

@@ -305,14 +305,14 @@ class ImageCodecRedactTest {
     }
 
     private static byte[] deflate(byte[] data) {
-        try (Deflater deflater = new Deflater()) {
-            deflater.setInput(data);
-            deflater.finish();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            while (!deflater.finished()) out.write(buf, 0, deflater.deflate(buf));
-            return out.toByteArray();
-        }
+        Deflater deflater = new Deflater();
+        deflater.setInput(data);
+        deflater.finish();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        while (!deflater.finished()) out.write(buf, 0, deflater.deflate(buf));
+        deflater.end();
+        return out.toByteArray();
     }
 
     private static byte[] latin1(String s) {
@@ -424,20 +424,21 @@ class ImageCodecRedactTest {
     }
 
     private static byte[] inflate(byte[] data) {
-        try (Inflater inflater = new Inflater()) {
-            inflater.setInput(data);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            try {
-                while (!inflater.finished()) {
-                    int n = inflater.inflate(buf);
-                    if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) break;
-                    out.write(buf, 0, n);
-                }
-                return out.toByteArray();
-            } catch (DataFormatException e) {
-                return null;
+        Inflater inflater = new Inflater();
+        inflater.setInput(data);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        try {
+            while (!inflater.finished()) {
+                int n = inflater.inflate(buf);
+                if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) break;
+                out.write(buf, 0, n);
             }
+            return out.toByteArray();
+        } catch (DataFormatException e) {
+            return null;
+        } finally {
+            inflater.end();
         }
     }
 

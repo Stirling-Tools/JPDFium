@@ -15,7 +15,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Locale;
 
 /**
  * SAMPLE 59 - Form Filling.
@@ -47,7 +46,7 @@ public class S59_FormFill {
         List<Path> allInputs = SampleBase.inputPdfs(args);
         List<Path> formPdfs = allInputs.stream()
                 .filter(p -> {
-                    String n = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                    String n = p.getFileName().toString().toLowerCase();
                     return n.contains("form") || n.contains("irs");
                 })
                 .toList();
@@ -212,7 +211,7 @@ public class S59_FormFill {
             if (f.readOnly()) continue;
             switch (f.type()) {
                 case TEXT -> {
-                    String label = f.name().isEmpty() ? "FIELD" : f.name().toUpperCase(Locale.ROOT);
+                    String label = f.name().isEmpty() ? "FIELD" : f.name().toUpperCase();
                     map.put(f.name(), "*** " + label + " JPDFIUM-2026 ***");
                 }
                 case CHECKBOX -> map.put(f.name(), "Yes");

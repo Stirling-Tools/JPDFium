@@ -23,6 +23,3 @@ leak:LoadPageByValidatedIndex
 leak:fpdf_view.cpp
 leak:CFX_Font
 leak:font_metrics
-
-leak:libpdfium
-leak:libpdfium.so

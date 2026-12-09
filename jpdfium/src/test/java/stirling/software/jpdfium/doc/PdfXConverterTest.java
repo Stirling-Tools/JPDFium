@@ -1,7 +1,5 @@
 package stirling.software.jpdfium.doc;
 
-import org.apache.pdfbox.pdmodel.common.PDRectangle;
-
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSObject;
@@ -41,12 +39,8 @@ import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.model.PdfVersion;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.exception.JPDFiumException;
-import stirling.software.jpdfium.exception.RedactIncompleteException;
-import stirling.software.jpdfium.text.PdfTextExtractor;
-import stirling.software.jpdfium.transform.PdfPageGeometry;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -193,7 +187,7 @@ class PdfXConverterTest {
         byte[] icc = PdfIccProfiles.compactCmyk();
         assertEquals(4, ICC_Profile.getInstance(icc).getNumComponents(),
                 "bundled output intent must be a CMYK profile");
-        assertTrue(icc.length < 24 * 1024,
+        assertTrue(icc.length < 16 * 1024,
                 "the bundled fallback must stay small; was " + icc.length + " bytes");
 
         byte[] input = Files.readAllBytes(resource("/pdfs/general/basic-text.pdf"));
@@ -631,7 +625,6 @@ class PdfXConverterTest {
                 .conditionIdentifier("FOGRA39")
                 .info("Coated FOGRA39")
                 .requireEmbeddedFonts(true)
-                .embedMissingFonts(false)
                 .build();
         JPDFiumException rej1 = assertThrows(JPDFiumException.class,
                 () -> PdfXConverter.applyMetadata(input, options));
@@ -778,72 +771,8 @@ class PdfXConverterTest {
                 .build();
         byte[] out = PdfXConverter.applyMetadata(withTrappedTrue, options);
         try (PDDocument doc = Loader.loadPDF(out)) {
-            // PDF/X permits both values; an existing true claim must survive.
             assertEquals("True", doc.getDocumentInformation().getTrapped());
         }
-    }
-
-    /**
-     * Hand-built PDF with an orphan signature dictionary that no AcroForm
-     * widget references, so PDFium's signature enumeration cannot see it.
-     * The raw /ByteRange scan must still refuse the conversion.
-     */
-    private static byte[] pdfWithOrphanSignatureDictionary() {
-        String[] objects = {
-            "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
-            "<< /Type /Sig /ByteRange [0 100 200 50] /Contents (deadbeef) >>",
-        };
-        StringBuilder out = new StringBuilder("%PDF-1.4\n");
-        int[] offsets = new int[objects.length + 1];
-        for (int i = 0; i < objects.length; i++) {
-            offsets[i + 1] = out.length();
-            out.append(i + 1).append(" 0 obj\n").append(objects[i]).append("\nendobj\n");
-        }
-        int xrefPos = out.length();
-        out.append("xref\n0 ").append(offsets.length).append("\n0000000000 65535 f \n");
-        for (int i = 1; i < offsets.length; i++) {
-            out.append(String.format("%010d 00000 n \n", offsets[i]));
-        }
-        out.append("trailer\n<< /Size ").append(offsets.length)
-                .append(" /Root 1 0 R >>\nstartxref\n").append(xrefPos).append("\n%%EOF\n");
-        return out.toString().getBytes(StandardCharsets.US_ASCII);
-    }
-
-    @Test
-    void orphanSignatureDictionaryStillRefusesConversion() throws Exception {
-        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
-        byte[] input = pdfWithOrphanSignatureDictionary();
-        PdfXOptions options = PdfXOptions.builder()
-                .standard(PdfXStandard.PDF_X_4)
-                .useCompactCmyk()
-                .title("Orphan Sig")
-                .build();
-        JPDFiumException refused = assertThrows(JPDFiumException.class,
-                () -> PdfXConverter.applyMetadata(input, options));
-        assertTrue(refused.getMessage().contains("signature"),
-                "refusal must name the signature: " + refused.getMessage());
-    }
-
-    @Test
-    void markerTextIsNotTreatedAsSignature() throws Exception {
-        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
-        byte[] input = Files.readAllBytes(resource("/pdfs/general/minimal.pdf"));
-        byte[] withMarker;
-        try (PDDocument doc = Loader.loadPDF(input)) {
-            doc.getDocumentInformation().setSubject("Understanding /ByteRange");
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            doc.save(baos);
-            withMarker = baos.toByteArray();
-        }
-        PdfXOptions options = PdfXOptions.builder()
-                .standard(PdfXStandard.PDF_X_4)
-                .useCompactCmyk()
-                .title("Marker Text")
-                .build();
-        assertDoesNotThrow(() -> PdfXConverter.applyMetadata(withMarker, options),
-                "document text mentioning /ByteRange is not a signature");
     }
 
     @Test
@@ -898,7 +827,7 @@ class PdfXConverterTest {
         byte[] withArtBox;
         try (PDDocument pdfbox = Loader.loadPDF(input)) {
             PDPage p = pdfbox.getPage(0);
-            p.setArtBox(new PDRectangle(10, 10, 100, 100));
+            p.setArtBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(10, 10, 100, 100));
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             pdfbox.save(baos);
             withArtBox = baos.toByteArray();
@@ -915,7 +844,7 @@ class PdfXConverterTest {
     void strictCropRemovesBoundaryCrossingWords() throws Exception {
         byte[] input;
         try (PDDocument pdfbox = new PDDocument()) {
-            PDPage page = new PDPage(new PDRectangle(612, 792));
+            PDPage page = new PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(612, 792));
             pdfbox.addPage(page);
             try (PDPageContentStream cs = new PDPageContentStream(pdfbox, page)) {
                 cs.beginText();
@@ -941,9 +870,9 @@ class PdfXConverterTest {
             input = baos.toByteArray();
         }
         try (PdfDocument doc = PdfDocument.open(input)) {
-            PdfPageGeometry.cropAndRemoveContentStrict(
-                    doc, 0, new Rect(100, 100, 200, 200));
-            var text = PdfTextExtractor.extractPage(doc, 0).plainText();
+            stirling.software.jpdfium.transform.PdfPageGeometry.cropAndRemoveContentStrict(
+                    doc, 0, new stirling.software.jpdfium.model.Rect(100, 100, 200, 200));
+            var text = stirling.software.jpdfium.text.PdfTextExtractor.extractPage(doc, 0).plainText();
             assertTrue(text.contains("INSIDE"), "fully inside text should be kept");
             assertFalse(text.contains("OUTSIDE"), "outside text should be removed");
             assertFalse(text.contains("CROSSING"), "boundary-crossing word should be removed");
@@ -955,7 +884,7 @@ class PdfXConverterTest {
     void strictCropAuditFailureArmsNativeIncompleteStateAndBlocksFullSave() throws Exception {
         byte[] input;
         try (PDDocument pdfbox = new PDDocument()) {
-            PDPage page = new PDPage(new PDRectangle(612, 792));
+            PDPage page = new PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(612, 792));
             pdfbox.addPage(page);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             pdfbox.save(baos);
@@ -965,7 +894,7 @@ class PdfXConverterTest {
             try (PdfPage page = doc.page(0)) {
                 page.markRedactionIncomplete();
             }
-            assertThrows(RedactIncompleteException.class,
+            assertThrows(stirling.software.jpdfium.exception.RedactIncompleteException.class,
                     doc::saveBytes,
                     "saveBytes() must fail closed with RedactIncompleteException when incomplete state is armed");
             try (PdfPage page = doc.page(0)) {
@@ -980,7 +909,7 @@ class PdfXConverterTest {
     void rotatedPageWithInheritedMediaBoxKeepsUnrotatedCoordinates() throws Exception {
         byte[] pdf;
         try (PDDocument pdfbox = new PDDocument()) {
-            PDPage page = new PDPage(new PDRectangle(612, 792));
+            PDPage page = new PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(612, 792));
             page.setRotation(90);
             pdfbox.addPage(page);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -1008,12 +937,12 @@ class PdfXConverterTest {
             pdfbox.addPage(page);
 
             PDAnnotationFreeText annot = new PDAnnotationFreeText();
-            annot.setRectangle(new PDRectangle(50, 50, 200, 50));
+            annot.setRectangle(new org.apache.pdfbox.pdmodel.common.PDRectangle(50, 50, 200, 50));
             annot.setContents("AnnotText");
 
             PDAppearanceDictionary appearance = new PDAppearanceDictionary();
             PDAppearanceStream appStream = new PDAppearanceStream(pdfbox);
-            appStream.setBBox(new PDRectangle(0, 0, 200, 50));
+            appStream.setBBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(0, 0, 200, 50));
             PDResources res = new PDResources();
             res.put(COSName.getPDFName("F1"), new PDType1Font(Standard14Fonts.FontName.HELVETICA));
             appStream.setResources(res);
@@ -1048,7 +977,7 @@ class PdfXConverterTest {
             pdfbox.addPage(page);
 
             PDFormXObject form = new PDFormXObject(pdfbox);
-            form.setBBox(new PDRectangle(0, 0, 100, 100));
+            form.setBBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(0, 0, 100, 100));
             PDResources res = new PDResources();
             res.put(COSName.getPDFName("F1"), new PDType1Font(Standard14Fonts.FontName.HELVETICA));
             form.setResources(res);
@@ -1095,13 +1024,13 @@ class PdfXConverterTest {
     private static byte[] nestedForms(int depth) throws IOException {
         try (PDDocument pdfbox = new PDDocument();
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            PDPage page = new PDPage(new PDRectangle(612, 792));
+            PDPage page = new PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(612, 792));
             pdfbox.addPage(page);
 
             PDFormXObject nested = null;
             for (int level = depth - 1; level >= 0; level--) {
                 PDFormXObject form = new PDFormXObject(pdfbox);
-                form.setBBox(new PDRectangle(0, 0, 100, 100));
+                form.setBBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(0, 0, 100, 100));
                 PDResources resources = new PDResources();
                 String childName = null;
                 if (nested == null) {

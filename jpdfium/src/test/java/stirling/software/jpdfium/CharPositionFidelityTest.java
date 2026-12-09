@@ -74,7 +74,7 @@ class CharPositionFidelityTest {
 
         // For every char in the after list, find the nearest matching char in the before
         // list (same unicode, within search radius) and verify the position matches within
-        // tolerance. The test iterates the after list so only surviving chars are checked.
+        // tolerance. We iterate the after list so we only check chars that actually survived.
         int outOfTolerance = 0;
         StringBuilder failures = new StringBuilder();
 
@@ -215,7 +215,7 @@ class CharPositionFidelityTest {
      * Parse the char-positions JSON produced by jpdfium_text_get_char_positions.
      * Format: [{"i":0,"u":72,"ox":10.1,"oy":20.2,"l":10.0,"r":18.0,"b":15.0,"t":27.0}, ...]
      * <p>
-     * Hand-parsed because the test controls this exact schema and a JSON library
+     * Hand-parsed because we control this exact schema and adding a JSON library
      * for one fixed format would be an unnecessary dependency.
      */
     static List<CharPos> parseCharPositions(String json) {

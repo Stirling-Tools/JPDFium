@@ -22,31 +22,40 @@ public final class DocBindings {
         return Symbols.downcallOptional(name, desc);
     }
 
-    private static MethodHandle downcallCritical(String name, FunctionDescriptor desc) {
-        return Symbols.downcallCritical(name, desc);
-    }
-
     public static final MethodHandle FPDF_GetMetaText = downcall("FPDF_GetMetaText",
             FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
 
     public static final MethodHandle FPDF_GetPageLabel = downcall("FPDF_GetPageLabel",
             FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
 
-    public static final MethodHandle FPDF_GetDocPermissions = downcallCritical("FPDF_GetDocPermissions",
+    public static final MethodHandle FPDF_GetDocPermissions = downcall("FPDF_GetDocPermissions",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
-    public static final MethodHandle FPDF_GetSecurityHandlerRevision = downcallCritical("FPDF_GetSecurityHandlerRevision",
+    public static final MethodHandle FPDF_GetSecurityHandlerRevision = downcall("FPDF_GetSecurityHandlerRevision",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    /** Bridge layer entry points (not PDFium symbols; no guard wrapper). */
+    public static final MethodHandle JPDFIUM_LAYER_OPEN = Symbols.downcall(
+            "jpdfium_layer_open", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+
+    public static final MethodHandle JPDFIUM_LAYER_SAVE_DELTA = Symbols.downcall(
+            "jpdfium_layer_save_delta", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS, ADDRESS));
+
+    public static final MethodHandle JPDFIUM_LAYER_MATERIALIZE = Symbols.downcall(
+            "jpdfium_layer_materialize", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
+
+    public static final MethodHandle JPDFIUM_LAYER_BASE_SHA256 = Symbols.downcall(
+            "jpdfium_layer_base_sha256", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
+
+    public static final MethodHandle JPDFIUM_LAYER_PROMOTED_OBJECT_COUNT = Symbols.downcall(
+            "jpdfium_layer_promoted_object_count",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
 
     public static final MethodHandle FPDF_GetFileIdentifier = downcall("FPDF_GetFileIdentifier",
             FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
 
-    public static final MethodHandle FPDF_GetPageCount = downcallCritical("FPDF_GetPageCount",
+    public static final MethodHandle FPDF_GetPageCount = downcall("FPDF_GetPageCount",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
-
-    /** FPDF_LoadPage(document, index) -> page; used to fail closed before N-up. */
-    public static final MethodHandle FPDF_LoadPage = downcallCritical("FPDF_LoadPage",
-            FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
 
     /** Save a raw FPDF_DOCUMENT to a caller-supplied FPDF_FILEWRITE sink (flags=0 - full save). */
     public static final MethodHandle FPDF_SaveAsCopy = downcall("FPDF_SaveAsCopy",
@@ -79,7 +88,7 @@ public final class DocBindings {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
 
     /** Check if the document catalog is tagged. Returns 1 if tagged. */
-    public static final MethodHandle FPDFCatalog_IsTagged = downcallCritical("FPDFCatalog_IsTagged",
+    public static final MethodHandle FPDFCatalog_IsTagged = downcall("FPDFCatalog_IsTagged",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
     /** Save with explicit PDF version number. */
@@ -87,7 +96,7 @@ public final class DocBindings {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
 
     /** Count named destinations. */
-    public static final MethodHandle FPDF_CountNamedDests = downcallCritical("FPDF_CountNamedDests",
+    public static final MethodHandle FPDF_CountNamedDests = downcall("FPDF_CountNamedDests",
             FunctionDescriptor.of(JAVA_LONG, ADDRESS));
 
     /** Get named destination by index. buflen is in/out. */

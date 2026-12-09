@@ -8,13 +8,11 @@
  * sanitisation; image extraction and replacement; structure trees; and
  * conversion between PDF versions.
  *
- * <p>These classes back the convenience methods on {@link PdfDocument} and can
- * also be used directly.
+ * <p>These classes back the convenience methods on {@link
+ * stirling.software.jpdfium.PdfDocument} and can also be used directly.
  *
- * @see PdfMetadata
- * @see PdfAnnotations
- * @see PdfCompressor
+ * @see stirling.software.jpdfium.doc.PdfMetadata
+ * @see stirling.software.jpdfium.doc.PdfAnnotations
+ * @see stirling.software.jpdfium.doc.PdfCompressor
  */
 package stirling.software.jpdfium.doc;
-
-import stirling.software.jpdfium.PdfDocument;

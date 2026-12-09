@@ -184,10 +184,7 @@ public final class PdfAnnotationExporter {
             MemorySegment g = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment b = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment a = arena.allocate(ValueLayout.JAVA_INT);
-            int ri = 0;
-            int gi = 0;
-            int bi = 0;
-            int ai = 255;
+            int ri = 0, gi = 0, bi = 0, ai = 255;
             try {
                 int ok = (int) AnnotationBindings.FPDFAnnot_GetColor.invokeExact(
                         annot, 0, r, g, b, a);

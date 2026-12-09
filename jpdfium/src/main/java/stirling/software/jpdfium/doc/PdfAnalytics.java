@@ -15,7 +15,7 @@ import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 
 /**
- * Document statistics and analytics.
+ * Comprehensive document statistics and analytics.
  *
  * <p>Aggregates data from text extraction, image analysis, page objects,
  * bookmarks, annotations, and metadata into a single report.
@@ -35,7 +35,7 @@ public final class PdfAnalytics {
     private PdfAnalytics() {}
 
     /**
-     * Analyze the document and return statistics.
+     * Analyze the document and return comprehensive statistics.
      *
      * @param doc the document to analyze
      * @return document statistics
@@ -92,7 +92,7 @@ public final class PdfAnalytics {
                 totalPathObjects += pcs.pathObjectCount();
 
                 // Image stats
-                ImageStats imgStats = PdfImageExtractor.stats(rawPage);
+                ImageStats imgStats = PdfImageExtractor.stats(rawDoc, rawPage);
                 totalImages += imgStats.totalImages();
                 totalImageBytes += imgStats.totalRawBytes();
                 imgStats.formatBreakdown().forEach(
@@ -157,7 +157,7 @@ public final class PdfAnalytics {
     public record FontUsage(String fontName, int charCount) {}
 
     /**
-     * Document statistics.
+     * Comprehensive document statistics.
      */
     public record DocumentStats(
             int pageCount,

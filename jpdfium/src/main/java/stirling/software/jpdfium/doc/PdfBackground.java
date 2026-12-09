@@ -77,7 +77,7 @@ public final class PdfBackground {
             }
 
             // PDFium InsertObject appends to the end (top of z-order).
-            // To place the background behind existing content, remove all
+            // To place the background behind existing content, we remove all
             // existing objects, insert the background rect first, then re-add
             // the originals on top.
 

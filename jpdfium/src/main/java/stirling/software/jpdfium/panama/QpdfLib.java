@@ -15,13 +15,16 @@ import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -36,7 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * FFM bindings for the in-process qpdf structural operations.
  * These drive the bundled qpdf library directly (no CLI subprocess).
  *
- * <strong>Concurrency:</strong> none of these methods enters the PDFium
+ * <p><strong>Concurrency:</strong> none of these methods enters the PDFium
  * domain. Every call owns a private {@link QpdfCall} confined
  * arena for all FFM argument/output storage, and the native bridge creates
  * independent {@code QPDF}/{@code QPDFWriter} instances per invocation, so
@@ -44,7 +47,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * to the domain. A single input/output path must still not be used
  * concurrently by the caller.
  *
- * File-backed variants ({@link #mergeFiles}, {@link #extractPagesToFile})
+ * <p>File-backed variants ({@link #mergeFiles}, {@link #extractPagesToFile})
  * never publish a partial destination: the native writer targets a sibling
  * staging file and the result is moved into place only after the bridge
  * reports success and the staging file validates non-empty.
@@ -108,164 +111,59 @@ public final class QpdfLib {
         return QPDF_BOUND;
     }
 
-    private static final MethodHandle EMBED_FONTS_HANDLE = Symbols.downcallOptionalUnguarded(
-            "jpdfium_qpdf_embed_fonts",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT, ADDRESS, ADDRESS, ADDRESS,
-                    JAVA_INT, ADDRESS, ADDRESS));
+    private static final MethodHandle REPLACE_FONT_STREAM_HANDLE = Symbols.downcallOptionalUnguarded(
+            "jpdfium_qpdf_replace_font_stream",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG,
+                    ADDRESS, ADDRESS));
 
-    private static final MethodHandle EMBED_FONTS_FILE_HANDLE =
-            Symbols.downcallOptionalUnguarded(
-                    "jpdfium_qpdf_embed_fonts_file",
-                    FunctionDescriptor.of(
-                            JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS,
-                            JAVA_INT));
-
-    private static final MethodHandle INSPECT_FONTS_HANDLE = Symbols.downcallOptionalUnguarded(
-            "jpdfium_qpdf_inspect_fonts",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
-
-    /** True when this native build can embed font programs. */
+    /** True when this native build exposes qpdf font-stream replacement. */
     public static boolean isFontReplacementSupported() {
-        return EMBED_FONTS_HANDLE != null;
-    }
-
-    /** True when this native build can inventory every font resource. */
-    public static boolean isFontInventorySupported() {
-        return INSPECT_FONTS_HANDLE != null;
+        return REPLACE_FONT_STREAM_HANDLE != null;
     }
 
     /**
-     * Every font dictionary in the document as a JSON array, including fonts that only appear
-     * in unused resource dictionaries or AcroForm {@code /DR}. Returns {@code null} when the
-     * native build cannot inventory fonts or the document cannot be parsed.
+     * Replace the stream behind a font descriptor matching {@code baseFont}.
+     *
+     * <p>The data must be a complete font program matching the existing font
+     * dictionary. The {@code baseFont} name matching is exact (preserving subset prefix),
+     * and the caller remains responsible for encoding, widths and ToUnicode compatibility.
+     *
+     * @return rewritten PDF bytes
+     * @throws JPDFiumException when no matching descriptor or stream was found,
+     *                          or if rewriting is refused (e.g. signed/password-protected)
      */
-    public static String inspectFonts(byte[] input) {
-        if (INSPECT_FONTS_HANDLE == null || input == null || input.length == 0) return null;
-        Semaphore held = acquireSlotOrThrow("font inspection");
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment jsonPtr = arena.allocate(ADDRESS);
-            int rc = (int) INSPECT_FONTS_HANDLE.invokeExact(
-                    arena.allocateFrom(JAVA_BYTE, input), (long) input.length, jsonPtr);
-            if (rc != 0) return null;
-            MemorySegment json = jsonPtr.get(ADDRESS, 0);
-            if (json.equals(MemorySegment.NULL)) return null;
-            try {
-                return FfmHelper.readNativeString(json);
-            } finally {
-                JpdfiumH.jpdfium_free_string(json);
-            }
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            throw new JPDFiumException("qpdf font inspection failed", t);
-        } finally {
-            releaseSlot(held);
-        }
-    }
-
-    /** Single-font form of {@link #embedFonts}, replacing the embedded program of every font named {@code baseFont}. */
     public static byte[] replaceFontStream(byte[] input, String baseFont, byte[] fontData) {
         if (input == null || input.length == 0 || baseFont == null || baseFont.isBlank()
-                || fontData == null || fontData.length == 0) {
+                || fontData == null || fontData.length == 0
+                || REPLACE_FONT_STREAM_HANDLE == null) {
             return null;
         }
-        byte[] out = embedFonts(input, Map.of(baseFont, fontData), -1);
-        if (out == null) throw new JPDFiumException("no font matching /BaseFont " + baseFont);
-        return out;
-    }
-
-    public static byte[] embedFonts(byte[] input, Map<String, byte[]> fonts, boolean onlyMissing) {
-        return embedFonts(input, fonts, onlyMissing ? 1 : 0);
-    }
-
-    private static byte[] embedFonts(byte[] input, Map<String, byte[]> fonts, int mode) {
-        if (EMBED_FONTS_HANDLE == null) throw new JPDFiumException("font embedding requires native qpdf support");
-        Semaphore held = acquireSlotOrThrow("font embedding");
+        Semaphore held = acquireSlotOrThrow("font stream replacement");
         try (QpdfCall call = new QpdfCall()) {
-            int n = fonts.size(), i = 0;
-            MemorySegment names = call.arena.allocate(ADDRESS, n), data = call.arena.allocate(ADDRESS, n);
-            MemorySegment lens = call.arena.allocate(JAVA_LONG, n);
-            for (var e : fonts.entrySet()) {
-                names.setAtIndex(ADDRESS, i, call.cString(e.getKey()));
-                data.setAtIndex(ADDRESS, i, call.copyBytes(e.getValue()));
-                lens.setAtIndex(JAVA_LONG, i++, e.getValue().length);
+            MemorySegment inputSeg = call.copyBytes(input);
+            MemorySegment nameSeg = call.cString(baseFont);
+            MemorySegment fontSeg = call.copyBytes(fontData);
+            int rc = (int) REPLACE_FONT_STREAM_HANDLE.invokeExact(
+                    inputSeg, (long) input.length, nameSeg, fontSeg, (long) fontData.length,
+                    call.outPtr, call.outLen);
+            if (rc == 0) {
+                return call.copyAndFree("qpdfReplaceFontStream");
+            } else if (rc == 1) {
+                throw new JPDFiumException("no font descriptor or program matching /BaseFont " + baseFont);
+            } else if (rc == -2) {
+                throw new JPDFiumException("cannot replace font on password-protected document");
+            } else if (rc == -3) {
+                throw new JPDFiumException("cannot replace font on signed document (/ByteRange present)");
+            } else if (rc == -4) {
+                throw new JPDFiumException("Type 1 /FontFile replacement without Length1/2/3 is unsupported");
+            } else {
+                throw new JPDFiumException("qpdf font stream replacement failed (rc=" + rc + ")");
             }
-            int rc = (int) EMBED_FONTS_HANDLE.invokeExact(call.copyBytes(input), (long) input.length, n,
-                    names, data, lens, mode, call.outPtr, call.outLen);
-            if (rc == 0) return call.copyAndFree("qpdfEmbedFonts");
-            if (rc == 1) return null;
-            throw new JPDFiumException(switch (rc) {
-                case -2 -> "cannot embed fonts in a password-protected document";
-                case -3 -> "cannot embed fonts in a signed document (/ByteRange present)";
-                case -4 -> "unusable font program for " + fonts.keySet();
-                default -> "qpdf font embedding failed (rc=" + rc + ")";
-            });
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             if (t instanceof JPDFiumException jpe) throw jpe;
-            throw new JPDFiumException("qpdf font embedding failed", t);
+            throw new JPDFiumException("qpdf font stream replacement failed", t);
         } finally {
-            releaseSlot(held);
-        }
-    }
-
-    /**
-     * File-backed {@link #embedFonts(byte[], Map, boolean)}. The PDF is read and rewritten by
-     * native qpdf; the Java heap never holds the input or output document.
-     *
-     * @return true when at least one font was embedded; false when no font matched
-     */
-    public static boolean embedFontsToFile(
-            Path input, Path output, Map<String, byte[]> fonts, boolean onlyMissing)
-            throws IOException {
-        if (EMBED_FONTS_FILE_HANDLE == null) {
-            throw new JPDFiumException("font embedding requires native qpdf support");
-        }
-        if (input == null || output == null || fonts == null || fonts.isEmpty()) return false;
-        Semaphore held = acquireSlotOrThrow("font embedding");
-        Path staging = null;
-        try (QpdfCall call = new QpdfCall();
-                OutputTransaction tx = OutputTransaction.begin(output)) {
-            int n = fonts.size();
-            int i = 0;
-            MemorySegment names = call.arena.allocate(ADDRESS, n);
-            MemorySegment data = call.arena.allocate(ADDRESS, n);
-            MemorySegment lens = call.arena.allocate(JAVA_LONG, n);
-            for (var e : fonts.entrySet()) {
-                names.setAtIndex(ADDRESS, i, call.cString(e.getKey()));
-                data.setAtIndex(ADDRESS, i, call.copyBytes(e.getValue()));
-                lens.setAtIndex(JAVA_LONG, i++, e.getValue().length);
-            }
-            staging = tx.staging();
-            int rc =
-                    (int)
-                            EMBED_FONTS_FILE_HANDLE.invokeExact(
-                                    call.cString(input.toAbsolutePath().toString()),
-                                    call.cString(staging.toAbsolutePath().toString()),
-                                    n,
-                                    names,
-                                    data,
-                                    lens,
-                                    onlyMissing ? 1 : 0);
-            if (rc == 1) return false;
-            if (rc != 0) {
-                throw new JPDFiumException(
-                        switch (rc) {
-                            case -2 -> "cannot embed fonts in a password-protected document";
-                            case -3 -> "cannot embed fonts in a signed document (/ByteRange present)";
-                            case -4 -> "unusable font program for " + fonts.keySet();
-                            default -> "qpdf font embedding failed (rc=" + rc + ")";
-                        });
-            }
-            tx.publish(SaveOptions.validated());
-            staging = null;
-            return true;
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            if (t instanceof IOException io) throw io;
-            if (t instanceof JPDFiumException jpe) throw jpe;
-            throw new JPDFiumException("qpdf file font embedding failed", t);
-        } finally {
-            deleteQuietly(staging);
             releaseSlot(held);
         }
     }
@@ -273,7 +171,7 @@ public final class QpdfLib {
     /**
      * Acquire a slot when bounded; no-op when unlimited.
      *
-     * The returned semaphore is the one that granted the slot. Pass it back
+     * <p>The returned semaphore is the one that granted the slot. Pass it back
      * to {@link #releaseSlot}: the bound can be swapped while a job runs, and
      * releasing to the new semaphore would inflate its limit while waiters
      * stayed parked on the old one.
@@ -424,8 +322,9 @@ public final class QpdfLib {
             "jpdfium_qpdf_extract_pages_file",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
 
-    private static final MethodHandle EXTRACT_RANGES_FILES_HANDLE = Symbols.downcallOptionalUnguarded(
-            "jpdfium_qpdf_extract_ranges_files",
+    // E1 experiment: one source parse serving every range.
+    private static final MethodHandle EXTRACT_RANGES_FILE_HANDLE = Symbols.downcallOptionalUnguarded(
+            "jpdfium_qpdf_extract_ranges_file",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
 
     private static final MethodHandle SANITIZE_FILE_HANDLE = Symbols.downcallOptionalUnguarded(
@@ -452,8 +351,8 @@ public final class QpdfLib {
         return EXTRACT_PAGES_FILE_HANDLE != null;
     }
 
-    public static boolean isExtractRangesFilesSupported() {
-        return EXTRACT_RANGES_FILES_HANDLE != null;
+    public static boolean isExtractRangesSupported() {
+        return EXTRACT_RANGES_FILE_HANDLE != null;
     }
 
     public static boolean isSanitizeFileSupported() {
@@ -913,7 +812,7 @@ public final class QpdfLib {
      * input from disk and writing the result straight to disk. No document
      * bytes cross the FFI boundary, so this stays flat in Java heap.
      *
-     * The native writer targets a sibling staging file; {@code output} is
+     * <p>The native writer targets a sibling staging file; {@code output} is
      * replaced only after success plus a non-empty staging check, so a failed
      * optimize never leaves a partial destination behind.
      *
@@ -1041,7 +940,7 @@ public final class QpdfLib {
      * writing the result straight to disk. No document bytes cross the
      * FFI boundary, so this stays flat in Java heap regardless of size.
      *
-     * The native writer targets a sibling staging file; {@code output} is
+     * <p>The native writer targets a sibling staging file; {@code output} is
      * replaced only after success plus a non-empty staging check, so a failed
      * merge never leaves a partial destination behind.
      *
@@ -1077,22 +976,9 @@ public final class QpdfLib {
         // commit, empty-file and budget checks.
         try (QpdfCall call = new QpdfCall();
                 OutputTransaction tx = OutputTransaction.begin(output, durable)) {
-            int count = inputs.size();
-            MemorySegment pathsArraySeg = call.arena.allocate(ADDRESS, count);
-            for (int i = 0; i < count; i++) {
-                Path p = inputs.get(i);
-                if (p == null) {
-                    pathsArraySeg.setAtIndex(ADDRESS, i, MemorySegment.NULL);
-                } else {
-                    MemorySegment s = call.cString(p.toAbsolutePath().toString());
-                    pathsArraySeg.setAtIndex(ADDRESS, i, s);
-                }
-            }
             rejectAlias(inputs, output);
             staging = tx.staging();
-            MemorySegment outSeg = call.cString(staging.toAbsolutePath().toString());
-            int rc = (int) MERGE_FILES_HANDLE.invokeExact(pathsArraySeg, count, outSeg);
-            if (rc != 0) {
+            if (invokeMergeFiles(call, inputs, staging) != 0) {
                 return false;
             }
             publish(staging, output, durable);
@@ -1108,10 +994,63 @@ public final class QpdfLib {
     }
 
     /**
+     * Write a merged PDF straight into a caller-owned staging file.
+     *
+     * <p>Unlike {@link #mergeFiles(List, Path, boolean)} this creates no second
+     * staging file and publishes nothing: the caller writes into the staging
+     * file it already placed beside the destination and publishes it exactly
+     * once. That keeps a single owner of the final rename and removes the
+     * nested staging/rename cycle. QpdfLib still owns the job slot, the
+     * alias rejection and the native error mapping.
+     *
+     * @param inputs        input PDF file paths
+     * @param stagingTarget a staging file the caller owns and will delete
+     * @return true on success; false if the file operation is unavailable or failed
+     */
+    public static boolean mergeFilesInto(List<Path> inputs, Path stagingTarget) {
+        if (MERGE_FILES_HANDLE == null || inputs == null || inputs.isEmpty()
+                || stagingTarget == null) {
+            return false;
+        }
+        Semaphore held = null;
+        try {
+            held = acquireSlot();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new JPDFiumException("qpdf merge interrupted while waiting for a job slot", e);
+        }
+        try (QpdfCall call = new QpdfCall()) {
+            rejectAlias(inputs, stagingTarget);
+            return invokeMergeFiles(call, inputs, stagingTarget) == 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("qpdf merge files failed", t);
+        } finally {
+            releaseSlot(held);
+        }
+    }
+
+    private static int invokeMergeFiles(QpdfCall call, List<Path> inputs, Path stagingTarget)
+            throws Throwable {
+        int count = inputs.size();
+        MemorySegment pathsArraySeg = call.arena.allocate(ADDRESS, count);
+        for (int i = 0; i < count; i++) {
+            Path p = inputs.get(i);
+            if (p == null) {
+                pathsArraySeg.setAtIndex(ADDRESS, i, MemorySegment.NULL);
+            } else {
+                pathsArraySeg.setAtIndex(ADDRESS, i, call.cString(p.toAbsolutePath().toString()));
+            }
+        }
+        MemorySegment outSeg = call.cString(stagingTarget.toAbsolutePath().toString());
+        return (int) MERGE_FILES_HANDLE.invokeExact(pathsArraySeg, count, outSeg);
+    }
+
+    /**
      * Extract specific pages (by zero-based index) from a file on disk,
      * writing the result straight to disk without heap copies.
      *
-     * Same staging/publish contract as {@link #mergeFiles}: {@code output}
+     * <p>Same staging/publish contract as {@link #mergeFiles}: {@code output}
      * is replaced only after a successful native write plus validation.
      *
      * @param input       input PDF file path
@@ -1141,14 +1080,9 @@ public final class QpdfLib {
         Path staging = null;
         try (QpdfCall call = new QpdfCall();
                 OutputTransaction tx = OutputTransaction.begin(output, durable)) {
-            MemorySegment inSeg = call.cString(input.toAbsolutePath().toString());
-            MemorySegment indicesSeg = call.copyInts(pageIndices.clone());
             rejectAlias(List.of(input), output);
             staging = tx.staging();
-            MemorySegment outSeg = call.cString(staging.toAbsolutePath().toString());
-            int rc = (int) EXTRACT_PAGES_FILE_HANDLE.invokeExact(
-                    inSeg, indicesSeg, pageIndices.length, outSeg);
-            if (rc != 0) {
+            if (invokeExtractPagesToFile(call, input, pageIndices, staging) != 0) {
                 return false;
             }
             publish(staging, output, durable);
@@ -1163,51 +1097,116 @@ public final class QpdfLib {
         }
     }
 
-    public static int extractRangesToFiles(Path input, int[] firstPages, int[] lastPages,
-                                           List<Path> outputs, boolean durable) {
-        int count = outputs == null ? 0 : outputs.size();
-        if (EXTRACT_RANGES_FILES_HANDLE == null || input == null || count == 0
-                || firstPages == null || lastPages == null
-                || firstPages.length != count || lastPages.length != count) {
-            return -1;
+    /**
+     * Extract pages straight into a caller-owned staging file.
+     *
+     * <p>The file-backed counterpart of {@link #mergeFilesInto}: no second
+     * staging file, no publication. The caller validates and publishes once.
+     *
+     * @param input         input PDF file path
+     * @param pageIndices   zero-based page indices to extract
+     * @param stagingTarget a staging file the caller owns and will delete
+     * @return true on success; false if the file operation is unavailable or failed
+     */
+    public static boolean extractPagesInto(Path input, int[] pageIndices, Path stagingTarget) {
+        if (EXTRACT_PAGES_FILE_HANDLE == null || input == null || stagingTarget == null
+                || pageIndices == null || pageIndices.length == 0) {
+            return false;
         }
-        Semaphore held;
+        Semaphore held = null;
         try {
             held = acquireSlot();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new JPDFiumException("qpdf extract interrupted while waiting for a job slot", e);
         }
-        List<OutputTransaction> transactions = new ArrayList<>(count);
         try (QpdfCall call = new QpdfCall()) {
-            MemorySegment paths = call.arena.allocate(ADDRESS, count);
-            for (int i = 0; i < count; i++) {
-                rejectAlias(List.of(input), outputs.get(i));
-                OutputTransaction tx = OutputTransaction.begin(outputs.get(i), durable);
-                transactions.add(tx);
-                paths.setAtIndex(ADDRESS, i, call.cString(tx.staging().toAbsolutePath().toString()));
-            }
-            int written = (int) EXTRACT_RANGES_FILES_HANDLE.invokeExact(
-                    call.cString(input.toAbsolutePath().toString()),
-                    call.copyInts(firstPages.clone()), call.copyInts(lastPages.clone()), count, paths);
-            for (int i = 0; i < written; i++) {
-                if (Thread.currentThread().isInterrupted()) {
-                    throw new IOException("qpdf extract interrupted before publication");
-                }
-                transactions.get(i).publish(SaveOptions.ephemeral());
-            }
-            return written;
+            rejectAlias(List.of(input), stagingTarget);
+            return invokeExtractPagesToFile(call, input, pageIndices, stagingTarget) == 0;
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
-            throw new JPDFiumException("qpdf extract ranges to files failed", t);
+            throw new JPDFiumException("qpdf extract pages to file failed", t);
         } finally {
-            for (OutputTransaction tx : transactions) {
-                try {
-                    tx.close();
-                } catch (Exception _) {}
-            }
             releaseSlot(held);
         }
+    }
+
+    private static int invokeExtractPagesToFile(QpdfCall call, Path input, int[] pageIndices,
+            Path stagingTarget) throws Throwable {
+        MemorySegment inSeg = call.cString(input.toAbsolutePath().toString());
+        // copyInts already copies into off-heap memory; the clone keeps the
+        // caller's array as the immutable snapshot for the duration of the call
+        // so a concurrent mutation cannot tear the index list.
+        MemorySegment indicesSeg = call.copyInts(pageIndices.clone());
+        MemorySegment outSeg = call.cString(stagingTarget.toAbsolutePath().toString());
+        return (int) EXTRACT_PAGES_FILE_HANDLE.invokeExact(
+                inSeg, indicesSeg, pageIndices.length, outSeg);
+    }
+
+    /**
+     * E1 experiment: extract several ranges into several staging files with a single
+     * native source parse. Each entry of {@code indexRanges} is the absolute page index
+     * list for one output; {@code stagingTargets} is positionally aligned with it.
+     * Returns false when the capability is unavailable or the native call fails.
+     */
+    public static boolean extractRangesInto(Path input, List<int[]> indexRanges,
+                                            List<Path> stagingTargets) {
+        if (EXTRACT_RANGES_FILE_HANDLE == null || input == null || indexRanges == null
+                || stagingTargets == null || indexRanges.isEmpty()
+                || indexRanges.size() != stagingTargets.size()) {
+            return false;
+        }
+        for (int[] range : indexRanges) {
+            if (range == null || range.length == 0) {
+                return false;
+            }
+        }
+        Semaphore held = null;
+        try {
+            held = acquireSlot();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new JPDFiumException("qpdf extract interrupted while waiting for a job slot", e);
+        }
+        try (QpdfCall call = new QpdfCall()) {
+            rejectAliasBatch(input, stagingTargets);
+            return invokeExtractRangesFile(call, input, indexRanges, stagingTargets) == 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("qpdf extract ranges to file failed", t);
+        } finally {
+            releaseSlot(held);
+        }
+    }
+
+    private static int invokeExtractRangesFile(QpdfCall call, Path input,
+                                               List<int[]> indexRanges, List<Path> stagingTargets)
+            throws Throwable {
+        int rangeCount = indexRanges.size();
+        int total = 0;
+        for (int[] r : indexRanges) {
+            total = Math.addExact(total, r.length);
+        }
+        int[] flat = new int[total];
+        int[] offsets = new int[rangeCount + 1];
+        int pos = 0;
+        for (int i = 0; i < rangeCount; i++) {
+            offsets[i] = pos;
+            int[] r = indexRanges.get(i);
+            System.arraycopy(r, 0, flat, pos, r.length);
+            pos += r.length;
+        }
+        offsets[rangeCount] = pos;
+        MemorySegment inSeg = call.cString(input.toAbsolutePath().toString());
+        MemorySegment indicesSeg = call.copyInts(flat);
+        MemorySegment offsetsSeg = call.copyInts(offsets);
+        MemorySegment outArraySeg = call.arena.allocate(ADDRESS, rangeCount);
+        for (int i = 0; i < rangeCount; i++) {
+            outArraySeg.setAtIndex(ADDRESS, i,
+                    call.cString(stagingTargets.get(i).toAbsolutePath().toString()));
+        }
+        return (int) EXTRACT_RANGES_FILE_HANDLE.invokeExact(
+                inSeg, indicesSeg, offsetsSeg, rangeCount, outArraySeg);
     }
 
     public static byte[] extractPages(byte[] input, int[] pageIndices) {
@@ -1418,7 +1417,7 @@ public final class QpdfLib {
     /**
      * Refuse to publish an output that is still password protected.
      *
-     * Decryption that reports success while leaving {@code /Encrypt} in place
+     * <p>Decryption that reports success while leaving {@code /Encrypt} in place
      * is the worst possible outcome here: the caller believes the protection is
      * gone. Opening the staged file with no password is the only check that
      * proves it, and it costs one parse against a full qpdf rewrite.
@@ -1442,6 +1441,9 @@ public final class QpdfLib {
 
     private static void rejectAlias(List<Path> inputs, Path output) throws IOException {
         Path absOut = output.toAbsolutePath().normalize();
+        // A target that does not exist cannot alias an input. Checking this
+        // first turns the common "new output" case into zero isSameFile stats.
+        if (!Files.exists(absOut, LinkOption.NOFOLLOW_LINKS)) return;
         for (Path in : inputs) {
             if (in == null) continue;
             Path absIn = in.toAbsolutePath().normalize();
@@ -1457,6 +1459,98 @@ public final class QpdfLib {
                     continue;
                 }
                 throw e;
+            }
+        }
+    }
+
+    /**
+     * Upper bound for a directory listing used by alias checks. A directory
+     * with more entries (a shared temp dir can hold tens of thousands) is not
+     * worth materializing: the caller falls back to targeted existence checks.
+     */
+    private static final int MAX_ALIAS_LIST_ENTRIES = 256;
+
+    /**
+     * Batch alias check for many staging targets: normalize the input once and
+     * list the shared target directory once, so non-existent targets cost no
+     * per-target stat. Targets that exist (staging files usually do) still get
+     * the exact {@code isSameFile} check.
+     */
+    private static void rejectAliasBatch(Path input, List<Path> stagingTargets)
+            throws IOException {
+        Path absIn = input.toAbsolutePath().normalize();
+        Set<Path> existing = null;
+        Path parent = null;
+        for (Path target : stagingTargets) {
+            if (target == null) continue;
+            Path absTarget = target.toAbsolutePath().normalize();
+            Path targetParent = absTarget.getParent();
+            if (targetParent != null) {
+                if (parent == null) {
+                    parent = targetParent;
+                } else if (!parent.equals(targetParent)) {
+                    // Targets span several directories: skip the shared listing
+                    // and fall back to an existence check per target.
+                    existing = null;
+                    parent = null;
+                    break;
+                }
+            }
+        }
+        if (parent != null) {
+            try (var stream = Files.list(parent)) {
+                Set<Path> listed = new HashSet<>();
+                var iterator = stream.iterator();
+                while (iterator.hasNext()) {
+                    if (listed.size() >= MAX_ALIAS_LIST_ENTRIES) {
+                        listed = null;
+                        break;
+                    }
+                    listed.add(iterator.next().toAbsolutePath().normalize());
+                }
+                existing = listed;
+            } catch (IOException _) {
+                existing = null;
+            }
+        }
+        // The input size is needed for every target, so stat it once. -1 means
+        // the size could not be read, which simply disables the zero-byte fast
+        // path instead of failing the alias check.
+        long inSize = -1L;
+        try {
+            inSize = Files.size(absIn);
+        } catch (IOException _) {
+            // Fall through: every target gets the exact isSameFile check.
+        }
+        for (Path target : stagingTargets) {
+            if (target == null) continue;
+            Path absTarget = target.toAbsolutePath().normalize();
+            if (absIn.equals(absTarget)) {
+                throw new JPDFiumException("qpdf input and output must differ: " + target);
+            }
+            if (existing != null && !existing.contains(absTarget)) continue;
+            BasicFileAttributes attrs;
+            try {
+                attrs = Files.readAttributes(
+                        absTarget, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (NoSuchFileException _) {
+                // Deleted (or never created) between listing and check: it
+                // cannot alias the input.
+                continue;
+            }
+            // The files just created before a batch extract are empty staging
+            // files. A zero-byte regular file cannot be the same file as a
+            // non-empty input PDF, so the isSameFile stat can be skipped for
+            // every one of them.
+            if (!attrs.isSymbolicLink() && inSize > 0 && attrs.size() == 0) {
+                continue;
+            }
+            try {
+                if (Files.isSameFile(absIn, absTarget)) {
+                    throw new JPDFiumException("qpdf input and output must differ: " + target);
+                }
+            } catch (NoSuchFileException _) {
+                // Deleted between stat and check: it cannot alias the input.
             }
         }
     }

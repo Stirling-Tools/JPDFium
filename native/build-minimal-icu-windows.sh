@@ -110,7 +110,7 @@ echo "Total items in source : $TOTAL"
 KEEP=(
     '^cnvalias\.icu$' '^ulayout\.icu$'
     '^brkitr/.*\.res$' '^brkitr/sent\.brk$' '^brkitr/sent_el\.brk$'
-    '^root\.res$' '^en\.res$' '^nfkc\.nrm$'
+    '^root\.res$' '^en\.res$'
 )
 
 : > "$WORK/keep.lst"

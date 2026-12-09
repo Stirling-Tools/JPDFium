@@ -73,7 +73,7 @@ public final class SyntheticPdfFactory {
             doc.save(out);
             return out.toByteArray();
         } catch (Exception e) {
-            throw new IllegalStateException(e);
+            throw new RuntimeException(e);
         }
     }
 

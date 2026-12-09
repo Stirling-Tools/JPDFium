@@ -3,25 +3,19 @@
 // jpdfium_qpdf_optimize drives the bundled qpdf library entirely in memory via
 // its QPDF/QPDFWriter C++ API.
 
-#include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <functional>
-#include <limits>
 #include <map>
 #include <memory>
-#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -34,12 +28,10 @@
 
 #ifdef JPDFIUM_HAS_QPDF
 
-#include <ft2build.h>
 #include <qpdf/Constants.h>
 #include <qpdf/DLL.h>
 
 #include <qpdf/Buffer.hh>
-#include <qpdf/Pl_Buffer.hh>
 #include <qpdf/Pl_Count.hh>
 #include <qpdf/Pl_DCT.hh>
 #include <qpdf/Pl_Discard.hh>
@@ -51,7 +43,6 @@
 #include <qpdf/QPDFFormFieldObjectHelper.hh>
 #include <qpdf/QPDFLogger.hh>
 #include <qpdf/QPDFObjectHandle.hh>
-#include <qpdf/QPDFOutlineDocumentHelper.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageLabelDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
@@ -59,19 +50,10 @@
 #include <qpdf/QUtil.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
-#include "jpdfium_rust.h"
-#include FT_FREETYPE_H
-#include FT_ADVANCES_H
-#include FT_FONT_FORMATS_H
-#include FT_TRUETYPE_TABLES_H
-#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
-#include <hb-subset.h>
-#include <hb.h>
-#endif
 
 namespace {
 
-#include "adobe_glyph_names.inc"
+static constexpr std::size_t kQpdfIoBufferBytes = static_cast<std::size_t>(256) * 1024;
 
 // Create the output with owner-only permissions on POSIX (CodeQL
 // cpp/world-writable-file-creation); Windows has no mode argument here.
@@ -83,14 +65,21 @@ static FILE* createOutputFile(const char* path) {
 #ifdef _WIN32
     const auto* utf8 = reinterpret_cast<const char8_t*>(path);
     std::filesystem::path p{std::u8string(utf8)};
-    return ::_wfopen(p.c_str(), L"wb");
+    FILE* file = ::_wfopen(p.c_str(), L"wb");
 #else
     int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) return nullptr;
     FILE* file = ::fdopen(fd, "wb");
-    if (!file) ::close(fd);
-    return file;
+    if (!file) {
+        ::close(fd);
+        return nullptr;
+    }
 #endif
+    // Every writer streams its output exactly once, so the default 4 KiB stdio
+    // buffer would turn large saves into thousands of small write(2) calls. One
+    // buffer is set here so no call site can forget it.
+    if (file) setvbuf(file, nullptr, _IOFBF, kQpdfIoBufferBytes);
+    return file;
 }
 
 struct QpdfResult {
@@ -219,309 +208,7 @@ void optimizeImages(QPDF& pdf, int32_t jpegQuality) {
     }
 }
 
-// Hash a stream's dictionary and raw bytes so only bit-identical image
-// XObjects are candidates for deduplication. The dictionary check catches
-// images with identical pixels but different color spaces or decode arrays.
-size_t imageFingerprint(QPDFObjectHandle& image, std::string& dict) {
-    dict = image.getDict().unparse();
-    size_t hash = std::hash<std::string>{}(dict);
-    auto data = image.getRawStreamData();
-    if (data && data->getSize() > 0) {
-        const auto* bytes = data->getBuffer();
-        uint64_t fnv = 1469598103934665603ULL;
-        for (size_t i = 0; i < data->getSize(); ++i) {
-            fnv ^= bytes[i];
-            fnv *= 1099511628211ULL;
-        }
-        hash ^= std::hash<uint64_t>{}(fnv) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
-    }
-    return hash;
-}
-
-bool sameImage(QPDFObjectHandle& left, QPDFObjectHandle& right, std::string const& dict) {
-    if (right.getDict().unparse() != dict) return false;
-    auto a = left.getRawStreamData();
-    auto b = right.getRawStreamData();
-    if (!a || !b || a->getSize() != b->getSize()) return false;
-    return std::memcmp(a->getBuffer(), b->getBuffer(), a->getSize()) == 0;
-}
-
-constexpr int64_t kBilevelMaxPixels = 64LL * 1024 * 1024;
-constexpr int64_t kDedupeMaxStreamBytes = 32LL * 1024 * 1024;
-
-bool hasFilter(QPDFObjectHandle& dict, std::string const& filter) {
-    if (!dict.hasKey("/Filter")) return false;
-    auto value = dict.getKey("/Filter");
-    if (value.isName()) return value.getName() == filter;
-    if (!value.isArray()) return false;
-    for (int i = 0; i < value.getArrayNItems(); ++i) {
-        auto item = value.getArrayItem(i);
-        if (item.isName() && item.getName() == filter) return true;
-    }
-    return false;
-}
-
-// qpdf recompresses an unreferenced Flate stream on write, so a bilevel
-// re-encode must beat the smaller of the current stream and a fresh Flate
-// encode of the same decoded pixels.
-size_t recompressedFlateSize(Buffer const* decoded) {
-    if (decoded == nullptr || decoded->getSize() == 0) return 0;
-    Pl_Buffer buffer("bilevel-flate");
-    Pl_Flate flate("bilevel-flate", &buffer, Pl_Flate::a_deflate);
-    flate.write(decoded->getBuffer(), decoded->getSize());
-    flate.finish();
-    std::unique_ptr<Buffer> compressed(buffer.getBuffer());
-    return compressed ? compressed->getSize() : 0;
-}
-
-bool bilevelSmallEnough(int64_t encoded, size_t raw) {
-    // Leave a 5% margin: qpdf may recompress an existing Flate stream below
-    // the same size, so a codec that barely wins would not justify replacing it.
-    return raw > 0 && encoded > 0 && encoded * 100 < static_cast<int64_t>(raw) * 95;
-}
-
-// Point every duplicate image resource at the first identical stream. The
-// writer then drops the now-unreferenced copies. Duplicate images are common
-// in generated documents that repeat a cover, logo, or page background.
-void deduplicateImages(QPDF& pdf) {
-    QPDFPageDocumentHelper helper{pdf};
-    std::unordered_map<size_t, std::vector<QPDFObjectHandle>> seen;
-    // A page can reference one indirect image many times. Hashing the same
-    // 32 MiB stream for every reference is quadratic work; remember the
-    // canonical replacement for each indirect image object instead.
-    std::map<QPDFObjGen, QPDFObjectHandle> canonical;
-    for (auto& page : helper.getAllPages()) {
-        page.forEachImage(true,
-                          [&seen, &canonical](QPDFObjectHandle& image, QPDFObjectHandle& xobjDict,
-                                              std::string const& key) {
-                              QPDFObjGen identity = image.getObjGen();
-                              if (identity.isIndirect()) {
-                                  auto known = canonical.find(identity);
-                                  if (known != canonical.end()) {
-                                      if (!image.isSameObjectAs(known->second)) {
-                                          xobjDict.replaceKey(key, known->second);
-                                      }
-                                      return;
-                                  }
-                              }
-                              if (!image.getDict().hasKey("/Length")) return;
-                              auto declaredLength = image.getDict().getKey("/Length");
-                              if (!declaredLength.isInteger() ||
-                                  declaredLength.getIntValue() > kDedupeMaxStreamBytes) {
-                                  return;
-                              }
-                              std::string dict;
-                              size_t fingerprint = imageFingerprint(image, dict);
-                              auto& bucket = seen[fingerprint];
-                              QPDFObjectHandle replacement = image;
-                              for (auto& candidate : bucket) {
-                                  if (!sameImage(image, candidate, dict)) continue;
-                                  replacement = candidate;
-                                  break;
-                              }
-                              if (replacement.isSameObjectAs(image)) {
-                                  bucket.push_back(image);
-                              } else {
-                                  xobjDict.replaceKey(key, replacement);
-                              }
-                              if (identity.isIndirect()) canonical.emplace(identity, replacement);
-                          });
-    }
-}
-
-extern "C" int32_t jpdfium_rust_encode_ccitt_g4(const uint8_t*, int64_t, int32_t, int32_t, int32_t,
-                                                uint8_t**, int64_t*);
-extern "C" void jpdfium_rust_free(uint8_t*);
-
-struct RustBuffer {
-    uint8_t* ptr = nullptr;
-    ~RustBuffer() {
-        if (ptr) jpdfium_rust_free(ptr);
-    }
-    RustBuffer() = default;
-    RustBuffer(RustBuffer const&) = delete;
-    RustBuffer& operator=(RustBuffer const&) = delete;
-};
-
-// Shared eligibility check for the bilevel re-encoders. Both the CCITT and
-// JBIG2 passes accept exactly the same images: 1-bit DeviceGray, no mask or
-// soft mask, default decode array, no existing DCT/JPX/JBIG2 filter, and a
-// pixel count the encoders can handle. Keeping this in one place stops the two
-// passes from drifting apart.
-struct BilevelImage {
-    QPDFObjectHandle dict;
-    int width = 0;
-    int height = 0;
-    std::shared_ptr<Buffer> decoded;
-};
-
-bool readBilevelImage(QPDFObjectHandle& image, BilevelImage& out) {
-    auto dict = image.getDict();
-    if (hasFilter(dict, "/JBIG2Decode") || hasFilter(dict, "/DCTDecode") ||
-        hasFilter(dict, "/JPXDecode")) {
-        return false;
-    }
-    if (!dict.hasKey("/Width") || !dict.hasKey("/Height") || !dict.hasKey("/BitsPerComponent")) {
-        return false;
-    }
-    if (dict.getKey("/BitsPerComponent").getIntValue() != 1) return false;
-    if (dict.hasKey("/ImageMask") || dict.hasKey("/Mask") || dict.hasKey("/SMask")) {
-        return false;
-    }
-    if (!dict.hasKey("/ColorSpace") || !dict.getKey("/ColorSpace").isName() ||
-        dict.getKey("/ColorSpace").getName() != "/DeviceGray") {
-        return false;
-    }
-    if (dict.hasKey("/Decode")) {
-        auto decode = dict.getKey("/Decode");
-        if (!decode.isArray() || decode.getArrayNItems() != 2 ||
-            !decode.getArrayItem(0).isNumber() || !decode.getArrayItem(1).isNumber() ||
-            decode.getArrayItem(0).getNumericValue() != 0 ||
-            decode.getArrayItem(1).getNumericValue() != 1) {
-            return false;
-        }
-    }
-    int64_t widthValue = dict.getKey("/Width").getIntValue();
-    int64_t heightValue = dict.getKey("/Height").getIntValue();
-    if (widthValue <= 0 || heightValue <= 0 || widthValue > 32768 || heightValue > 32768 ||
-        widthValue * heightValue > kBilevelMaxPixels) {
-        return false;
-    }
-    auto decoded = image.getStreamData(qpdf_dl_all);
-    if (!decoded) return false;
-    size_t rowBytes = (static_cast<size_t>(widthValue) + 7) / 8;
-    if (decoded->getSize() < rowBytes * static_cast<size_t>(heightValue)) return false;
-    out.dict = std::move(dict);
-    out.width = static_cast<int>(widthValue);
-    out.height = static_cast<int>(heightValue);
-    out.decoded = std::move(decoded);
-    return true;
-}
-
-// Walks every image on every page once, applying the shared eligibility and
-// decode logic and asking `encode` for a replacement. `encode` receives the
-// decoded samples and the smallest current encoded size it must beat; returning
-// a null handle leaves the image untouched. Repeated indirect images are
-// encoded once and the cached replacement is reused for every placement.
-template <typename Encode>
-int32_t forEachBilevelImage(QPDF& pdf, Encode encode) {
-    QPDFPageDocumentHelper helper{pdf};
-    std::map<std::string, QPDFObjectHandle> replacements;
-    std::set<std::string> attempted;
-    int32_t replaced = 0;
-    for (auto& page : helper.getAllPages()) {
-        page.forEachImage(true, [&](QPDFObjectHandle& image, QPDFObjectHandle& resources,
-                                    std::string const& key) {
-            try {
-                BilevelImage candidate;
-                if (!readBilevelImage(image, candidate)) return;
-                std::string objectKey =
-                    image.isIndirect() ? image.getObjGen().unparse() : std::string();
-                if (!objectKey.empty()) {
-                    auto cached = replacements.find(objectKey);
-                    if (cached != replacements.end()) {
-                        resources.replaceKey(key, cached->second);
-                        return;
-                    }
-                    if (!attempted.insert(objectKey).second) return;
-                }
-                auto raw = image.getRawStreamData();
-                if (!raw) return;
-                size_t baseline = raw->getSize();
-                size_t flateSize = recompressedFlateSize(candidate.decoded.get());
-                if (flateSize > 0 && flateSize < baseline) baseline = flateSize;
-                QPDFObjectHandle replacement = encode(pdf, candidate, baseline);
-                if (replacement.isNull()) return;
-                if (!objectKey.empty()) replacements[objectKey] = replacement;
-                resources.replaceKey(key, replacement);
-                ++replaced;
-            } catch (...) {
-                // A malformed image must not abort the structural pass.
-                return;
-            }
-        });
-    }
-    return replaced;
-}
-
-// Re-encode 1-bit DeviceGray images as JBIG2 when the page and globals streams
-// together are smaller. Returns the number of streams actually replaced.
-int32_t encodeBilevelJbig2(QPDF& pdf) {
-    return forEachBilevelImage(
-        pdf, [](QPDF& pdf, BilevelImage const& image, size_t baseline) -> QPDFObjectHandle {
-            RustBuffer pageData;
-            RustBuffer globalsData;
-            int64_t pageLen = 0;
-            int64_t globalsLen = 0;
-            if (jpdfium_rust_encode_jbig2(image.decoded->getBuffer(),
-                                          static_cast<int64_t>(image.decoded->getSize()),
-                                          image.width, image.height, 0, &pageData.ptr, &pageLen,
-                                          &globalsData.ptr, &globalsLen) != 0 ||
-                pageData.ptr == nullptr || pageLen <= 0) {
-                return QPDFObjectHandle::newNull();
-            }
-            if (!bilevelSmallEnough(pageLen + globalsLen, baseline)) {
-                return QPDFObjectHandle::newNull();
-            }
-
-            auto replacement = pdf.newStream();
-            QPDFObjectHandle dictCopy = image.dict;
-            auto replacementDict = dictCopy.shallowCopy();
-            replacementDict.removeKey("/Filter");
-            replacementDict.removeKey("/DecodeParms");
-            replacement.replaceDict(replacementDict);
-            QPDFObjectHandle parms = QPDFObjectHandle::newNull();
-            if (globalsLen > 0) {
-                auto globalsStream = pdf.newStream();
-                globalsStream.replaceStreamData(
-                    std::string(reinterpret_cast<const char*>(globalsData.ptr),
-                                static_cast<size_t>(globalsLen)),
-                    QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
-                auto globalsRef = pdf.makeIndirectObject(globalsStream);
-                parms = QPDFObjectHandle::newDictionary();
-                parms.replaceKey("/JBIG2Globals", globalsRef);
-            }
-            replacement.replaceStreamData(std::string(reinterpret_cast<const char*>(pageData.ptr),
-                                                      static_cast<size_t>(pageLen)),
-                                          QPDFObjectHandle::newName("/JBIG2Decode"), parms);
-            return replacement;
-        });
-}
-
-// Re-encode 1-bit DeviceGray images as CCITT G4 when the encoded stream is
-// smaller. Returns the number of streams actually replaced.
-int32_t encodeBilevelImages(QPDF& pdf) {
-    return forEachBilevelImage(
-        pdf, [](QPDF& pdf, BilevelImage const& image, size_t baseline) -> QPDFObjectHandle {
-            RustBuffer out;
-            int64_t outLen = 0;
-            if (jpdfium_rust_encode_ccitt_g4(
-                    image.decoded->getBuffer(), static_cast<int64_t>(image.decoded->getSize()),
-                    image.width, image.height, 0, &out.ptr, &outLen) != 0 ||
-                out.ptr == nullptr || outLen <= 0) {
-                return QPDFObjectHandle::newNull();
-            }
-            if (!bilevelSmallEnough(outLen, baseline)) return QPDFObjectHandle::newNull();
-
-            auto replacement = pdf.newStream();
-            QPDFObjectHandle dictCopy = image.dict;
-            auto replacementDict = dictCopy.shallowCopy();
-            replacementDict.removeKey("/Filter");
-            replacementDict.removeKey("/DecodeParms");
-            auto parms = QPDFObjectHandle::newDictionary();
-            parms.replaceKey("/K", QPDFObjectHandle::newInteger(-1));
-            parms.replaceKey("/Columns", QPDFObjectHandle::newInteger(image.width));
-            parms.replaceKey("/Rows", QPDFObjectHandle::newInteger(image.height));
-            parms.replaceKey("/BlackIs1", QPDFObjectHandle::newBool(false));
-            replacement.replaceDict(replacementDict);
-            replacement.replaceStreamData(
-                std::string(reinterpret_cast<const char*>(out.ptr), static_cast<size_t>(outLen)),
-                QPDFObjectHandle::newName("/CCITTFaxDecode"), parms);
-            return replacement;
-        });
-}
-
-int32_t applyDocumentOptions(QPDF& pdf, const OptimizeOptions& options) {
+void applyDocumentOptions(QPDF& pdf, const OptimizeOptions& options) {
     if (options.flags & JPDFIUM_QPDF_QDF) {
         if (options.flags & JPDFIUM_QPDF_LINEARIZE) {
             throw std::runtime_error("QDF mode cannot be combined with linearization");
@@ -530,31 +217,25 @@ int32_t applyDocumentOptions(QPDF& pdf, const OptimizeOptions& options) {
     if (options.flags & JPDFIUM_QPDF_OPTIMIZE_IMAGES) {
         optimizeImages(pdf, options.jpegQuality);
     }
-    // JBIG2 needs PDF 1.4, but only when it actually replaced a stream. Count
-    // JBIG2 replacements separately: a CCITT-only replacement must not bump the
-    // version just because both passes were requested.
-    int32_t jbig2Replaced = 0;
-    if (options.flags & JPDFIUM_QPDF_JBIG2) {
-        jbig2Replaced = encodeBilevelJbig2(pdf);
-    }
-    if (options.flags & JPDFIUM_QPDF_CCITT_G4) {
-        encodeBilevelImages(pdf);
-    }
-    if (options.flags & JPDFIUM_QPDF_DEDUPLICATE_IMAGES) {
-        deduplicateImages(pdf);
-    }
     if (options.flags & JPDFIUM_QPDF_REMOVE_UNREFERENCED_RESOURCES) {
         QPDFPageDocumentHelper{pdf}.removeUnreferencedResources();
     }
-    return jbig2Replaced;
+}
+
+bool inWriterModeDomain(int32_t value, int32_t highest) {
+    // -1 leaves qpdf's default in place.
+    return value >= -1 && value <= highest;
+}
+
+// Validate caller-supplied qpdf enums before they reach qpdf's switches.
+bool validWriterOptions(const OptimizeOptions& options) {
+    return inWriterModeDomain(options.objectStreamMode, 2) &&
+           inWriterModeDomain(options.streamDataMode, 2) &&
+           inWriterModeDomain(options.decodeLevel, 3);
 }
 
 // Shared writer setup; QDF defaults are applied before explicit flags.
-void configureWriter(QPDFWriter& w, const OptimizeOptions& options, int32_t jbig2Replaced = 0) {
-    // PDF/A 6.1.7.1-2 requires an EOL before the endstream keyword. qpdf's
-    // default omits it on generated streams (recompressed content, object
-    // streams), so a conformant input can leave this route nonconformant.
-    w.setNewlineBeforeEndstream(true);
+void configureWriter(QPDFWriter& w, const OptimizeOptions& options) {
     if (options.flags & JPDFIUM_QPDF_QDF) {
         w.setQDFMode(true);
         w.setPreserveEncryption(false);
@@ -564,12 +245,6 @@ void configureWriter(QPDFWriter& w, const OptimizeOptions& options, int32_t jbig
     if (options.flags & JPDFIUM_QPDF_COMPRESS_STREAMS) w.setCompressStreams(true);
     if (options.flags & JPDFIUM_QPDF_PRESERVE_UNREFERENCED) w.setPreserveUnreferencedObjects(true);
     if (options.flags & JPDFIUM_QPDF_NORMALIZE_CONTENT) w.setContentNormalization(true);
-    // Only raise the floor when a JBIG2 stream was actually written. qpdf's
-    // minimum-version setter never lowers an already higher version, so a 1.7
-    // source stays 1.7.
-    if ((options.flags & JPDFIUM_QPDF_JBIG2) && jbig2Replaced > 0) {
-        w.setMinimumPDFVersion("1.4");
-    }
     if (options.objectStreamMode >= 0)
         w.setObjectStreamMode(static_cast<qpdf_object_stream_e>(options.objectStreamMode));
     if (options.streamDataMode >= 0)
@@ -594,7 +269,11 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
                      options.compressionLevel);
         return -1;
     }
-    int32_t jbig2Replaced = applyDocumentOptions(*qpdf, options);
+    if (!validWriterOptions(options)) {
+        std::fprintf(stderr, "jpdfium qpdf file: invalid writer mode\n");
+        return -1;
+    }
+    applyDocumentOptions(*qpdf, options);
     FILE* out = createOutputFile(out_path);
     if (!out) return -1;
     bool writerOwnsFile = false;
@@ -606,7 +285,7 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
         // opts out explicitly because readable output cannot stay encrypted.
         w.setOutputFile("jpdfium-out", out, true);
         writerOwnsFile = true;
-        configureWriter(w, options, jbig2Replaced);
+        configureWriter(w, options);
         WriterLock lock{options.compressionLevel};
         w.write();
         return 0;
@@ -627,15 +306,18 @@ QpdfResult optimize(std::span<const uint8_t> input, const OptimizeOptions& optio
     if (!validCompressionLevel(options.compressionLevel)) {
         return {nullptr, "invalid compression level"};
     }
+    if (!validWriterOptions(options)) {
+        return {nullptr, "invalid writer mode"};
+    }
     try {
         auto qpdf = QPDF::create();
         qpdf->processMemoryFile("jpdfium-input", reinterpret_cast<const char*>(input.data()),
                                 input.size());
-        int32_t jbig2Replaced = applyDocumentOptions(*qpdf, options);
+        applyDocumentOptions(*qpdf, options);
 
         QPDFWriter w{*qpdf};
         w.setOutputMemory();
-        configureWriter(w, options, jbig2Replaced);
+        configureWriter(w, options);
         WriterLock lock{options.compressionLevel};
         w.write();
         return {w.getBufferSharedPointer(), ""};
@@ -654,184 +336,6 @@ std::vector<int32_t> allPageIndices(QPDF& qpdf) {
     std::vector<int32_t> indices(qpdf.getAllPages().size());
     for (size_t i = 0; i < indices.size(); ++i) indices[i] = static_cast<int32_t>(i);
     return indices;
-}
-
-// Outline item captured from a source before its pages are moved, so the destination can be
-// resolved to the output page index the item ends up on.
-struct OutlineNode {
-    std::string title;
-    QPDF* source = nullptr;
-    QPDFObjGen page;
-    bool hasPage = false;
-    bool hasCount = false;
-    int count = 0;
-    std::vector<OutlineNode> children;
-};
-
-using OutputPageMap = std::map<QPDF*, std::map<QPDFObjGen, int32_t>>;
-
-constexpr int kMaxOutlineDepth = 100;
-
-QPDFObjectHandle outlineDestPage(QPDFObjectHandle const& item, QPDFOutlineDocumentHelper& helper) {
-    QPDFObjectHandle dest = item.getKey("/Dest");
-    if (dest.isNull()) {
-        QPDFObjectHandle action = item.getKey("/A");
-        if (action.isDictionary() && action.getKey("/S").isNameAndEquals("/GoTo")) {
-            dest = action.getKey("/D");
-        }
-    }
-    if (dest.isName() || dest.isString()) dest = helper.resolveNamedDest(dest);
-    if (dest.isArray() && dest.getArrayNItems() > 0 && dest.getArrayItem(0).isIndirect()) {
-        return dest.getArrayItem(0);
-    }
-    return QPDFObjectHandle::newNull();
-}
-
-OutlineNode collectOutlineNode(QPDFObjectHandle const& item, QPDF* source,
-                               QPDFOutlineDocumentHelper& helper, int depth,
-                               std::set<QPDFObjGen>& seen) {
-    OutlineNode node;
-    node.source = source;
-    QPDFObjectHandle title = item.getKey("/Title");
-    if (title.isString()) node.title = title.getUTF8Value();
-    QPDFObjectHandle destPage = outlineDestPage(item, helper);
-    if (!destPage.isNull()) {
-        node.page = destPage.getObjGen();
-        node.hasPage = true;
-    }
-    QPDFObjectHandle count = item.getKey("/Count");
-    if (count.isInteger()) {
-        node.hasCount = true;
-        node.count = static_cast<int>(count.getIntValue());
-    }
-    if (depth >= kMaxOutlineDepth) return node;
-
-    QPDFObjectHandle child = item.getKey("/First");
-    while (!child.isNull() && child.isDictionary()) {
-        bool indirect = child.isIndirect();
-        if (indirect && !seen.insert(child.getObjGen()).second) break;
-        node.children.push_back(collectOutlineNode(child, source, helper, depth + 1, seen));
-        child = child.getKey("/Next");
-    }
-    return node;
-}
-
-int rebuildOutlineCounts(OutlineNode& node) {
-    int visibleDescendants = 0;
-    for (auto& child : node.children) {
-        int childVisible = rebuildOutlineCounts(child);
-        bool childOpen = !child.hasCount || child.count >= 0;
-        if (childOpen)
-            visibleDescendants += 1 + childVisible;
-        else
-            visibleDescendants += 1;
-    }
-    if (!node.children.empty()) {
-        bool open = !node.hasCount || node.count >= 0;
-        node.hasCount = true;
-        node.count = open ? visibleDescendants : -visibleDescendants;
-    }
-    return visibleDescendants;
-}
-
-// Best-effort: a malformed outline tree must not fail the structural merge, which is useful even
-// when the navigation data cannot be recovered.
-std::vector<OutlineNode> collectOutlines(std::vector<PageSelection> const& selections) {
-    std::vector<OutlineNode> outlines;
-    std::set<QPDF*> collected;
-    for (auto const& selection : selections) {
-        QPDF* source = selection.source;
-        if (!source || !collected.insert(source).second) continue;
-        try {
-            QPDFOutlineDocumentHelper& helper = QPDFOutlineDocumentHelper::get(*source);
-            if (!helper.hasOutlines()) continue;
-            QPDFObjectHandle root = source->getRoot().getKey("/Outlines");
-            QPDFObjectHandle item = root.getKey("/First");
-            std::set<QPDFObjGen> seen;
-            while (!item.isNull() && item.isDictionary()) {
-                bool indirect = item.isIndirect();
-                if (indirect && !seen.insert(item.getObjGen()).second) break;
-                OutlineNode node = collectOutlineNode(item, source, helper, 0, seen);
-                rebuildOutlineCounts(node);
-                outlines.push_back(std::move(node));
-                item = item.getKey("/Next");
-            }
-        } catch (std::exception const& e) {
-            std::fprintf(stderr, "jpdfium qpdf: outlines from merge source dropped: %s\n",
-                         e.what());
-        }
-    }
-    return outlines;
-}
-
-// Rebuilds one sibling chain and returns its first item, with `last` set for the parent's /Last.
-// Only GoTo page destinations are restored; URI and file actions keep their title and hierarchy
-// but lose the action.
-QPDFObjectHandle buildOutlineList(QPDF& doc, std::vector<OutlineNode> const& nodes,
-                                  QPDFObjectHandle const& parent, OutputPageMap const& outputPages,
-                                  QPDFObjectHandle& last) {
-    if (nodes.empty()) return QPDFObjectHandle::newNull();
-
-    std::vector<QPDFObjectHandle> items;
-    items.reserve(nodes.size());
-    for (size_t i = 0; i < nodes.size(); ++i) {
-        items.push_back(doc.makeIndirectObject(QPDFObjectHandle::newDictionary()));
-    }
-
-    for (size_t i = 0; i < nodes.size(); ++i) {
-        OutlineNode const& node = nodes[i];
-        QPDFObjectHandle item = items[i];
-        item.replaceKey("/Title", QPDFObjectHandle::newUnicodeString(node.title));
-        if (node.hasPage) {
-            auto pagesBySource = outputPages.find(node.source);
-            if (pagesBySource != outputPages.end()) {
-                auto found = pagesBySource->second.find(node.page);
-                if (found != pagesBySource->second.end()) {
-                    QPDFObjectHandle page = doc.getAllPages()[static_cast<size_t>(found->second)];
-                    item.replaceKey("/Dest", QPDFObjectHandle::newArray(
-                                                 {page, QPDFObjectHandle::newName("/Fit")}));
-                }
-            }
-        }
-        item.replaceKey("/Parent", parent);
-        if (i > 0) item.replaceKey("/Prev", items[i - 1]);
-        if (i + 1 < items.size()) item.replaceKey("/Next", items[i + 1]);
-
-        QPDFObjectHandle lastChild;
-        QPDFObjectHandle firstChild =
-            buildOutlineList(doc, node.children, item, outputPages, lastChild);
-        if (!firstChild.isNull()) {
-            item.replaceKey("/First", firstChild);
-            item.replaceKey("/Last", lastChild);
-        }
-        if (node.hasCount) item.replaceKey("/Count", QPDFObjectHandle::newInteger(node.count));
-    }
-    last = items.back();
-    return items.front();
-}
-
-long long visibleOutlineItems(OutlineNode const& node) {
-    long long count = 1;
-    if (!node.hasCount || node.count >= 0) {
-        for (auto const& child : node.children) count += visibleOutlineItems(child);
-    }
-    return count;
-}
-
-void installOutlines(QPDF& doc, std::vector<OutlineNode> const& outlines,
-                     OutputPageMap const& outputPages) {
-    if (outlines.empty()) return;
-
-    QPDFObjectHandle outlineRoot = doc.makeIndirectObject(QPDFObjectHandle::newDictionary());
-    outlineRoot.replaceKey("/Type", QPDFObjectHandle::newName("/Outlines"));
-    QPDFObjectHandle last;
-    QPDFObjectHandle first = buildOutlineList(doc, outlines, outlineRoot, outputPages, last);
-    outlineRoot.replaceKey("/First", first);
-    outlineRoot.replaceKey("/Last", last);
-    long long visible = 0;
-    for (auto const& node : outlines) visible += visibleOutlineItems(node);
-    outlineRoot.replaceKey("/Count", QPDFObjectHandle::newInteger(visible));
-    doc.getRoot().replaceKey("/Outlines", outlineRoot);
 }
 
 // A page with no label in its source is labelled with its physical number in the output, which
@@ -855,7 +359,7 @@ void appendLabel(std::vector<QPDFObjectHandle>& nums, long long outputIndex,
         QPDFObjectHandle previous = nums.back();
         bool continuesPrevious =
             previous.getKey("/S").unparse() == label.getKey("/S").unparse() &&
-            previous.getKey("/P").unparseResolved() == label.getKey("/P").unparseResolved() &&
+            previous.getKey("/P").unparse() == label.getKey("/P").unparse() &&
             previous.getKey("/St").isInteger() && label.getKey("/St").isInteger() &&
             label.getKey("/St").getIntValue() - previous.getKey("/St").getIntValue() ==
                 outputIndex - previousIndex.getIntValue();
@@ -905,17 +409,11 @@ void keepOnlyFields(QPDF& qpdf, std::set<QPDFObjGen> const& keptFields) {
 // left outside the output's page tree is nulled, so a destination or annotation still pointing
 // at one cannot pull it, and everything it draws, back into the file.
 //
-// With `preserveOutlines`, each source's outline tree is captured before pages move and rebuilt
-// against the output page indices. Extraction leaves outlines out: a tree whose destinations
-// point at dropped pages is not worth carrying.
-//
-// Dropped, unlike qpdf: the structure tree, which describes the source's page order and would
-// carry every removed page's elements; the XFA form, which viewers would show in place of the
-// assembled fields; and usage-rights signatures (/Perms), which any change invalidates.
-void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
-                   bool preserveOutlines = false) {
-    std::vector<OutlineNode> outlines =
-        preserveOutlines ? collectOutlines(selections) : std::vector<OutlineNode>{};
+// Dropped, unlike qpdf: outlines, which the Java callers rebuild for each output from the source
+// bookmarks; the structure tree, which describes the source's page order and would carry every
+// removed page's elements; the XFA form, which viewers would show in place of the assembled
+// fields; and usage-rights signatures (/Perms), which any change invalidates.
+void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections) {
     std::vector<QPDFObjectHandle> primaryPages = primary.getAllPages();
     for (auto const& page : primaryPages) primary.removePage(page);
 
@@ -929,7 +427,6 @@ void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
     copied[&primary].assign(primaryPages.size(), false);
     std::set<QPDFObjGen> keptFields;
     std::vector<QPDFObjectHandle> labelNums;
-    OutputPageMap outputPages;
     long long outputIndex = 0;
 
     for (auto const& selection : selections) {
@@ -955,12 +452,6 @@ void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
             }
             primary.addPage(page.getObjectHandle(), false);
             QPDFObjectHandle added = primary.getAllPages().back();
-            if (preserveOutlines) {
-                // First occurrence wins: an outline that points at a repeated page navigates to
-                // the copy that appears first in the output.
-                outputPages[&source].emplace(sourcePages[static_cast<size_t>(index)].getObjGen(),
-                                             static_cast<int32_t>(outputIndex));
-            }
             // A repeated page would otherwise share its widgets with the first copy.
             if (repeat || (!fromPrimary && sourceForms.hasAcroForm())) {
                 try {
@@ -1001,10 +492,6 @@ void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
          {"/Outlines", "/StructTreeRoot", "/MarkInfo", "/NeedsRendering", "/Perms"}) {
         root.removeKey(key);
     }
-
-    if (preserveOutlines) {
-        installOutlines(primary, outlines, outputPages);
-    }
 }
 
 // Fast structural settings, not an optimization pass: optimize_file owns size tuning. The
@@ -1040,7 +527,7 @@ QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int
         if (sources.empty()) {
             return {nullptr, "no readable merge inputs"};
         }
-        assemblePages(*sources.front(), selections, true);
+        assemblePages(*sources.front(), selections);
 
         QPDFWriter w{*sources.front()};
         w.setOutputMemory();
@@ -1050,110 +537,6 @@ QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int
         return {w.getBufferSharedPointer(), ""};
     } catch (const std::exception& e) {
         return {nullptr, e.what()};
-    }
-}
-
-struct RangeSource {
-    QPDF& pdf;
-    std::vector<QPDFObjectHandle> const& pages;
-    QPDFAcroFormDocumentHelper forms;
-    QPDFPageLabelDocumentHelper labels;
-};
-
-QPDFObjectHandle copyInto(QPDF& dest, QPDF& source, QPDFObjectHandle value) {
-    if (value.isIndirect()) return dest.copyForeignObject(value);
-    return dest.copyForeignObject(source.makeIndirectObject(value));
-}
-
-void copyFieldsForPages(QPDF& dest, QPDF& source, std::set<QPDFObjGen> const& pageFields) {
-    QPDFObjectHandle acroForm = source.getRoot().getKey("/AcroForm");
-    if (!acroForm.isDictionary()) return;
-    QPDFObjectHandle fields = acroForm.getKey("/Fields");
-    if (!fields.isArray()) return;
-    std::vector<QPDFObjectHandle> kept;
-    for (auto const& field : fields.getArrayAsVector()) {
-        if (field.isIndirect() && pageFields.count(field.getObjGen())) {
-            kept.push_back(dest.copyForeignObject(field));
-        }
-    }
-    if (kept.empty()) return;
-    QPDFObjectHandle form = QPDFObjectHandle::newDictionary();
-    for (auto const& key : acroForm.getKeys()) {
-        if (key == "/Fields" || key == "/XFA") continue;
-        form.replaceKey(key, copyInto(dest, source, acroForm.getKey(key)));
-    }
-    form.replaceKey("/Fields", QPDFObjectHandle::newArray(kept));
-    dest.getRoot().replaceKey("/AcroForm", dest.makeIndirectObject(form));
-}
-
-QPDFObjectHandle ownedLabel(QPDF& dest, QPDFObjectHandle label) {
-    QPDFObjectHandle owned = QPDFObjectHandle::newDictionary();
-    for (auto const& key : label.getKeys()) {
-        QPDFObjectHandle value = label.getKey(key);
-        owned.replaceKey(key, value.isIndirect() ? dest.copyForeignObject(value) : value);
-    }
-    return owned;
-}
-
-int writeRange(RangeSource& source, int32_t first, int32_t last, const char* out_path) {
-    if (first < 0 || last < first || static_cast<size_t>(last) >= source.pages.size()) return -1;
-    auto dest = QPDF::create();
-    dest->emptyPDF();
-    QPDFObjectHandle srcRoot = source.pdf.getRoot();
-    QPDFObjectHandle destRoot = dest->getRoot();
-    for (auto const& key : srcRoot.getKeys()) {
-        if (key == "/Type" || key == "/Pages" || key == "/AcroForm" || key == "/PageLabels" ||
-            key == "/Outlines" || key == "/StructTreeRoot" || key == "/MarkInfo" ||
-            key == "/NeedsRendering" || key == "/Perms") {
-            continue;
-        }
-        destRoot.replaceKey(key, copyInto(*dest, source.pdf, srcRoot.getKey(key)));
-    }
-    QPDFObjectHandle info = source.pdf.getTrailer().getKey("/Info");
-    if (info.isDictionary()) {
-        dest->getTrailer().replaceKey("/Info", copyInto(*dest, source.pdf, info));
-    }
-
-    bool labelled = source.labels.hasPageLabels();
-    std::set<QPDFObjGen> pageFields;
-    std::vector<QPDFObjectHandle> labelNums;
-    for (int32_t index = first; index <= last; ++index) {
-        QPDFObjectHandle page = source.pages[static_cast<size_t>(index)];
-        dest->addPage(page, false);
-        for (auto& field : source.forms.getFormFieldsForPage(QPDFPageObjectHelper{page})) {
-            pageFields.insert(field.getObjectHandle().getObjGen());
-        }
-        if (labelled) {
-            long long outputIndex = index - first;
-            appendLabel(labelNums, outputIndex,
-                        ownedLabel(*dest, labelFor(source.labels, index, outputIndex)));
-        }
-    }
-    if (labelled) {
-        destRoot.replaceKey("/PageLabels", QPDFObjectHandle::newDictionary(
-                                               {{"/Nums", QPDFObjectHandle::newArray(labelNums)}}));
-    }
-    copyFieldsForPages(*dest, source.pdf, pageFields);
-    nullPagesOutsideTree(*dest);
-
-    FILE* out = createOutputFile(out_path);
-    if (!out) {
-        std::fprintf(stderr, "jpdfium qpdf file: cannot open output %s\n", out_path);
-        return -1;
-    }
-    bool writerOwnsFile = false;
-    try {
-        QPDFWriter w{*dest};
-        w.setOutputFile("jpdfium-out", out, true);
-        writerOwnsFile = true;
-        configureAssembledWriter(w);
-        w.setMinimumPDFVersion(source.pdf.getPDFVersion(), source.pdf.getExtensionLevel());
-        WriterLock lock{-1};
-        w.write();
-        return 0;
-    } catch (...) {
-        if (!writerOwnsFile) std::fclose(out);
-        throw;
     }
 }
 
@@ -1585,1394 +968,209 @@ std::string stripPdfNamePrefix(std::string name) {
     return name;
 }
 
-struct FontSource {
-    std::string name;
-    std::span<const uint8_t> data;
-};
+/**
+ * Check whether a candidate font's name matches the requested name.
+ *
+ * Matching is exact (case-sensitive, preserving subset prefixes).
+ * Leading '/' PDF name prefixes are stripped on both sides.
+ */
+bool isFontNameMatch(QPDFObjectHandle const& font, std::string const& candidate,
+                     std::string const& requested) {
+    (void)font;
+    std::string candExact = stripPdfNamePrefix(candidate);
+    std::string reqExact = stripPdfNamePrefix(requested);
+    return candExact == reqExact;
+}
 
-struct EmbedFontsResult {
+struct ReplaceFontResult {
     std::shared_ptr<Buffer> buffer;
     std::string error;
     int32_t rc = 0;
 };
 
-constexpr uint16_t kStandardHigh[96] = {
-    0,      0xA1,   0xA2,   0xA3,   0x2044, 0xA5,   0x192,  0xA7,   0xA4, 0x27,  0x201C, 0xAB,
-    0x2039, 0x203A, 0xFB01, 0xFB02, 0,      0x2013, 0x2020, 0x2021, 0xB7, 0,     0xB6,   0x2022,
-    0x201A, 0x201E, 0x201D, 0xBB,   0x2026, 0x2030, 0,      0xBF,   0,    0x60,  0xB4,   0x2C6,
-    0x2DC,  0xAF,   0x2D8,  0x2D9,  0xA8,   0,      0x2DA,  0xB8,   0,    0x2DD, 0x2DB,  0x2C7,
-    0x2014, 0,      0,      0,      0,      0,      0,      0,      0,    0,     0,      0,
-    0,      0,      0,      0,      0,      0xC6,   0,      0xAA,   0,    0,     0,      0,
-    0x141,  0xD8,   0x152,  0xBA,   0,      0,      0,      0,      0,    0xE6,  0,      0,
-    0,      0x131,  0,      0,      0x142,  0xF8,   0x153,  0xDF,   0,    0,     0,      0};
-constexpr uint16_t kMacRomanHigh[128] = {
-    0xC4,   0xC5,   0xC7,   0xC9,   0xD1,   0xD6,  0xDC,   0xE1,   0xE0,   0xE2,   0xE4,   0xE3,
-    0xE5,   0xE7,   0xE9,   0xE8,   0xEA,   0xEB,  0xED,   0xEC,   0xEE,   0xEF,   0xF1,   0xF3,
-    0xF2,   0xF4,   0xF6,   0xF5,   0xFA,   0xF9,  0xFB,   0xFC,   0x2020, 0xB0,   0xA2,   0xA3,
-    0xA7,   0x2022, 0xB6,   0xDF,   0xAE,   0xA9,  0x2122, 0xB4,   0xA8,   0x2260, 0xC6,   0xD8,
-    0x221E, 0xB1,   0x2264, 0x2265, 0xA5,   0xB5,  0x2202, 0x2211, 0x220F, 0x3C0,  0x222B, 0xAA,
-    0xBA,   0x3A9,  0xE6,   0xF8,   0xBF,   0xA1,  0xAC,   0x221A, 0x192,  0x2248, 0x2206, 0xAB,
-    0xBB,   0x2026, 0x20,   0xC0,   0xC3,   0xD5,  0x152,  0x153,  0x2013, 0x2014, 0x201C, 0x201D,
-    0x2018, 0x2019, 0xF7,   0x25CA, 0xFF,   0x178, 0x2044, 0xA4,   0x2039, 0x203A, 0xFB01, 0xFB02,
-    0x2021, 0xB7,   0x201A, 0x201E, 0x2030, 0xC2,  0xCA,   0xC1,   0xCB,   0xC8,   0xCD,   0xCE,
-    0xCF,   0xCC,   0xD3,   0xD4,   0xF8FF, 0xD2,  0xDA,   0xDB,   0xD9,   0x131,  0x2C6,  0x2DC,
-    0xAF,   0x2D8,  0x2D9,  0x2DA,  0xB8,   0x2DD, 0x2DB,  0x2C7};
-constexpr uint16_t kWinAnsiHigh[32] = {
-    0x20AC, 0x2022, 0x201A, 0x192,  0x201E, 0x2026, 0x2020, 0x2021, 0x2C6,  0x2030, 0x160,
-    0x2039, 0x152,  0x2022, 0x17D,  0x2022, 0x2022, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
-    0x2013, 0x2014, 0x2DC,  0x2122, 0x161,  0x203A, 0x153,  0x2022, 0x17E,  0x178};
-
-enum class BaseEncoding { Standard, WinAnsi, MacRoman };
-
-uint32_t baseEncodingUnicode(BaseEncoding enc, int code) {
-    if (code < 0x20) return 0;
-    if (code < 0x7F) {
-        if (enc == BaseEncoding::Standard && code == 0x27) return 0x2019;
-        if (enc == BaseEncoding::Standard && code == 0x60) return 0x2018;
-        return code;
-    }
-    if (enc == BaseEncoding::MacRoman) return code >= 0x80 ? kMacRomanHigh[code - 0x80] : 0;
-    if (enc == BaseEncoding::WinAnsi) {
-        if (code == 0xA0 || code == 0xAD) return code - 0x80;
-        return code >= 0xA0 ? code : (code >= 0x80 ? kWinAnsiHigh[code - 0x80] : 0x2022);
-    }
-    return code >= 0xA0 ? kStandardHigh[code - 0xA0] : 0;
-}
-
-enum class ProgramKind { TrueType, OpenType, BareCff, Type1 };
-
-struct FontProgram {
-    FT_Face face = nullptr;
-    ProgramKind kind{};
-    bool usable = false;
-    bool noSubsetting = false;
-    std::string bytes;
-    long long length1 = 0, length2 = 0, length3 = 0;
-    std::map<std::tuple<ProgramKind, bool, std::set<FT_UInt>>, QPDFObjectHandle> streams;
-};
-
-bool splitType1(std::span<const uint8_t> in, FontProgram& out) {
-    std::string clear, binary, tail;
-    if (in.size() > 6 && in[0] == 0x80) {
-        for (size_t i = 0; i + 6 <= in.size() && in[i] == 0x80 && in[i + 1] != 3;) {
-            size_t len = in[i + 2] | in[i + 3] << 8 | in[i + 4] << 16 | size_t(in[i + 5]) << 24;
-            if (i + 6 + len > in.size()) return false;
-            (in[i + 1] == 2 ? binary : (binary.empty() ? clear : tail))
-                .append(reinterpret_cast<const char*>(in.data()) + i + 6, len);
-            i += 6 + len;
-        }
-    } else {
-        std::string_view s(reinterpret_cast<const char*>(in.data()), in.size());
-        size_t eexec = s.find("eexec"), mark = s.rfind("cleartomark");
-        if (eexec == s.npos) return false;
-        size_t start = s.find_first_not_of(" \t\r\n", eexec + 5);
-        if (start == s.npos) return false;
-        size_t end = mark == s.npos || mark < start ? s.size() : mark;
-        while (end < s.size() && end > start &&
-               (s[end - 1] == '0' || std::isspace(uint8_t(s[end - 1]))))
-            --end;
-        clear = s.substr(0, start);
-        tail = s.substr(end);
-        auto body = s.substr(start, end - start);
-        if (body.size() >= 4 && std::all_of(body.begin(), body.begin() + 4,
-                                            [](char c) { return std::isxdigit(uint8_t(c)); })) {
-            int hi = -1;
-            for (char c : body) {
-                if (!std::isxdigit(uint8_t(c))) continue;
-                int v = std::isdigit(uint8_t(c)) ? c - '0' : (std::tolower(c) - 'a' + 10);
-                if (hi < 0)
-                    hi = v;
-                else
-                    binary.push_back(char(hi << 4 | v)), hi = -1;
-            }
-        } else {
-            binary = body;
-        }
-    }
-    if (clear.empty() || binary.empty()) return false;
-    out.bytes = clear + binary + tail;
-    out.length1 = clear.size(), out.length2 = binary.size(), out.length3 = tail.size();
-    return true;
-}
-
-bool loadProgram(FT_Library lib, std::span<const uint8_t> data, FontProgram& p) {
-    if (data.size() < 4 || std::memcmp(data.data(), "ttcf", 4) == 0 ||
-        FT_New_Memory_Face(lib, data.data(), FT_Long(data.size()), 0, &p.face))
-        return false;
-    std::string_view format = FT_Get_Font_Format(p.face);
-    FT_ULong len = 0;
-    if (FT_IS_SFNT(p.face)) {
-        if (!FT_Load_Sfnt_Table(p.face, FT_MAKE_TAG('C', 'F', 'F', '2'), 0, nullptr, &len))
-            return false;
-        bool glyf = !FT_Load_Sfnt_Table(p.face, FT_MAKE_TAG('g', 'l', 'y', 'f'), 0, nullptr, &len);
-        p.kind = glyf ? ProgramKind::TrueType : ProgramKind::OpenType;
-        FT_ULong os2Len = 0;
-        if (!FT_Load_Sfnt_Table(p.face, FT_MAKE_TAG('O', 'S', '/', '2'), 0, nullptr, &os2Len) &&
-            os2Len >= 10) {
-            std::vector<uint8_t> os2(os2Len);
-            if (!FT_Load_Sfnt_Table(p.face, FT_MAKE_TAG('O', 'S', '/', '2'), 0, os2.data(),
-                                    &os2Len) &&
-                os2Len >= 10) {
-                uint16_t fsType = uint16_t(os2[8] << 8 | os2[9]);
-                p.noSubsetting = (fsType & 0x0100) != 0;
-            }
-        }
-    } else if (format == "CFF") {
-        p.kind = ProgramKind::BareCff;
-    } else if (format == "Type 1") {
-        p.kind = ProgramKind::Type1;
-        return splitType1(data, p);
-    } else {
-        return false;
-    }
-    p.bytes.assign(reinterpret_cast<const char*>(data.data()), data.size());
-    return true;
-}
-
-std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs) {
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-    std::vector<uint32_t> gids;
-    gids.reserve(glyphs.size());
-    for (FT_UInt g : glyphs) gids.push_back(static_cast<uint32_t>(g));
-    std::vector<uint32_t> unicodes;
-    FT_UInt gid = 0;
-    if (!FT_Select_Charmap(p.face, FT_ENCODING_UNICODE)) {
-        for (FT_ULong u = FT_Get_First_Char(p.face, &gid); gid;
-             u = FT_Get_Next_Char(p.face, u, &gid)) {
-            if (glyphs.contains(gid)) unicodes.push_back(static_cast<uint32_t>(u));
-        }
-    }
-    RustBuffer subset;
-    int64_t outLen = 0;
-    int rc = jpdfium_rust_font_subset_glyphs(
-        reinterpret_cast<const uint8_t*>(p.bytes.data()), static_cast<int64_t>(p.bytes.size()),
-        gids.data(), static_cast<int32_t>(gids.size()), unicodes.data(),
-        static_cast<int32_t>(unicodes.size()), &subset.ptr, &outLen);
-    std::string out;
-    if (rc == JPDFIUM_OK && subset.ptr && outLen > 0) {
-        out.assign(reinterpret_cast<const char*>(subset.ptr), static_cast<size_t>(outLen));
-    }
-    // An empty result makes the caller keep the original program, which is
-    // the required fallback for bare CFF/Type1 fonts skera cannot parse.
-    return out;
-#else
-    if (p.bytes.size() > std::numeric_limits<unsigned int>::max()) return {};
-    hb_blob_t* blob = hb_blob_create(p.bytes.data(), static_cast<unsigned int>(p.bytes.size()),
-                                     HB_MEMORY_MODE_READONLY, nullptr, nullptr);
-    hb_face_t* face = hb_face_create(blob, 0);
-    hb_blob_destroy(blob);
-    std::string out;
-    if (hb_subset_input_t* input = hb_subset_input_create_or_fail()) {
-        for (FT_UInt g : glyphs) hb_set_add(hb_subset_input_glyph_set(input), g);
-        FT_UInt gid = 0;
-        if (!FT_Select_Charmap(p.face, FT_ENCODING_UNICODE)) {
-            for (FT_ULong u = FT_Get_First_Char(p.face, &gid); gid;
-                 u = FT_Get_Next_Char(p.face, u, &gid))
-                if (glyphs.contains(gid)) hb_set_add(hb_subset_input_unicode_set(input), u);
-        }
-        hb_subset_input_set_flags(input, HB_SUBSET_FLAGS_RETAIN_GIDS | HB_SUBSET_FLAGS_GLYPH_NAMES |
-                                             HB_SUBSET_FLAGS_NOTDEF_OUTLINE);
-        if (hb_face_t* subset = hb_subset_or_fail(face, input)) {
-            hb_blob_t* result = hb_face_reference_blob(subset);
-            unsigned length = 0;
-            const char* data = hb_blob_get_data(result, &length);
-            out.assign(data, length);
-            hb_blob_destroy(result);
-            hb_face_destroy(subset);
-        }
-        hb_subset_input_destroy(input);
-    }
-    hb_face_destroy(face);
-    return out;
-#endif
-}
-
-QPDFObjectHandle makeProgramStream(QPDF& qpdf, FontProgram const& p, ProgramKind kind, bool cid,
-                                   std::string const& subset) {
-    auto const& bytes = subset.empty() ? p.bytes : subset;
-    auto stream = QPDFObjectHandle::newStream(&qpdf, bytes);
-    auto dict = stream.getDict();
-    if (kind == ProgramKind::TrueType)
-        dict.replaceKey("/Length1", QPDFObjectHandle::newInteger(bytes.size()));
-    if (kind == ProgramKind::Type1) {
-        dict.replaceKey("/Length1", QPDFObjectHandle::newInteger(p.length1));
-        dict.replaceKey("/Length2", QPDFObjectHandle::newInteger(p.length2));
-        dict.replaceKey("/Length3", QPDFObjectHandle::newInteger(p.length3));
-    }
-    char const* subtype = kind == ProgramKind::OpenType  ? "/OpenType"
-                          : kind != ProgramKind::BareCff ? nullptr
-                          : cid                          ? "/CIDFontType0C"
-                                                         : "/Type1C";
-    if (subtype) dict.replaceKey("/Subtype", QPDFObjectHandle::newName(subtype));
-    return stream;
-}
-
-FT_UInt glyphForName(FT_Face face, std::string const& name) {
-    if (FT_HAS_GLYPH_NAMES(face)) {
-        if (FT_UInt gid = FT_Get_Name_Index(face, name.c_str())) return gid;
-    }
-    // The AGL uXXXX form requires uppercase digits; uniXXXX keeps its old leniency.
-    auto hexValue = [](std::string const& text, bool lowercase) -> uint32_t {
-        uint32_t value = 0;
-        for (char c : text) {
-            int digit = -1;
-            if (c >= '0' && c <= '9') digit = c - '0';
-            if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
-            if (lowercase && c >= 'a' && c <= 'f') digit = c - 'a' + 10;
-            if (digit < 0) return 0;
-            value = (value << 4) | static_cast<uint32_t>(digit);
-        }
-        return value;
-    };
-    uint32_t u = 0;
-    if (name.size() == 7 && name.starts_with("uni")) {
-        u = hexValue(name.substr(3), true);
-    } else if (name.size() >= 5 && name.size() <= 7 && name[0] == 'u' && !name.starts_with("uni")) {
-        u = hexValue(name.substr(1), false);
-        if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) u = 0;
-    } else if (name.size() == 1) {
-        u = static_cast<uint8_t>(name[0]);
-    }
-    if (!u) {
-        auto const* first = std::begin(kAdobeGlyphNames);
-        auto const* last = std::end(kAdobeGlyphNames);
-        auto it = std::lower_bound(first, last, name,
-                                   [](AdobeGlyphName const& entry, std::string const& value) {
-                                       return std::strcmp(entry.name, value.c_str()) < 0;
-                                   });
-        if (it != last && name == it->name) u = it->unicode;
-    }
-    return u && !FT_Select_Charmap(face, FT_ENCODING_UNICODE) ? FT_Get_Char_Index(face, u) : 0;
-}
-
-struct SimpleEncoding {
-    BaseEncoding base = BaseEncoding::Standard;
-    bool namedBase = false;
-    std::map<int, std::string> differences;
-};
-
-SimpleEncoding parseEncoding(QPDFObjectHandle const& font) {
-    SimpleEncoding enc;
-    auto encoding = font.getKey("/Encoding");
-    auto base = encoding.isDictionary() ? encoding.getKey("/BaseEncoding") : encoding;
-    enc.namedBase =
-        base.isNameAndEquals("/WinAnsiEncoding") || base.isNameAndEquals("/MacRomanEncoding");
-    if (base.isNameAndEquals("/WinAnsiEncoding")) enc.base = BaseEncoding::WinAnsi;
-    if (base.isNameAndEquals("/MacRomanEncoding")) enc.base = BaseEncoding::MacRoman;
-    auto differences =
-        encoding.isDictionary() ? encoding.getKey("/Differences") : QPDFObjectHandle();
-    int code = 0;
-    for (auto& item :
-         differences.isArray() ? differences.getArrayAsVector() : std::vector<QPDFObjectHandle>{}) {
-        if (item.isInteger())
-            code = item.getIntValueAsInt();
-        else if (item.isName()) {
-            if (code >= 0 && code <= 255) enc.differences[code] = item.getName().substr(1);
-            if (code <= 255) ++code;
-        }
-    }
-    return enc;
-}
-
-FT_UInt glyphForCode(FT_Face face, int code, bool symbolic, SimpleEncoding const& enc) {
-    if (auto it = enc.differences.find(code); it != enc.differences.end()) {
-        FT_UInt gid = it->second == ".notdef" ? 0 : glyphForName(face, it->second);
-        if (gid || !symbolic) return gid;
-    } else if (uint32_t u = symbolic ? 0 : baseEncodingUnicode(enc.base, code)) {
-        if (!FT_Select_Charmap(face, FT_ENCODING_UNICODE)) {
-            if (FT_UInt gid = FT_Get_Char_Index(face, u)) return gid;
-        }
-    }
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int i = 0; i < face->num_charmaps; ++i) {
-            if ((face->charmaps[i]->encoding == FT_ENCODING_UNICODE) != (pass == 1)) continue;
-            FT_Set_Charmap(face, face->charmaps[i]);
-            if (FT_UInt gid = FT_Get_Char_Index(face, code)) return gid;
-            if (FT_UInt gid = FT_Get_Char_Index(face, 0xF000 | code)) return gid;
-        }
-    }
-    return 0;
-}
-
-void addWidths(QPDFObjectHandle font, FT_Face face, bool symbolic) {
-    auto enc = parseEncoding(font);
-    auto widths = QPDFObjectHandle::newArray();
-    for (int code = 0; code < 256; ++code) {
-        FT_Fixed advance = 0;
-        FT_Get_Advance(face, glyphForCode(face, code, symbolic, enc), FT_LOAD_NO_SCALE, &advance);
-        widths.appendItem(QPDFObjectHandle::newInteger(
-            advance * 1000 / (face->units_per_EM ? face->units_per_EM : 1000)));
-    }
-    font.replaceKey("/FirstChar", QPDFObjectHandle::newInteger(0));
-    font.replaceKey("/LastChar", QPDFObjectHandle::newInteger(255));
-    font.replaceKey("/Widths", widths);
-}
-
-bool reachesSameGlyphs(FT_Library lib, std::string const& subset, FT_Face original,
-                       SimpleEncoding const& enc) {
-    FT_Face face = nullptr;
-    if (subset.empty() || FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(subset.data()),
-                                             FT_Long(subset.size()), 0, &face))
-        return false;
-    bool same = true;
-    for (int code = 0; same && code < 256; ++code)
-        same = glyphForCode(face, code, false, enc) == glyphForCode(original, code, false, enc);
-    FT_Done_Face(face);
-    return same;
-}
-
-int unicodePreference(FT_ULong u, bool symbolic) {
-    if (u >= 0xE000 && u <= 0xF8FF) return 0;
-    if (!symbolic) return 1;
-    if (u >= 0x2700 && u < 0x27C0) return 4;
-    return u < 0x80 ? 1 : u >= 0x2000 && u < 0x2C00 ? 3 : 2;
-}
-
-std::map<FT_UInt, FT_ULong> unicodeByGlyph(FT_Face face, bool symbolic) {
-    std::map<FT_UInt, FT_ULong> unicodeOf;
-    if (FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return unicodeOf;
-    FT_UInt gid = 0;
-    for (FT_ULong u = FT_Get_First_Char(face, &gid); gid; u = FT_Get_Next_Char(face, u, &gid)) {
-        auto it = unicodeOf.try_emplace(gid, u).first;
-        if (unicodePreference(u, symbolic) > unicodePreference(it->second, symbolic))
-            it->second = u;
-    }
-    return unicodeOf;
-}
-
-void setToUnicode(QPDF& qpdf, QPDFObjectHandle font, std::map<uint32_t, FT_ULong> const& codes,
-                  bool twoByte) {
-    if (codes.empty() || font.hasKey("/ToUnicode")) return;
-    std::string cmap = std::string(
-                           "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
-                           "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> "
-                           "def\n/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n") +
-                       (twoByte ? "1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
-                                : "1 begincodespacerange <00> <FF> endcodespacerange\n");
-    std::string entries;
-    size_t count = 0;
-    for (auto [code, u] : codes) {
-        char entry[40];
-        int n = std::snprintf(entry, sizeof entry, twoByte ? "<%04X> " : "<%02X> ", code);
-        if (u > 0xFFFF)
-            std::snprintf(entry + n, sizeof entry - n, "<%04lX%04lX>\n",
-                          0xD800 + ((u - 0x10000) >> 10), 0xDC00 + ((u - 0x10000) & 0x3FF));
-        else
-            std::snprintf(entry + n, sizeof entry - n, "<%04lX>\n", u);
-        entries += entry;
-        if (++count % 100 == 0 || count == codes.size()) {
-            cmap +=
-                std::to_string((count - 1) % 100 + 1) + " beginbfchar\n" + entries + "endbfchar\n";
-            entries.clear();
-        }
-    }
-    cmap += "endcmap CMapName currentdict /CMap defineresource pop end end\n";
-    font.replaceKey("/ToUnicode", QPDFObjectHandle::newStream(&qpdf, cmap));
-}
-
-struct UnicodeScalar {
-    // A ToUnicode destination can pack a surrogate pair into one 32-bit value;
-    // FreeType indexes by the decoded scalar instead.
-    static uint32_t decode(uint32_t value) {
-        if (value <= 0xFFFF) return value;
-        uint32_t high = value >> 16, low = value & 0xFFFF;
-        if (high < 0xD800 || high > 0xDBFF || low < 0xDC00 || low > 0xDFFF) return 0;
-        return 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
-    }
-};
-
-// CIDs are two-byte codes for the Identity encodings this rewrite supports, so a
-// ToUnicode mapping outside that range cannot describe the document and is rejected
-// instead of being allowed to size the generated CIDToGIDMap.
-constexpr uint32_t kMaxCid = 0xFFFF;
-// Overlapping full-width ranges would otherwise cost 65536 inserts per line.
-constexpr uint64_t kMaxToUnicodeEntries = 1 << 20;
-
-std::map<uint32_t, uint32_t> parseToUnicode(QPDFObjectHandle const& font) {
-    std::map<uint32_t, uint32_t> map;
-    auto stream = font.getKey("/ToUnicode");
-    if (!stream.isStream()) return map;
-    // Inherited mappings are not in this stream; substituting a program without
-    // resolving them would drop every inherited code from /CIDToGIDMap.
-    if (stream.getDict().hasKey("/UseCMap")) return {};
-    std::shared_ptr<Buffer> data;
-    try {
-        data = stream.getStreamData(qpdf_dl_generalized);
-    } catch (std::exception const&) {
-        return {};
-    }
-    if (!data || !data->getSize()) return map;
-    std::string text(reinterpret_cast<char const*>(data->getBuffer()), data->getSize());
-    if (text.find("usecmap") != std::string::npos) return {};
-
-    // PDF hex strings may interleave whitespace and pad an odd final digit with
-    // zero. The byte count decides whether the value can name a CID or a scalar.
-    auto hexAt = [&](size_t& pos, uint32_t& value, size_t& bytes) {
-        if (pos >= text.size() || text[pos] != '<') return false;
-        ++pos;
-        std::string digits;
-        while (pos < text.size() && text[pos] != '>') {
-            unsigned char c = uint8_t(text[pos++]);
-            if (std::isspace(c)) continue;
-            if (!std::isxdigit(c) || digits.size() >= 8) return false;
-            digits += char(c);
-        }
-        if (pos >= text.size() || digits.empty()) return false;
-        ++pos;
-        if (digits.size() % 2) digits += '0';
-        value = uint32_t(std::strtoul(digits.c_str(), nullptr, 16));
-        bytes = digits.size() / 2;
-        return true;
-    };
-    auto validDestination = [](uint32_t value, size_t bytes) {
-        if (bytes <= 2) return true;
-        // Four bytes is a surrogate pair only when it decodes to a valid scalar.
-        return bytes == 4 && UnicodeScalar::decode(value) != 0;
-    };
-    uint64_t entries = 0;
-    auto skipSpace = [&](size_t& pos) {
-        for (;;) {
-            while (pos < text.size() && std::isspace(uint8_t(text[pos]))) ++pos;
-            if (pos >= text.size() || text[pos] != '%') return;
-            while (pos < text.size() && text[pos] != '\n' && text[pos] != '\r') ++pos;
-        }
-    };
-
-    auto parseChars = [&](size_t pos, size_t end) {
-        while (pos < end) {
-            skipSpace(pos);
-            if (pos >= end) break;
-            uint32_t code = 0;
-            size_t codeBytes = 0;
-            if (!hexAt(pos, code, codeBytes) || codeBytes > 2 || code > kMaxCid) return false;
-            skipSpace(pos);
-            uint32_t unicode = 0;
-            size_t destinationBytes = 0;
-            if (!hexAt(pos, unicode, destinationBytes) ||
-                !validDestination(unicode, destinationBytes) || ++entries > kMaxToUnicodeEntries)
-                return false;
-            map[code] = UnicodeScalar::decode(unicode);
-        }
-        return true;
-    };
-    auto parseRanges = [&](size_t pos, size_t end) {
-        while (pos < end) {
-            skipSpace(pos);
-            if (pos >= end) break;
-            uint32_t low = 0;
-            size_t lowBytes = 0;
-            if (!hexAt(pos, low, lowBytes) || lowBytes > 2) return false;
-            skipSpace(pos);
-            uint32_t high = 0;
-            size_t highBytes = 0;
-            if (!hexAt(pos, high, highBytes) || highBytes > 2 || high < low || high > kMaxCid)
-                return false;
-            skipSpace(pos);
-            if (pos < end && text[pos] == '[') {
-                ++pos;
-                uint64_t expected = uint64_t(high) - low + 1;
-                if ((entries += expected) > kMaxToUnicodeEntries) return false;
-                for (uint64_t i = 0; i < expected; ++i) {
-                    skipSpace(pos);
-                    uint32_t unicode = 0;
-                    size_t destinationBytes = 0;
-                    if (!hexAt(pos, unicode, destinationBytes) ||
-                        !validDestination(unicode, destinationBytes))
-                        return false;
-                    map[low + uint32_t(i)] = UnicodeScalar::decode(unicode);
-                }
-                skipSpace(pos);
-                if (pos >= end || text[pos] != ']') return false;
-                ++pos;
-            } else {
-                uint32_t unicode = 0;
-                size_t destinationBytes = 0;
-                if (!hexAt(pos, unicode, destinationBytes) ||
-                    !validDestination(unicode, destinationBytes))
-                    return false;
-                if ((entries += uint64_t(high) - low + 1) > kMaxToUnicodeEntries) return false;
-                // A surrogate pair increments its last byte, which must not carry.
-                if (destinationBytes == 4 && (unicode & 0xFF) + (high - low) > 0xFF) return false;
-                uint64_t base = UnicodeScalar::decode(unicode);
-                for (uint32_t code = low; code <= high; ++code) {
-                    uint64_t value = base + (code - low);
-                    if (value > 0x10FFFF) return false;
-                    map[code] = uint32_t(value);
-                }
-            }
-        }
-        return true;
-    };
-
-    size_t pos = 0;
-    while ((pos = text.find("beginbfchar", pos)) != std::string::npos) {
-        pos += std::strlen("beginbfchar");
-        size_t end = text.find("endbfchar", pos);
-        if (end == std::string::npos || !parseChars(pos, end)) return {};
-        pos = end + std::strlen("endbfchar");
-    }
-    pos = 0;
-    while ((pos = text.find("beginbfrange", pos)) != std::string::npos) {
-        pos += std::strlen("beginbfrange");
-        size_t end = text.find("endbfrange", pos);
-        if (end == std::string::npos || !parseRanges(pos, end)) return {};
-        pos = end + std::strlen("endbfrange");
-    }
-    return map;
-}
-
-bool cidGlyphOrderMatches(FT_Face face, std::map<uint32_t, uint32_t> const& unicodeByCid) {
-    if (unicodeByCid.empty() || FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return false;
-    for (auto const& [cid, unicode] : unicodeByCid) {
-        if (FT_Get_Char_Index(face, unicode) != cid) return false;
-    }
-    return true;
-}
-
-bool sharedCidDescendant(std::vector<QPDFObjectHandle> const& fonts,
-                         QPDFObjectHandle const& target) {
-    if (!target.isIndirect()) return false;
-    QPDFObjGen targetObj = target.getObjGen();
-    std::set<QPDFObjGen> seen;
-    int parents = 0;
-    for (auto const& font : fonts) {
-        if (font.isIndirect() && !seen.insert(font.getObjGen()).second) continue;
-        auto descendants = font.getKey("/DescendantFonts");
-        if (!descendants.isArray() || descendants.getArrayNItems() == 0) continue;
-        auto candidate = descendants.getArrayItem(0);
-        if (candidate.isIndirect() && candidate.getObjGen() == targetObj && ++parents > 1) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Two-byte codes shown per font resource name; text drawn before any Tf is kept
-// under "" because it may use a font inherited from the invoking stream.
-class DrawnCodes : public QPDFObjectHandle::ParserCallbacks {
-   public:
-    explicit DrawnCodes(std::map<std::string, std::set<uint32_t>>& codes) : codes_(codes) {}
-
-    void handleObject(QPDFObjectHandle object) override {
-        if (!object.isOperator()) {
-            operands_.push_back(object);
-            return;
-        }
-        std::string op = object.getOperatorValue();
-        if (op == "Tf" && operands_.size() >= 2 && operands_[operands_.size() - 2].isName()) {
-            font_ = operands_[operands_.size() - 2].getName();
-        } else if ((op == "Tj" || op == "'" || op == "\"") && !operands_.empty()) {
-            add(operands_.back());
-        } else if (op == "TJ" && !operands_.empty() && operands_.back().isArray()) {
-            for (auto const& item : operands_.back().getArrayAsVector()) add(item);
-        }
-        operands_.clear();
-    }
-
-    void handleEOF() override {
-        font_.clear();
-        operands_.clear();
-    }
-
-   private:
-    void add(QPDFObjectHandle const& text) {
-        if (!text.isString()) return;
-        std::string bytes = text.getStringValue();
-        auto& codes = codes_[font_];
-        for (size_t i = 0; i + 1 < bytes.size(); i += 2)
-            codes.insert(uint32_t(uint8_t(bytes[i])) << 8 | uint8_t(bytes[i + 1]));
-    }
-
-    std::map<std::string, std::set<uint32_t>>& codes_;
-    std::vector<QPDFObjectHandle> operands_;
-    std::string font_;
-};
-
-// Drawn CIDs need a ToUnicode entry and a donor glyph, or the remap shows .notdef.
-bool donorCoversDrawnCids(FT_Face face, std::map<uint32_t, uint32_t> const& unicodeByCid,
-                          std::set<uint32_t> const& drawn) {
-    if (FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return false;
-    return std::ranges::all_of(drawn, [&](uint32_t cid) {
-        auto entry = unicodeByCid.find(cid);
-        return entry != unicodeByCid.end() && FT_Get_Char_Index(face, entry->second) != 0;
-    });
-}
-
-void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool symbolic) {
-    auto enc = parseEncoding(font);
-    auto unicodeOf = unicodeByGlyph(face, symbolic);
-    std::map<uint32_t, FT_ULong> codes;
-    auto differences = QPDFObjectHandle::newArray();
-    for (int code = 0; code < 256; ++code) {
-        FT_UInt gid = glyphForCode(face, code, symbolic, enc);
-        bool differs = enc.differences.contains(code);
-        FT_ULong u = symbolic || differs ? 0 : baseEncodingUnicode(enc.base, code);
-        if (auto it = unicodeOf.find(gid); !u && gid && it != unicodeOf.end()) u = it->second;
-        if (!symbolic && !enc.namedBase &&
-            (differs || u != baseEncodingUnicode(BaseEncoding::WinAnsi, code))) {
-            char name[64] = ".notdef";
-            if (differs)
-                std::snprintf(name, sizeof name, "%s", enc.differences.at(code).c_str());
-            else if (!gid || !FT_HAS_GLYPH_NAMES(face) ||
-                     FT_Get_Glyph_Name(face, gid, name, sizeof name))
-                std::snprintf(name, sizeof name, u ? "uni%04lX" : ".notdef", u);
-            differences.appendItem(QPDFObjectHandle::newInteger(code));
-            differences.appendItem(QPDFObjectHandle::newName(std::string("/") + name));
-        }
-        if (gid && u) codes[code] = u;
-    }
-    if (!symbolic && !enc.namedBase) {
-        auto encoding = QPDFObjectHandle::newDictionary();
-        encoding.replaceKey("/Type", QPDFObjectHandle::newName("/Encoding"));
-        encoding.replaceKey("/BaseEncoding", QPDFObjectHandle::newName("/WinAnsiEncoding"));
-        encoding.replaceKey("/Differences", differences);
-        font.replaceKey("/Encoding", encoding);
-    }
-    setToUnicode(qpdf, font, codes, false);
-}
-
-QPDFObjectHandle newDescriptor(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool symbolic) {
-    auto scaled = [&](long v) {
-        return QPDFObjectHandle::newInteger(v * 1000 /
-                                            (face->units_per_EM ? face->units_per_EM : 1000));
-    };
-    bool italic = face->style_flags & FT_STYLE_FLAG_ITALIC;
-    auto* os2 = static_cast<TT_OS2*>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
-    auto bbox = QPDFObjectHandle::newArray();
-    for (long v : {face->bbox.xMin, face->bbox.yMin, face->bbox.xMax, face->bbox.yMax})
-        bbox.appendItem(scaled(v));
-    auto d = QPDFObjectHandle::newDictionary();
-    d.replaceKey("/Type", QPDFObjectHandle::newName("/FontDescriptor"));
-    d.replaceKey("/FontName", font.getKey("/BaseFont"));
-    d.replaceKey("/Flags", QPDFObjectHandle::newInteger((symbolic ? 4 : 32) | (italic ? 64 : 0) |
-                                                        (FT_IS_FIXED_WIDTH(face) ? 1 : 0)));
-    d.replaceKey("/FontBBox", bbox);
-    d.replaceKey("/ItalicAngle", QPDFObjectHandle::newInteger(italic ? -12 : 0));
-    d.replaceKey("/Ascent", scaled(face->ascender));
-    d.replaceKey("/Descent", scaled(face->descender));
-    d.replaceKey("/CapHeight", scaled(os2 && os2->sCapHeight ? os2->sCapHeight : face->ascender));
-    d.replaceKey("/StemV",
-                 QPDFObjectHandle::newInteger(face->style_flags & FT_STYLE_FLAG_BOLD ? 120 : 80));
-    return qpdf.makeIndirectObject(d);
-}
-
 /**
- * Loads a PDF through {@p load}, embeds the requested font programs, and
- * optionally writes the rewritten document to {@p out}.
+ * Replace embedded font program streams matching an exact /BaseFont name.
  *
- * <p>When {@p onlyMissing} is true, fonts whose family is already embedded are
- * left untouched. The returned result carries the output bytes, a diagnostic
- * message on failure, and the number of embedded faces.
+ * Safety & Invariant Guarantees:
+ * - Refuses signed documents: any /ByteRange, /FT /Sig, or /V signature dictionaries
+ *   immediately abort with rc = -3 because rewriting invalidates document signatures.
+ * - Password-protected documents that cannot be decrypted abort with rc = -2.
+ * - Searches all font dictionaries in the document, including direct /Type /Font
+ *   objects, resource dictionaries of pages and Form XObjects (streams), and AcroForm /DR.
+ * - Replaces /FontFile2 (TrueType) and /FontFile3 (CFF / OpenType), updating /Length1.
+ * - Refuses Type 1 /FontFile without Length1/2/3 with rc = -4 to avoid corrupting Type 1 fonts.
+ * - Deduplicates shared indirect /FontDescriptor dictionaries to prevent double-replacement
+ *   or corrupted stream state.
+ * - Serializes QPDF writer operations with WriterLock to guarantee thread safety.
+ *
+ * Return codes:
+ *   0: success, buffer populated
+ *   1: no matching font descriptor stream found
+ *  -1: general / QPDF parsing exception
+ *  -2: password-protected document
+ *  -3: signed document (ByteRange / signature field detected)
+ *  -4: unsupported font program type (e.g. Type 1 /FontFile)
  */
-EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
-                            std::vector<FontSource> const& sources, int32_t mode,
-                            FILE* out = nullptr) {
-    struct Programs : std::vector<FontProgram> {
-        FT_Library lib = nullptr;
-        ~Programs() {
-            for (auto& p : *this)
-                if (p.face) FT_Done_Face(p.face);
-            if (lib) FT_Done_FreeType(lib);
-        }
-    } programs;
-    programs.resize(sources.size());
-    FT_Library& lib = programs.lib;
+ReplaceFontResult replaceFontStream(std::span<const uint8_t> input, std::string const& baseFont,
+                                    std::span<const uint8_t> fontData) {
     try {
-        if (FT_Init_FreeType(&lib)) return {nullptr, "FreeType init failed", -1};
         auto qpdf = QPDF::create();
-        load(*qpdf);
+        qpdf->processMemoryFile("font-in", reinterpret_cast<const char*>(input.data()),
+                                input.size());
 
-        // Reject signed documents before touching any object: incremental
-        // saves and signature byte ranges cannot survive a font rewrite.
-        auto hasSignatureValue = [](QPDFObjectHandle const& field) {
-            if (!field.isDictionary()) return false;
-            auto value = field.getKey("/V");
-            return field.hasKey("/ByteRange") ||
-                   (value.isDictionary() && value.hasKey("/ByteRange"));
-        };
-        // Index every font resource and the streams that can draw it.
-        std::vector<QPDFObjectHandle> fonts;
-        std::vector<std::pair<QPDFObjectHandle, std::string>> fontNames;
-        std::vector<QPDFObjectHandle> contents;
-        auto collectFromResources = [&](QPDFObjectHandle const& res) {
-            auto fontDict = res.isDictionary() ? res.getKey("/Font") : QPDFObjectHandle();
-            if (!fontDict.isDictionary()) return;
-            for (auto const& [name, font] : fontDict.getDictAsMap()) {
-                if (!font.isDictionary()) continue;
-                fonts.push_back(font);
-                fontNames.emplace_back(font, name);
-            }
-        };
+        // 1. Refuse signed documents: a full rewrite invalidates signatures.
         for (auto& object : qpdf->getAllObjects()) {
-            auto dict = object.isStream() ? object.getDict() : object;
-            if (!dict.isDictionary()) continue;
-            if (hasSignatureValue(dict)) {
-                return {nullptr, "document is signed; refusing to rewrite", -3};
+            auto dict = object.isStream() ? object.getDict()
+                                          : (object.isDictionary() ? object : QPDFObjectHandle());
+            if (dict.isDictionary()) {
+                if (dict.hasKey("/ByteRange")) {
+                    return {nullptr,
+                            "document contains signatures (/ByteRange); refusing to rewrite", -3};
+                }
+                auto ft = dict.getKey("/FT");
+                if (ft.isName() && ft.getName() == "/Sig") {
+                    return {nullptr, "document contains signatures (/FT /Sig); refusing to rewrite",
+                            -3};
+                }
+                auto v = dict.getKey("/V");
+                if (v.isDictionary() && v.hasKey("/ByteRange")) {
+                    return {nullptr,
+                            "document contains signatures (/V /ByteRange); refusing to rewrite",
+                            -3};
+                }
             }
-            auto type = dict.getKey("/Type");
-            auto subtypeName = dict.getKey("/Subtype");
-            if (type.isNameAndEquals("/Page")) contents.push_back(dict.getKey("/Contents"));
-            if (object.isStream() && (subtypeName.isNameAndEquals("/Form") ||
-                                      dict.hasKey("/BBox") || dict.hasKey("/PatternType")))
-                contents.push_back(object);
-            bool cidDescendant =
-                subtypeName.isName() && (subtypeName.getName() == "/CIDFontType0" ||
-                                         subtypeName.getName() == "/CIDFontType2");
-            if (type.isName() && type.getName() == "/Font" && !cidDescendant) fonts.push_back(dict);
-            collectFromResources(dict.getKey("/Resources"));
-        }
-        // AcroForm /DR fonts are live resources too, and signed fields abort.
-        auto acroForm = qpdf->getRoot().getKey("/AcroForm");
-        std::vector<QPDFObjectHandle> pendingFields{acroForm};
-        std::set<QPDFObjGen> visitedFields;
-        bool signedForm = false;
-        while (!pendingFields.empty()) {
-            QPDFObjectHandle field = pendingFields.back();
-            pendingFields.pop_back();
-            if (!field.isDictionary()) continue;
-            if (field.isIndirect() && !visitedFields.insert(field.getObjGen()).second) continue;
-            if (hasSignatureValue(field)) {
-                signedForm = true;
-                break;
-            }
-            for (char const* key : {"/Fields", "/Kids"}) {
-                QPDFObjectHandle children = field.getKey(key);
-                if (!children.isArray()) continue;
-                for (auto& child : children.getArrayAsVector()) pendingFields.push_back(child);
-            }
-        }
-        if (acroForm.isDictionary()) {
-            if (signedForm) {
-                return {nullptr, "document is signed; refusing to rewrite", -3};
-            }
-            collectFromResources(acroForm.getKey("/DR"));
         }
 
-        // Parse each supplied program once. Unusable programs are fatal unless
-        // the caller asked for best-effort missing-only embedding.
-        for (size_t i = 0; i < sources.size(); ++i) {
-            programs[i].usable = loadProgram(lib, sources[i].data, programs[i]);
-            if (!programs[i].usable && mode <= 0) {
-                return {nullptr, "unusable font program for /BaseFont " + sources[i].name, -4};
-            }
-        }
-        auto nameOf = [](QPDFObjectHandle const& font) {
-            auto base = font.getKey("/BaseFont");
-            return base.isName() ? stripPdfNamePrefix(base.getName()) : std::string();
-        };
-        auto asLatin1 = [](std::string const& raw) {
-            std::string utf8;
-            for (unsigned char c : raw) {
-                if (c >= 0x80) utf8 += char(0xC0 | c >> 6), c = 0x80 | (c & 0x3F);
-                utf8 += char(c);
-            }
-            return utf8;
-        };
-        // Lazily scan content streams for the CIDs actually drawn. A failed
-        // scan means unknown coverage, so glyph-order remapping is refused.
-        std::optional<std::map<std::string, std::set<uint32_t>>> drawnByName;
-        bool drawnScanFailed = false;
-        auto drawnCids = [&](QPDFObjectHandle const& font) -> std::optional<std::set<uint32_t>> {
-            if (!drawnByName && !drawnScanFailed) {
-                drawnByName.emplace();
-                DrawnCodes callbacks(*drawnByName);
-                try {
-                    for (auto& content : contents)
-                        if (content.isStream() || content.isArray())
-                            QPDFObjectHandle::parseContentStream(content, &callbacks);
-                } catch (std::exception const&) {
-                    drawnScanFailed = true;
-                }
-            }
-            if (drawnScanFailed) return std::nullopt;
-            std::set<uint32_t> drawn = (*drawnByName)[""];
-            for (auto const& [candidate, name] : fontNames) {
-                if (!candidate.isSameObjectAs(font)) continue;
-                auto& codes = (*drawnByName)[name];
-                drawn.insert(codes.begin(), codes.end());
-            }
-            return drawn;
-        };
-        // Rewrite matching fonts in place. Only the mode 1 path skips CID
-        // descendants shared by several fonts; other modes mutate a shared
-        // descendant directly, so every font that uses it sees the change.
-        int embedded = 0;
-        bool openType = false;
-        std::set<QPDFObjGen> seen;
-        for (auto& font : fonts) {
-            if (font.isIndirect() && !seen.insert(font.getObjGen()).second) continue;
-            auto descendants = font.getKey("/DescendantFonts");
-            bool cid = descendants.isArray() && descendants.getArrayNItems() > 0 &&
-                       descendants.getArrayItem(0).isDictionary();
-            auto target = cid ? descendants.getArrayItem(0) : font;
-            std::string fontName = nameOf(font), targetName = nameOf(target);
-            auto source = std::ranges::find_if(sources, [&](FontSource const& s) {
-                auto name = stripPdfNamePrefix(s.name);
-                return name == fontName || name == targetName || name == asLatin1(fontName) ||
-                       name == asLatin1(targetName);
-            });
-            if (source == sources.end()) continue;
-            auto subtype = target.getKey("/Subtype");
-            if (subtype.isName() && subtype.getName() == "/Type3") continue;
-            auto& program = programs[source - sources.begin()];
-            if (!program.usable) continue;
-            auto descriptor = target.getKey("/FontDescriptor");
-            bool hasProgram = descriptor.isDictionary() &&
-                              (descriptor.hasKey("/FontFile") || descriptor.hasKey("/FontFile2") ||
-                               descriptor.hasKey("/FontFile3"));
-            if (hasProgram && mode == 1) continue;
-            if (!hasProgram && mode < 0) continue;
-            if (cid && program.kind == ProgramKind::Type1) {
-                return {nullptr, "a Type 1 program cannot back a CIDFont: " + fontName, -4};
-            }
-            if (font.getKey("/Encoding").isDictionary()
-                    ? font.getKey("/Encoding")
-                          .getKey("/BaseEncoding")
-                          .isNameAndEquals("/MacExpertEncoding")
-                    : font.getKey("/Encoding").isNameAndEquals("/MacExpertEncoding")) {
-                if (mode == 1) continue;
-                return {nullptr,
-                        "MacExpertEncoding fonts cannot be substituted safely: " + fontName, -4};
-            }
-            auto cidMap = target.getKey("/CIDToGIDMap");
-            bool identityCidMap = cidMap.isNull() || cidMap.isNameAndEquals("/Identity");
-            std::map<uint32_t, uint32_t> cidUnicode;
-            bool cidRemap = false;
-            bool explicitCidMapping = false;
-            if (cid && !hasProgram && mode == 1) {
-                if (sharedCidDescendant(fonts, target)) continue;
-                if (!identityCidMap) continue;
-                cidUnicode = parseToUnicode(font);
-                if (cidUnicode.empty()) continue;
-                bool sameOrder = cidGlyphOrderMatches(program.face, cidUnicode);
-                if (!sameOrder && program.kind != ProgramKind::TrueType) continue;
-                cidRemap = !sameOrder;
-                if (cidRemap) {
-                    auto drawn = drawnCids(font);
-                    if (!drawn || !donorCoversDrawnCids(program.face, cidUnicode, *drawn)) continue;
-                }
-            } else if (cid && !hasProgram && mode != 1 && !font.hasKey("/ToUnicode")) {
-                // Explicit embedding has no source CMap to preserve. The donor's
-                // glyph order is recovered after the symbolic flag is known.
-                explicitCidMapping = true;
-            }
+        // 2. Helper to replace the font stream inside a /FontDescriptor dictionary,
+        // deduplicating indirect descriptors across multiple font references.
+        std::set<QPDFObjGen> seenDescriptors;
+        auto tryReplaceInDescriptor = [&](QPDFObjectHandle& descriptor) -> int {
+            if (!descriptor.isDictionary()) return 0;
             if (descriptor.isIndirect()) {
-                // A descriptor can be shared by a font that is not being
-                // replaced. Always isolate it before installing a program so
-                // the other font keeps its original glyphs.
-                descriptor = qpdf->makeIndirectObject(
-                    QPDFObjectHandle::newDictionary(descriptor.getDictAsMap()));
-                for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"})
-                    descriptor.removeKey(key);
-                descriptor.replaceKey("/FontName", target.getKey("/BaseFont"));
-                target.replaceKey("/FontDescriptor", descriptor);
-            }
-            auto flags =
-                descriptor.isDictionary() ? descriptor.getKey("/Flags") : QPDFObjectHandle();
-            bool symbolic = flags.isInteger()
-                                ? (flags.getIntValue() & 4) != 0
-                                : targetName == "Symbol" || targetName == "ZapfDingbats";
-            if (explicitCidMapping) {
-                for (auto const& [gid, unicode] : unicodeByGlyph(program.face, symbolic))
-                    cidUnicode[gid] = unicode;
-            }
-            if (!descriptor.isDictionary()) {
-                descriptor = newDescriptor(*qpdf, target, program.face, symbolic);
-                target.replaceKey("/FontDescriptor", descriptor);
-            }
-            if (!cid && !target.getKey("/Widths").isArray())
-                addWidths(target, program.face, symbolic);
-            std::set<FT_UInt> glyphs;
-            std::string subset;
-            if (!hasProgram && !cid && !symbolic && !program.noSubsetting &&
-                program.kind != ProgramKind::BareCff && program.kind != ProgramKind::Type1) {
-                auto enc = parseEncoding(target);
-                bool resolvable = std::ranges::all_of(enc.differences, [&](auto const& entry) {
-                    return entry.second == ".notdef" || glyphForName(program.face, entry.second);
-                });
-                for (int code = 0; resolvable && code < 256; ++code) {
-                    glyphs.insert(glyphForCode(program.face, code, false, enc));
-                    glyphs.insert(glyphForCode(program.face, code, true, enc));
-                    if (FT_Select_Charmap(program.face, FT_ENCODING_UNICODE)) continue;
-                    for (auto base :
-                         {BaseEncoding::Standard, BaseEncoding::WinAnsi, BaseEncoding::MacRoman})
-                        glyphs.insert(
-                            FT_Get_Char_Index(program.face, baseEncodingUnicode(base, code)));
+                if (!seenDescriptors.insert(descriptor.getObjGen()).second) {
+                    return 0;  // Already replaced or processed this descriptor
                 }
-                if (resolvable) subset = subsetProgram(program, glyphs);
-                if (!reachesSameGlyphs(lib, subset, program.face, enc)) subset.clear();
-                if (subset.empty()) glyphs.clear();
             }
-            std::string current = subtype.isName() ? subtype.getName() : "";
-            auto wrapper = descriptor.getKey("/FontFile3");
-            bool wrapped = wrapper.isStream() &&
-                           wrapper.getDict().getKey("/Subtype").isNameAndEquals("/OpenType");
-            auto kind = program.kind == ProgramKind::TrueType && wrapped ? ProgramKind::OpenType
-                                                                         : program.kind;
-            bool glyf = program.kind == ProgramKind::TrueType;
-            bool trueTypeFont = current == "/TrueType" || current == "/CIDFontType2";
-            if (glyf != trueTypeFont) {
-                target.replaceKey("/Subtype", QPDFObjectHandle::newName(
-                                                  cid ? (glyf ? "/CIDFontType2" : "/CIDFontType0")
-                                                      : (glyf ? "/TrueType" : "/Type1")));
-                if (cid && glyf && !target.hasKey("/CIDToGIDMap"))
-                    target.replaceKey("/CIDToGIDMap", QPDFObjectHandle::newName("/Identity"));
-                if (!cid && glyf) pinTrueTypeMapping(*qpdf, target, program.face, symbolic);
-            }
-            // Identity CID fonts need a CIDToGIDMap that follows the donor's
-            // glyph order plus a ToUnicode CMap that keeps extraction stable.
-            if (cid && glyf && !hasProgram &&
-                (font.getKey("/Encoding").isNameAndEquals("/Identity-H") ||
-                 font.getKey("/Encoding").isNameAndEquals("/Identity-V")) &&
-                identityCidMap) {
-                std::map<uint32_t, FT_ULong> codes;
-                std::map<uint32_t, FT_UInt> gidByCid;
-                uint32_t maxCid = 0;
-                for (auto [code, u] : cidUnicode) {
-                    if (FT_UInt gid = FT_Get_Char_Index(program.face, u)) {
-                        codes[code] = u;
-                        gidByCid[code] = gid;
-                        maxCid = std::max(maxCid, code);
-                    }
+            int count = 0;
+            for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"}) {
+                auto stream = descriptor.getKey(key);
+                if (!stream.isStream()) continue;
+                if (std::string(key) == "/FontFile") {
+                    return -4;
                 }
-                if (cidRemap && !gidByCid.empty()) {
-                    std::vector<uint8_t> map(2 * (size_t(maxCid) + 1), 0);
-                    for (auto [code, gid] : gidByCid) {
-                        map[2 * code] = uint8_t(gid >> 8);
-                        map[2 * code + 1] = uint8_t(gid & 0xFF);
-                    }
-                    target.replaceKey("/CIDToGIDMap",
-                                      QPDFObjectHandle::newStream(
-                                          qpdf.get(), std::string(map.begin(), map.end())));
+                std::string bytes(reinterpret_cast<const char*>(fontData.data()), fontData.size());
+                auto replacement = QPDFObjectHandle::newStream(qpdf.get(), bytes);
+                auto replacementDict = replacement.getDict();
+                if (std::string(key) == "/FontFile2") {
+                    replacementDict.replaceKey(
+                        "/Length1",
+                        QPDFObjectHandle::newInteger(static_cast<long long>(fontData.size())));
+                } else {
+                    auto subtype = stream.getKey("/Subtype");
+                    if (subtype.isName()) replacementDict.replaceKey("/Subtype", subtype);
                 }
-                setToUnicode(*qpdf, font, codes, true);
+                descriptor.replaceKey(key, replacement);
+                ++count;
             }
-            // Reuse the generated program stream for fonts with identical kind,
-            // CID mode and glyph subset.
-            auto& stream = program.streams[{kind, cid, glyphs}];
-            if (!stream.isInitialized())
-                stream = makeProgramStream(*qpdf, program, kind, cid, subset);
-            if (!glyphs.empty() && !(targetName.size() > 7 && targetName[6] == '+')) {
-                size_t hash = std::hash<std::string>{}(targetName);
-                for (FT_UInt g : glyphs) hash = hash * 31 + g;
-                std::string tag;
-                for (int i = 0; i < 6; ++i, hash /= 26) tag += char('A' + hash % 26);
-                auto tagged = QPDFObjectHandle::newName("/" + tag + "+" + targetName);
-                target.replaceKey("/BaseFont", tagged);
-                descriptor.replaceKey("/FontName", tagged);
-            }
-            for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"})
-                descriptor.removeKey(key);
-            descriptor.replaceKey(kind == ProgramKind::TrueType ? "/FontFile2"
-                                  : kind == ProgramKind::Type1  ? "/FontFile"
-                                                                : "/FontFile3",
-                                  stream);
-            openType |= kind == ProgramKind::OpenType;
-            ++embedded;
-        }
-        if (embedded == 0) return {nullptr, "no matching font", 1};
+            return count;
+        };
 
-        // Write once, after every matching font has been updated.
-        QPDFWriter writer{*qpdf};
-        writer.setCompressStreams(true);
-        writer.setDecodeLevel(qpdf_dl_none);
-        // PDF/A 6.1.7.1-2 requires an EOL before endstream. qpdf's default
-        // omits it on some generated streams, which made a valid PDF/A-2u
-        // input fail after font embedding.
-        writer.setNewlineBeforeEndstream(true);
-        if (openType) writer.setMinimumPDFVersion("1.6");
-        if (out) {
-            writer.setOutputFile("font-out", out, false);
-        } else {
-            writer.setOutputMemory();
+        // 3. Collect font candidates from direct /Font objects, Form XObject streams,
+        // and resource dictionaries.
+        std::vector<QPDFObjectHandle> fontCandidates;
+        auto collectFromResources = [&](QPDFObjectHandle const& res) {
+            if (res.isDictionary()) {
+                auto fontDict = res.getKey("/Font");
+                if (fontDict.isDictionary()) {
+                    for (auto const& [name, fontObj] : fontDict.getDictAsMap()) {
+                        if (fontObj.isDictionary()) fontCandidates.push_back(fontObj);
+                    }
+                }
+            }
+        };
+
+        for (auto& object : qpdf->getAllObjects()) {
+            auto dict = object.isStream() ? object.getDict()
+                                          : (object.isDictionary() ? object : QPDFObjectHandle());
+            if (dict.isDictionary()) {
+                auto type = dict.getKey("/Type");
+                if (type.isName() && type.getName() == "/Font") {
+                    fontCandidates.push_back(dict);
+                }
+                collectFromResources(dict.getKey("/Resources"));
+            }
         }
+
+        // Also check AcroForm default resources (/DR) from catalog Root
+        auto root = qpdf->getRoot();
+        if (root.isDictionary()) {
+            auto acroForm = root.getKey("/AcroForm");
+            if (acroForm.isDictionary()) {
+                collectFromResources(acroForm.getKey("/DR"));
+            }
+        }
+
+        // 4. Iterate candidate fonts and replace descriptor streams for matching /BaseFont
+        int replaced = 0;
+        std::set<QPDFObjGen> seenFonts;
+        for (auto& font : fontCandidates) {
+            if (font.hasObjectDescription() && font.getObjGen().getObj() != 0) {
+                if (!seenFonts.insert(font.getObjGen()).second) continue;
+            }
+            auto base = font.getKey("/BaseFont");
+            if (!base.isName() || !isFontNameMatch(font, base.getName(), baseFont)) continue;
+
+            auto descriptor = font.getKey("/FontDescriptor");
+            int r = tryReplaceInDescriptor(descriptor);
+            if (r == -4) {
+                return {nullptr, "Type 1 /FontFile replacement without Length1/2/3 is unsupported",
+                        -4};
+            }
+            replaced += r;
+
+            // Type 0 CID fonts have /FontDescriptor in /DescendantFonts
+            auto descendantFonts = font.getKey("/DescendantFonts");
+            if (descendantFonts.isArray()) {
+                for (auto& df : descendantFonts.getArrayAsVector()) {
+                    if (!df.isDictionary()) continue;
+                    auto descDescriptor = df.getKey("/FontDescriptor");
+                    int dr = tryReplaceInDescriptor(descDescriptor);
+                    if (dr == -4) {
+                        return {nullptr,
+                                "Type 1 /FontFile replacement without Length1/2/3 is unsupported",
+                                -4};
+                    }
+                    replaced += dr;
+                }
+            }
+        }
+        if (replaced == 0) {
+            return {nullptr, "no matching font descriptor stream", 1};
+        }
+
+        // 5. Serialize output through thread-safe QPDFWriter
+        QPDFWriter writer{*qpdf};
+        writer.setCompressStreams(false);
+        writer.setDecodeLevel(qpdf_dl_none);
+        writer.setOutputMemory();
         WriterLock lock{-1};
         writer.write();
-        return {out ? nullptr : writer.getBufferSharedPointer(), "", 0};
+        return {writer.getBufferSharedPointer(), "", 0};
     } catch (QPDFExc const& e) {
-        if (e.getErrorCode() == qpdf_e_password) return {nullptr, "password protected", -2};
+        if (e.getErrorCode() == qpdf_e_password) {
+            return {nullptr, "password protected", -2};
+        }
         return {nullptr, e.what(), -1};
     } catch (std::exception const& e) {
         return {nullptr, e.what(), -1};
-    }
-}
-
-// PDF names are byte strings. Legacy CJK producers put GBK/Shift-JIS bytes in
-// /BaseFont; re-encode those as Latin-1 so the JSON stays valid UTF-8 and the
-// original byte values remain recoverable in Java.
-std::string latin1ToUtf8(std::string const& raw) {
-    std::string utf8;
-    utf8.reserve(raw.size() * 2);
-    for (unsigned char c : raw) {
-        if (c < 0x80) {
-            utf8 += static_cast<char>(c);
-        } else {
-            utf8 += static_cast<char>(0xC0 | (c >> 6));
-            utf8 += static_cast<char>(0x80 | (c & 0x3F));
-        }
-    }
-    return utf8;
-}
-
-struct FontInventoryEntry {
-    QPDFObjectHandle font;
-    QPDFObjGen objgen;
-    std::string directKey;
-    std::set<int> pages;
-};
-
-void collectResourceFonts(QPDFObjectHandle const& resources, int page,
-                          std::map<QPDFObjGen, std::set<int>>& indirectUse,
-                          std::map<std::string, std::set<int>>& directUse,
-                          std::set<QPDFObjGen>& reachableIndirect,
-                          std::set<std::string>& reachableDirect,
-                          std::vector<QPDFObjectHandle>& directFonts,
-                          std::set<QPDFObjGen>& seenForms, int depth) {
-    if (!resources.isDictionary() || depth > 32) return;
-    auto note = [&](QPDFObjectHandle const& font) {
-        if (!font.isDictionary()) return;
-        if (font.isIndirect()) {
-            reachableIndirect.insert(font.getObjGen());
-            if (page >= 0) indirectUse[font.getObjGen()].insert(page);
-        } else {
-            try {
-                std::string key = font.unparse();
-                reachableDirect.insert(key);
-                directFonts.push_back(font);
-                if (page >= 0) directUse[key].insert(page);
-                // NOLINTNEXTLINE(bugprone-empty-catch) - malformed direct dictionary
-            } catch (...) {
-            }
-        }
-    };
-    try {
-        auto fonts = resources.getKey("/Font");
-        if (fonts.isDictionary())
-            for (auto const& [name, font] : fonts.getDictAsMap()) note(font);
-        // NOLINTNEXTLINE(bugprone-empty-catch) - malformed /Font dictionary
     } catch (...) {
+        return {nullptr, "non-standard exception while replacing a font stream", -1};
     }
-    auto walkNested = [&](char const* key) {
-        try {
-            auto dict = resources.getKey(key);
-            if (!dict.isDictionary()) return;
-            for (auto const& [name, item] : dict.getDictAsMap()) {
-                if (!item.isStream()) continue;
-                if (item.isIndirect() && !seenForms.insert(item.getObjGen()).second) continue;
-                collectResourceFonts(item.getDict().getKey("/Resources"), page, indirectUse,
-                                     directUse, reachableIndirect, reachableDirect, directFonts,
-                                     seenForms, depth + 1);
-            }
-            // NOLINTNEXTLINE(bugprone-empty-catch) - malformed nested resources
-        } catch (...) {
-        }
-    };
-    walkNested("/XObject");
-    walkNested("/Pattern");
-}
-
-void collectAppearanceFonts(QPDFObjectHandle const& appearance, int page,
-                            std::map<QPDFObjGen, std::set<int>>& indirectUse,
-                            std::map<std::string, std::set<int>>& directUse,
-                            std::set<QPDFObjGen>& reachableIndirect,
-                            std::set<std::string>& reachableDirect,
-                            std::vector<QPDFObjectHandle>& directFonts,
-                            std::set<QPDFObjGen>& seenForms, int depth) {
-    if (depth > 8) return;
-    if (appearance.isStream()) {
-        seenForms.clear();
-        collectResourceFonts(appearance.getDict().getKey("/Resources"), page, indirectUse,
-                             directUse, reachableIndirect, reachableDirect, directFonts, seenForms,
-                             0);
-    } else if (appearance.isDictionary()) {
-        for (auto const& [state, value] : appearance.getDictAsMap())
-            collectAppearanceFonts(value, page, indirectUse, directUse, reachableIndirect,
-                                   reachableDirect, directFonts, seenForms, depth + 1);
-    }
-}
-
-std::string inspectFonts(QPDF& qpdf) {
-    std::map<QPDFObjGen, std::set<int>> indirectUse;
-    std::map<std::string, std::set<int>> directUse;
-    std::set<QPDFObjGen> reachableIndirect;
-    std::set<std::string> reachableDirect;
-    std::vector<QPDFObjectHandle> directFonts;
-    std::set<QPDFObjGen> seenForms;
-    std::vector<QPDFPageObjectHelper> pages;
-    try {
-        pages = QPDFPageDocumentHelper{qpdf}.getAllPages();
-        // NOLINTNEXTLINE(bugprone-empty-catch) - damaged page tree
-    } catch (...) {
-    }
-    auto objects = qpdf.getAllObjects();
-    for (size_t i = 0; i < pages.size(); ++i) {
-        auto pageObj = pages[i].getObjectHandle();
-        QPDFObjectHandle resources;
-        try {
-            resources = pages[i].getAttribute("/Resources", false);
-        } catch (...) {
-            resources = pageObj.getKey("/Resources");
-        }
-        seenForms.clear();
-        collectResourceFonts(resources, static_cast<int>(i), indirectUse, directUse,
-                             reachableIndirect, reachableDirect, directFonts, seenForms, 0);
-        try {
-            auto annots = pageObj.getKey("/Annots");
-            if (!annots.isArray()) continue;
-            for (auto& annot : annots.getArrayAsVector()) {
-                if (!annot.isDictionary()) continue;
-                auto ap = annot.getKey("/AP");
-                if (!ap.isDictionary()) continue;
-                for (auto const& [name, appearance] : ap.getDictAsMap())
-                    collectAppearanceFonts(appearance, static_cast<int>(i), indirectUse, directUse,
-                                           reachableIndirect, reachableDirect, directFonts,
-                                           seenForms, 0);
-            }
-            // NOLINTNEXTLINE(bugprone-empty-catch) - malformed annotations
-        } catch (...) {
-        }
-    }
-
-    try {
-        auto acroForm = qpdf.getRoot().getKey("/AcroForm");
-        if (acroForm.isDictionary()) {
-            seenForms.clear();
-            collectResourceFonts(acroForm.getKey("/DR"), -1, indirectUse, directUse,
-                                 reachableIndirect, reachableDirect, directFonts, seenForms, 0);
-        }
-        // NOLINTNEXTLINE(bugprone-empty-catch) - damaged AcroForm
-    } catch (...) {
-    }
-
-    // Type 3 glyph procedures can reference their own resources, including
-    // other Type 3 fonts. Repeat until the reachable set stops growing so
-    // object order cannot hide a nested Type 3 font.
-    std::set<QPDFObjGen> scannedType3Indirect;
-    std::set<std::string> scannedType3Direct;
-    for (;;) {
-        size_t before = reachableIndirect.size() + reachableDirect.size();
-        for (auto& object : objects) {
-            if (!object.isIndirect() || !reachableIndirect.contains(object.getObjGen())) continue;
-            auto subtype = object.getKey("/Subtype");
-            if (!subtype.isName() || subtype.getName() != "/Type3") continue;
-            if (!scannedType3Indirect.insert(object.getObjGen()).second) continue;
-            seenForms.clear();
-            auto const& p = indirectUse[object.getObjGen()];
-            if (p.empty()) {
-                collectResourceFonts(object.getKey("/Resources"), -1, indirectUse, directUse,
-                                     reachableIndirect, reachableDirect, directFonts, seenForms, 0);
-            } else {
-                for (int page : p) {
-                    collectResourceFonts(object.getKey("/Resources"), page, indirectUse, directUse,
-                                         reachableIndirect, reachableDirect, directFonts, seenForms,
-                                         0);
-                }
-            }
-        }
-        for (size_t directIndex = 0; directIndex < directFonts.size(); ++directIndex) {
-            auto directFont = directFonts[directIndex];
-            std::string key = directFont.unparse();
-            if (!reachableDirect.contains(key)) continue;
-            auto subtype = directFont.getKey("/Subtype");
-            if (!subtype.isName() || subtype.getName() != "/Type3") continue;
-            if (!scannedType3Direct.insert(key).second) continue;
-            seenForms.clear();
-            auto const& p = directUse[key];
-            if (p.empty()) {
-                collectResourceFonts(directFont.getKey("/Resources"), -1, indirectUse, directUse,
-                                     reachableIndirect, reachableDirect, directFonts, seenForms, 0);
-            } else {
-                for (int page : p) {
-                    collectResourceFonts(directFont.getKey("/Resources"), page, indirectUse,
-                                         directUse, reachableIndirect, reachableDirect, directFonts,
-                                         seenForms, 0);
-                }
-            }
-        }
-        if (reachableIndirect.size() + reachableDirect.size() == before) break;
-    }
-
-    std::vector<FontInventoryEntry> fonts;
-    std::set<QPDFObjGen> seenFonts;
-    std::set<std::string> seenDirect;
-    auto eligible = [](QPDFObjectHandle const& object) {
-        auto dict = object.isStream() ? object.getDict() : object;
-        if (!dict.isDictionary()) return false;
-        auto type = dict.getKey("/Type");
-        auto subtype = dict.getKey("/Subtype");
-        bool fontType = type.isName() && type.getName() == "/Font";
-        bool fontSubtype =
-            subtype.isName() && (subtype.getName() == "/Type0" || subtype.getName() == "/Type1" ||
-                                 subtype.getName() == "/MMType1" ||
-                                 subtype.getName() == "/TrueType" || subtype.getName() == "/Type3");
-        // Some producers omit /Type on font dictionaries. A font subtype plus
-        // /BaseFont is enough to identify them without inventing non-font entries.
-        if (!fontType && !(fontSubtype && dict.hasKey("/BaseFont"))) return false;
-        // CID descendants are part of their Type 0 parent; reporting both would
-        // duplicate the same program (or its absence).
-        return !subtype.isName() ||
-               (subtype.getName() != "/CIDFontType0" && subtype.getName() != "/CIDFontType2");
-    };
-    for (auto& object : objects) {
-        if (!object.isIndirect() || !eligible(object)) continue;
-        auto objgen = object.getObjGen();
-        if (!reachableIndirect.contains(objgen)) continue;
-        if (!seenFonts.insert(objgen).second) continue;
-        FontInventoryEntry entry{object, objgen, {}, {}};
-        if (auto it = indirectUse.find(objgen); it != indirectUse.end()) entry.pages = it->second;
-        fonts.push_back(std::move(entry));
-    }
-    // Direct font dictionaries never appear in getAllObjects(). They are
-    // collected during the resource walk and reported here.
-    for (auto const& object : directFonts) {
-        if (!eligible(object)) continue;
-        std::string key;
-        try {
-            key = object.unparse();
-        } catch (...) {
-            key = object.getKey("/BaseFont").isName() ? object.getKey("/BaseFont").getName()
-                                                      : "direct-font";
-        }
-        if (!seenDirect.insert(key).second) continue;
-        FontInventoryEntry entry{object, {}, key, {}};
-        if (auto it = directUse.find(key); it != directUse.end()) entry.pages = it->second;
-        fonts.push_back(std::move(entry));
-    }
-
-    std::string json;
-    json.reserve(fonts.size() * 160 + 2);
-    json += '[';
-    bool first = true;
-    for (auto const& entry : fonts) {
-        auto& font = entry.font;
-        auto base = font.getKey("/BaseFont");
-        auto subtype = font.getKey("/Subtype");
-        auto encoding = font.getKey("/Encoding");
-        auto descriptor = font.getKey("/FontDescriptor");
-        auto descendants = font.getKey("/DescendantFonts");
-        bool cid = descendants.isArray() && descendants.getArrayNItems() > 0 &&
-                   descendants.getArrayItem(0).isDictionary();
-        auto target = cid ? descendants.getArrayItem(0) : font;
-        auto targetDescriptor = target.getKey("/FontDescriptor");
-        auto readableProgram = [](QPDFObjectHandle const& desc) {
-            if (!desc.isDictionary()) return false;
-            for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"}) {
-                auto value = desc.getKey(key);
-                if (!value.isStream()) continue;
-                try {
-                    auto data = value.getRawStreamData();
-                    if (data && data->getSize() > 0) return true;
-                } catch (...) {
-                    // A descriptor pointing at an undecodable stream is not embedded.
-                }
-            }
-            return false;
-        };
-        bool hasProgram = readableProgram(descriptor) || readableProgram(targetDescriptor);
-        auto toUnicode = font.getKey("/ToUnicode");
-        bool hasToUnicode = false;
-        if (toUnicode.isStream()) {
-            try {
-                auto data = toUnicode.getStreamData(qpdf_dl_generalized);
-                hasToUnicode = data && data->getSize() > 0;
-            } catch (...) {
-            }
-        }
-        std::string encodingName;
-        if (encoding.isName()) {
-            encodingName = encoding.getName();
-        } else if (encoding.isDictionary()) {
-            auto baseEncoding = encoding.getKey("/BaseEncoding");
-            encodingName = baseEncoding.isName() ? baseEncoding.getName() : "custom";
-        }
-        std::string cidToGid;
-        auto gidMap = target.getKey("/CIDToGIDMap");
-        if (gidMap.isName()) {
-            cidToGid = gidMap.getName();
-        } else if (!gidMap.isNull()) {
-            cidToGid = "stream";
-        }
-        if (!first) json += ',';
-        first = false;
-        json += "{\"object\":\"";
-        if (entry.objgen.getObj() != 0) {
-            json +=
-                std::to_string(entry.objgen.getObj()) + " " + std::to_string(entry.objgen.getGen());
-        }
-        json += "\",\"baseFont\":\"";
-        json += jsonEscape(latin1ToUtf8(base.isName() ? stripPdfNamePrefix(base.getName()) : ""));
-        json += "\",\"subtype\":\"";
-        json += jsonEscape(subtype.isName() ? stripPdfNamePrefix(subtype.getName()) : "");
-        json += "\",\"encoding\":\"";
-        json += jsonEscape(latin1ToUtf8(encodingName.empty() || encodingName.front() != '/'
-                                            ? encodingName
-                                            : stripPdfNamePrefix(encodingName)));
-        json += "\",\"descriptor\":";
-        json += boolJson(descriptor.isDictionary() || targetDescriptor.isDictionary());
-        json += ",\"program\":";
-        json += boolJson(hasProgram);
-        json += ",\"cid\":";
-        json += boolJson(cid);
-        json += ",\"toUnicode\":";
-        json += boolJson(hasToUnicode);
-        json += ",\"cidToGid\":\"";
-        json += jsonEscape(
-            cidToGid.empty() || cidToGid.front() != '/' ? cidToGid : stripPdfNamePrefix(cidToGid));
-        json += "\",\"pages\":\"";
-        bool firstPage = true;
-        for (auto it = entry.pages.begin(); it != entry.pages.end();) {
-            int start = *it;
-            int end = start;
-            auto next = std::next(it);
-            while (next != entry.pages.end() && *next == end + 1) {
-                end = *next;
-                ++next;
-            }
-            if (!firstPage) json += ',';
-            firstPage = false;
-            json += std::to_string(start);
-            if (end != start) json += "-" + std::to_string(end);
-            it = next;
-        }
-        json += "\"}";
-    }
-    json += ']';
-    return json;
 }
 
 }  // namespace
 
 extern "C" {
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts(const uint8_t* input, int64_t inputLen,
-                                                  char** json) {
-    if (!input || inputLen <= 0 || !json) return -1;
-    *json = nullptr;
-    try {
-        auto qpdf = QPDF::create();
-        qpdf->processMemoryFile("font-in", reinterpret_cast<const char*>(input),
-                                static_cast<size_t>(inputLen));
-        auto result = inspectFonts(*qpdf);
-        *json = strdup(result.c_str());
-        return *json ? 0 : -1;
-    } catch (...) {
-        return -1;
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts_file(const char* in_path, char** json) {
-    if (!in_path || !*in_path || !json) return -1;
-    *json = nullptr;
-    try {
-        auto qpdf = QPDF::create();
-        qpdf->processFile(in_path);
-        auto result = inspectFonts(*qpdf);
-        *json = strdup(result.c_str());
-        return *json ? 0 : -1;
-    } catch (...) {
-        return -1;
-    }
-}
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex(const uint8_t* input, int64_t inputLen,
                                                 uint8_t** output, int64_t* outputLen, int32_t flags,
@@ -3013,87 +1211,34 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex(const uint8_t* input, int64_t in
     }
 }
 
-// Callers may pass any non-zero value for onlyMissing; only the sign selects a mode.
-static int32_t embedMode(int32_t onlyMissing) {
-    if (onlyMissing > 0) return 1;
-    return onlyMissing < 0 ? -1 : 0;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts(const uint8_t* input, int64_t inputLen,
-                                                int32_t count, const char* const* names,
-                                                const uint8_t* const* fonts,
-                                                const int64_t* fontLens, int32_t onlyMissing,
-                                                uint8_t** output, int64_t* outputLen) {
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_replace_font_stream(const uint8_t* input, int64_t inputLen,
+                                                        const char* baseFont,
+                                                        const uint8_t* fontData, int64_t fontLen,
+                                                        uint8_t** output, int64_t* outputLen) {
     try {
-        if (!input || inputLen <= 0 || count <= 0 || !names || !fonts || !fontLens || !output ||
-            !outputLen) {
+        if (!input || inputLen <= 0 || !baseFont || !*baseFont || !fontData || fontLen <= 0 ||
+            !output || !outputLen) {
             return -1;
         }
         *output = nullptr;
         *outputLen = 0;
-        std::vector<FontSource> sources;
-        for (int32_t i = 0; i < count; ++i) {
-            if (!names[i] || !*names[i] || !fonts[i] || fontLens[i] <= 0) return -1;
-            sources.push_back({names[i], {fonts[i], static_cast<size_t>(fontLens[i])}});
-        }
-        auto result = embedFonts(
-            [&](QPDF& qpdf) {
-                qpdf.processMemoryFile("font-in", reinterpret_cast<const char*>(input),
-                                       static_cast<size_t>(inputLen));
-            },
-            sources, embedMode(onlyMissing));
+        auto result = replaceFontStream({input, static_cast<size_t>(inputLen)}, baseFont,
+                                        {fontData, static_cast<size_t>(fontLen)});
         if (result.rc != 0) {
-            std::fprintf(stderr, "jpdfium qpdf embed fonts: %s\n", result.error.c_str());
             return result.rc;
         }
-        *outputLen = static_cast<int64_t>(result.buffer->getSize());
+        auto& buffer = result.buffer;
+        *outputLen = static_cast<int64_t>(buffer->getSize());
         *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(*outputLen)));
         if (!*output) {
             *outputLen = 0;
             return -1;
         }
-        std::memcpy(*output, result.buffer->getBuffer(), static_cast<size_t>(*outputLen));
+        std::memcpy(*output, buffer->getBuffer(), static_cast<size_t>(*outputLen));
         return 0;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts_file(const char* in_path, const char* out_path,
-                                                     int32_t count, const char* const* names,
-                                                     const uint8_t* const* fonts,
-                                                     const int64_t* fontLens, int32_t onlyMissing) {
-    try {
-        if (!in_path || !out_path || count <= 0 || !names || !fonts || !fontLens) return -1;
-        std::vector<FontSource> sources;
-        for (int32_t i = 0; i < count; ++i) {
-            if (!names[i] || !*names[i] || !fonts[i] || fontLens[i] <= 0) return -1;
-            sources.push_back({names[i], {fonts[i], static_cast<size_t>(fontLens[i])}});
-        }
-        FILE* out = createOutputFile(out_path);
-        if (!out) return -1;
-        auto result = embedFonts([&](QPDF& qpdf) { qpdf.processFile(in_path); }, sources,
-                                 embedMode(onlyMissing), out);
-        const bool closed = std::fclose(out) == 0;
-        if (result.rc != 0) {
-            std::fprintf(stderr, "jpdfium qpdf embed fonts file: %s\n", result.error.c_str());
-            return result.rc;
-        }
-        return closed ? 0 : -1;
-    } catch (...) {
-        return JPDFIUM_ERR_NATIVE;
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_replace_font_stream(const uint8_t* input, int64_t inputLen,
-                                                        const char* baseFont,
-                                                        const uint8_t* fontData, int64_t fontLen,
-                                                        uint8_t** output, int64_t* outputLen) {
-    if (!baseFont || !*baseFont) return -1;
-    const char* names[1] = {baseFont};
-    const uint8_t* fonts[1] = {fontData};
-    const int64_t lens[1] = {fontLen};
-    return jpdfium_qpdf_embed_fonts(input, inputLen, 1, names, fonts, lens, 0, output, outputLen);
 }
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize(const uint8_t* input, int64_t inputLen,
@@ -3279,10 +1424,12 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_
         sources.reserve(static_cast<size_t>(count));
         std::vector<PageSelection> selections;
 
+        // Parsing stays sequential: an A/B measurement on 5–10 input files
+        // showed no gain from overlapping qpdf parses (the page-copy/writer
+        // phase dominates), so avoid the thread-safety and fan-out risk.
         for (int32_t i = 0; i < count; ++i) {
             const char* path = paths[i];
             if (!path || !*path) continue;
-
             auto src = QPDF::create();
             src->processFile(path);
             sources.push_back(src);
@@ -3293,16 +1440,13 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_
             return -1;
         }
         auto& dest = sources.front();
-        assemblePages(*dest, selections, true);
+        assemblePages(*dest, selections);
 
         FILE* out = createOutputFile(out_path);
         if (!out) {
             std::fprintf(stderr, "jpdfium qpdf file: cannot open output %s\n", out_path);
             return -1;
         }
-        // QPDFWriter assumes ownership of the FILE* only once setOutputFile
-        // returns; if the constructor or setOutputFile throws first, close it
-        // here so a failed write does not leak the descriptor.
         bool writerOwnsFile = false;
         try {
             QPDFWriter w{*dest};
@@ -3341,9 +1485,6 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
             std::fprintf(stderr, "jpdfium qpdf file: cannot open output %s\n", out_path);
             return -1;
         }
-        // QPDFWriter assumes ownership of the FILE* only once setOutputFile
-        // returns; if the constructor or setOutputFile throws first, close it
-        // here so a failed write does not leak the descriptor.
         bool writerOwnsFile = false;
         try {
             QPDFWriter w{*dest};
@@ -3367,40 +1508,72 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
     }
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
-                                                         const int32_t* firstPages,
-                                                         const int32_t* lastPages,
-                                                         int32_t rangeCount,
-                                                         const char* const* out_paths) {
-    if (!in_path || !firstPages || !lastPages || rangeCount <= 0 || !out_paths) return -1;
-    std::shared_ptr<QPDF> src;
+// Extract N ranges from ONE source parse. The source (and its page objects,
+// which the destinations reference as foreign objects) stays alive until the
+// final range has been written.
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_file(
+    const char* in_path, const int32_t* pageIndices, const int32_t* rangeOffsets,
+    int32_t rangeCount, const char* const* outPaths) JPDFIUM_NOEXCEPT {
+    if (!in_path || !pageIndices || !rangeOffsets || rangeCount <= 0 || !outPaths) return -1;
     try {
-        src = QPDF::create();
+        auto src = QPDF::create();
         src->processFile(in_path);
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "jpdfium qpdf extract ranges: %s\n", e.what());
-        return -1;
-    } catch (...) {
-        std::fprintf(stderr, "jpdfium qpdf extract ranges: unknown error\n");
-        return -1;
-    }
-    int32_t written = 0;
-    try {
-        std::vector<QPDFObjectHandle> srcPages = src->getAllPages();
-        RangeSource source{*src, srcPages, QPDFAcroFormDocumentHelper{*src},
-                           QPDFPageLabelDocumentHelper{*src}};
-        for (; written < rangeCount; ++written) {
-            if (!out_paths[written] || writeRange(source, firstPages[written], lastPages[written],
-                                                  out_paths[written]) != 0) {
-                break;
+        QPDFPageDocumentHelper src_pdh{*src};
+        auto allPages = src_pdh.getAllPages();
+        const int32_t totalPages = static_cast<int32_t>(allPages.size());
+        // Validate every range before writing anything: a malformed offset array
+        // must fail here, while no output file exists yet, rather than after some
+        // ranges are already on disk. Native code cannot bound pageIndices, so the
+        // caller must guarantee rangeOffsets[rangeCount] == the flat array length.
+        for (int32_t r = 0; r < rangeCount; ++r) {
+            if (rangeOffsets[r] < 0 || rangeOffsets[r + 1] < rangeOffsets[r]) return -1;
+            // Validate every page index before any output file is opened: a
+            // bad index must fail here, not after earlier ranges are on disk.
+            for (int32_t i = rangeOffsets[r]; i < rangeOffsets[r + 1]; ++i) {
+                const int32_t idx = pageIndices[i];
+                if (idx < 0 || idx >= totalPages) return -1;
             }
         }
+        // One IO buffer for every output instead of letting libc malloc/free a
+        // 256 KiB buffer per range (thousands of times on large splits).
+        std::vector<char> ioBuf(kQpdfIoBufferBytes);
+        for (int32_t r = 0; r < rangeCount; ++r) {
+            const int32_t begin = rangeOffsets[r];
+            const int32_t end = rangeOffsets[r + 1];
+            if (begin < 0 || end < begin) return -1;
+            auto dest = QPDF::create();
+            dest->emptyPDF();
+            QPDFPageDocumentHelper dest_pdh{*dest};
+            for (int32_t i = begin; i < end; ++i) {
+                const int32_t idx = pageIndices[i];
+                if (idx >= 0 && idx < totalPages) dest_pdh.addPage(allPages[idx], false);
+            }
+            FILE* out = createOutputFile(outPaths[r]);
+            if (!out) {
+                std::fprintf(stderr, "jpdfium qpdf ranges: cannot open output %s\n", outPaths[r]);
+                return -1;
+            }
+            setvbuf(out, ioBuf.data(), _IOFBF, ioBuf.size());
+            bool writerOwnsFile = false;
+            try {
+                QPDFWriter w{*dest};
+                w.setOutputFile("jpdfium-out", out, true);
+                writerOwnsFile = true;
+                configureAssembledWriter(w);
+                w.write();
+            } catch (...) {
+                if (!writerOwnsFile) std::fclose(out);
+                throw;
+            }
+        }
+        return 0;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "jpdfium qpdf extract ranges: %s\n", e.what());
+        std::fprintf(stderr, "jpdfium qpdf ranges file: %s\n", e.what());
+        return -1;
     } catch (...) {
-        std::fprintf(stderr, "jpdfium qpdf extract ranges: unknown error\n");
+        std::fprintf(stderr, "jpdfium qpdf ranges file: unknown error\n");
+        return -1;
     }
-    return written;
 }
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages(const uint8_t* input, int64_t inputLen,
@@ -3604,16 +1777,13 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
         return -1;
     }
     try {
-        // Open the encrypted source with whichever password the caller knows.
-        // The source document is only read for its encryption dictionary, so it
-        // never has to be written back out.
-        //
-        // Pre-256-bit encryption imposes single-byte PDFDocEncoding passwords
-        // while the caller supplies UTF-8, and QPDF::processFile performs no
-        // conversion, so walk the same alternative encodings that QPDFJob tries
-        // for the command line. Without this an AES-128 source protected with a
-        // password that needs a second encoding would refuse a password that
-        // the equivalent qpdf command line accepts.
+        // Open the encrypted source with whichever password the caller knows; it is
+        // only read for its encryption dictionary. Pre-256-bit encryption imposes
+        // single-byte PDFDocEncoding passwords while our caller hands us UTF-8 and
+        // QPDF::processFile performs no conversion, so walk the same alternative
+        // encodings QPDFJob tries for the command line - otherwise an AES-128 source
+        // needing a second encoding rejects a password the equivalent qpdf command
+        // line accepts.
         std::vector<std::string> candidates = QUtil::possible_repaired_encodings(password);
         if (candidates.size() > 1) {
             // Report the supplied password's own failure if every form fails.
@@ -3630,11 +1800,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
                 if (iter + 1 == candidates.end()) throw;
             }
         }
-        if (!source) return -1;
         // A plaintext source carries no protection to copy. Refusing here keeps
         // a caller from publishing an unprotected file and believing it is
         // protected.
-        if (!source->isEncrypted()) return -1;
+        if (!source || !source->isEncrypted()) return -1;
 
         auto dest = QPDF::create();
         dest->processFile(in_path);
@@ -3767,12 +1936,6 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char*, const int32_
     return -1;
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char*, const int32_t*,
-                                                         const int32_t*, int32_t,
-                                                         const char* const*) {
-    return -1;
-}
-
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt(const uint8_t*, int64_t, const char*, const char*,
                                             int32_t, int32_t, uint8_t** output,
                                             int64_t* outputLen) {
@@ -3788,7 +1951,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt(const uint8_t*, int64_t, const char*
     return -1;
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_sanitize_file(const char*, const char*, int32_t) {
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_file(const char*, const int32_t*, const int32_t*,
+                                                        int32_t,
+                                                        const char* const*) JPDFIUM_NOEXCEPT {
     return -1;
 }
 

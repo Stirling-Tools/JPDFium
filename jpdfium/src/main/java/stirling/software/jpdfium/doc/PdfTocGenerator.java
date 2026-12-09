@@ -109,11 +109,11 @@ public final class PdfTocGenerator {
 
         for (TocEntry entry : headings) {
             if (yPos < 72f) {
-                // Only a single TOC page is emitted.
+                // Would need multi-page TOC; skip for now
                 break;
             }
 
-            // The generated TOC page occupies index 0.
+            // +1 because we just inserted the TOC page at index 0
             int displayPage = entry.pageIndex() + 2;
             String line = entry.text();
             if (line.length() > 60) line = line.substring(0, 57) + "...";

@@ -44,7 +44,7 @@ public record PageText(
     /** Total number of words without materializing the flattened list. */
     public int wordCount() {
         int total = 0;
-        for (var line : lines) total += line.words().size();
+        for (int i = 0; i < lines.size(); i++) total += lines.get(i).words().size();
         return total;
     }
 

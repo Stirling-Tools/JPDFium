@@ -45,7 +45,7 @@ class PdfNamedPagesTest {
             // rather than assuming it is always 1; native trees vary by build.
             int pageObjNum = doc.getPageObjectNumber(0);
             boolean set = doc.setNamedPage("cover-page", pageObjNum);
-            assumeTrue(set, "setNamedPage rejected object number " + pageObjNum + "; skipping");
+            assumeTrue(set, "setNamedPage rejected object number " + pageObjNum + " – skipping");
 
             assertEquals(1, doc.namedPageCount(PdfNamedPages.Tree.PAGES));
             List<PdfNamedPages.NamedPageEntry> entries = doc.namedPages(PdfNamedPages.Tree.PAGES);

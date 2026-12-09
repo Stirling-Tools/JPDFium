@@ -1,6 +1,5 @@
 package stirling.software.jpdfium.corpus;
 
-import stirling.software.jpdfium.TestResources;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
@@ -63,7 +62,7 @@ class CorpusCropTest {
             return Stream.empty();
         }
         return corpus.stream().map(pdf -> DynamicTest.dynamicTest(
-                TestResources.fileName(pdf),
+                pdf.getFileName().toString(),
                 () -> assertTimeoutPreemptively(PER_PDF_TIMEOUT, () -> cropSinglePdf(pdf))));
     }
 
@@ -94,7 +93,7 @@ class CorpusCropTest {
                 if (croppedPages != pages) {
                     if (!strict) {
                         csvRows.add(new String[]{
-                                TestResources.fileName(pdf), Integer.toString(pages), "SKIP_PAGECOUNT",
+                                pdf.getFileName().toString(), Integer.toString(pages), "SKIP_PAGECOUNT",
                                 Long.toString(m.timeMs()), Long.toString(m.allocatedBytes()),
                                 "pages " + pages + " -> " + croppedPages});
                         System.out.println("[corpus] crop SKIP (page count " + pages + " -> "
@@ -106,7 +105,7 @@ class CorpusCropTest {
             } catch (AssertionError pdfBoxError) {
                 if (!strict) {
                     csvRows.add(new String[]{
-                            TestResources.fileName(pdf), Integer.toString(pages), "SKIP_PDFBOX",
+                            pdf.getFileName().toString(), Integer.toString(pages), "SKIP_PDFBOX",
                             Long.toString(m.timeMs()), Long.toString(m.allocatedBytes()),
                             pdfBoxError.getMessage()});
                     System.out.println("[corpus] crop SKIP (PDFBox cannot parse) " + pdf.getFileName());
@@ -116,7 +115,7 @@ class CorpusCropTest {
             }
 
             csvRows.add(new String[]{
-                    TestResources.fileName(pdf), Integer.toString(pages), "PASS",
+                    pdf.getFileName().toString(), Integer.toString(pages), "PASS",
                     Long.toString(m.timeMs()), Long.toString(m.allocatedBytes()), ""});
             System.out.printf("[corpus] crop %-45s pages=%-4d time=%sms%n",
                     pdf.getFileName(), pages, m.timeMs());
@@ -124,7 +123,7 @@ class CorpusCropTest {
             throw ae;
         } catch (Throwable t) {
             csvRows.add(new String[]{
-                    TestResources.fileName(pdf), "-1", "SKIP",
+                    pdf.getFileName().toString(), "-1", "SKIP",
                     "", "", t.getClass().getSimpleName() + ": "
                     + String.valueOf(t.getMessage()).replace('\n', ' ')});
             System.out.println("[corpus] crop SKIP " + pdf.getFileName() + ": "

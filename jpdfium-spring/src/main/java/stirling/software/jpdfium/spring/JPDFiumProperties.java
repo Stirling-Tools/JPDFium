@@ -38,8 +38,8 @@ public class JPDFiumProperties {
 
     public static class RedactProperties {
         private String defaultColor = "#000000";
-        private float defaultPadding;
-        private boolean convertToImage;
+        private float defaultPadding = 0.0f;
+        private boolean convertToImage = false;
 
         public String getDefaultColor() { return defaultColor; }
         public void setDefaultColor(String defaultColor) { this.defaultColor = defaultColor; }

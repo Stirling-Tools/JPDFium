@@ -13,7 +13,6 @@ import java.util.stream.Stream;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -62,7 +61,8 @@ class RobustnessTest {
     @DisplayName("Bad input produces PdfException, not crash or NPE")
     void badInputProducesCleanException(BadInput input) {
         try (PdfDocument doc = PdfDocument.open(input.bytes())) {
-            assertNotNull(doc);
+            assertTrue(doc.pageCount() >= 0,
+                "pageCount() must be >= 0 for input: " + input.label());
         } catch (JPDFiumException | IllegalArgumentException e) {
             // Expected: stub/native rejected the input cleanly, or the API
             // enforced a precondition (e.g. empty byte array).
@@ -99,7 +99,6 @@ class RobustnessTest {
             "Heap grew by " + growthMb + " MB after 500 bad-input open attempts -- possible leak");
     }
 
-    // Helpers
 
     private static byte[] realPdf() throws IOException {
         try (InputStream in = RobustnessTest.class

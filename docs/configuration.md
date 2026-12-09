@@ -53,7 +53,7 @@ These bound concurrent admission, not memory. Two operations admitted together m
 | `jpdfium.native.sweep` | `true` | Set to `false` to disable cleanup of stale cache entries. |
 | `jpdfium.native.download` | `false` | Set to `true` to download a missing native module at runtime. |
 | `jpdfium.native.version` | Version stamped in the JAR | Version to download at runtime. |
-| `jpdfium.native.repo` | `https://maven.stirlingpdf.com` | Repository URL for runtime downloads. |
+| `jpdfium.native.repo` | Maven Central | Repository URL for runtime downloads. |
 
 `jpdfium.native.verify=marker` weakens cache-integrity verification. See [native-loading.md](native-loading.md) for the trust model before using it.
 
@@ -62,7 +62,7 @@ These bound concurrent admission, not memory. Two operations admitted together m
 | Property | Default | Description |
 |---|---|---|
 | `jpdfium.flatten.dpi` | `150` | DPI used by full-page rasterization during `flatten()`. |
-| `JPDFIUM_FLATTEN_JPEG_QUALITY` | unset (lossless bitmap) | Environment-only, read once on the first `FlattenMode.FULL` pass. `1`-`100` embeds FULL rasters as baseline JPEG instead of the raw bitmap; any other value or an unset variable keeps the lossless raw embed. Requires a native build with TurboJPEG; without it the setting is ignored. |
+| `JPDFIUM_FLATTEN_JPEG_QUALITY` | unset (lossless bitmap) | Environment-only, read once on the first `FlattenMode.FULL` pass. `1`–`100` embeds FULL rasters as baseline JPEG instead of the raw bitmap; any other value or an unset variable keeps the lossless raw embed. Requires a native build with TurboJPEG; without it the setting is ignored. |
 
 ## Diagnostics
 
@@ -70,7 +70,7 @@ These are for troubleshooting JPDFium itself and may change between releases.
 
 | Property | Default | Description |
 |---|---|---|
-| `jpdfium.nativeGuard.telemetry` | `false` | Records native-call wait and hold times. Read through `PdfiumRuntime.stats()`. Read once at startup. |
+| `jpdfium.nativeGuard.telemetry` | `false` | No effect since the native domain took over serialization: wait and hold times are always recorded. Kept so existing launch flags stay valid. |
 | `jpdfium.traceDomain` | unset | JFR event domain for native tracing. Read once at startup. |
 
 ## Per-operation options

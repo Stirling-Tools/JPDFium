@@ -15,35 +15,68 @@ import java.util.function.BiConsumer;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.model.StorageOptions;
-import stirling.software.jpdfium.panama.PdfiumRuntime;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Orchestrates page-level operations with optional streaming (low-memory)
  * and parallel (multi-threaded) processing.
  *
+ * <h2>Modes</h2>
  * <ul>
- *   <li><b>Sequential</b>: pages run in order on the calling thread.</li>
- *   <li><b>Streaming</b>: one page at a time with periodic save/reload cycles
- *       that release PDFium caches and reduce memory pressure.</li>
- *   <li><b>Parallel</b>: pages run on a thread pool. PDFium calls serialize
- *       through {@link PdfiumRuntime}; Java-side work between calls runs in
- *       parallel.</li>
- *   <li><b>Streaming + Parallel</b>: parallel workers with streaming flushes.</li>
+ *   <li><b>Sequential</b> - processes pages in order on the calling thread.</li>
+ *   <li><b>Streaming</b> - processes pages one at a time with periodic save/reload
+ *       cycles to release PDFium internal caches and reduce memory pressure.</li>
+  *   <li><b>Parallel</b> - uses a thread pool to execute page operations
+  *       concurrently. PDFium calls serialize internally via the PdfiumRuntime execution domain
+  *       (the library is not thread-safe), but Java-side processing between
+  *       PDFium calls runs in true parallel across worker threads.</li>
+ *   <li><b>Streaming + Parallel</b> - combines both: parallel worker threads
+ *       with streaming flush to keep memory low.</li>
  * </ul>
  *
- * <p>PDFium state is process-wide and not thread-safe. Every native call is
- * serialized by {@link PdfiumRuntime}, so callers never lock. Speedup comes
- * from overlapping Java-side work (hashing, NLP, image processing, I/O).
+ * <h2>Thread Safety &amp; PDFium</h2>
+ * <p>PDFium's internal state (font renderer, document loader, page parser) is
+ * <b>not thread-safe</b> - even across independent document instances. All
+ * PDFium native calls must be serialized. Since 1.0.4 the library does this
+ * for you: every native call goes through the PdfiumRuntime execution domain,
+ * so no caller-side locking is required anywhere.
  *
+ * <p>Parallel speedup comes from overlapping Java-side work (hashing, NLP,
+ * image processing, I/O) across threads while PDFium calls are pipelined
+ * through the lock. The more Java work per page, the better the speedup.
+ *
+ * <h2>Usage</h2>
  * <pre>{@code
+ * // Modify pages with streaming low-memory mode
+ * PdfPipeline.processAndSave(input, output,
+ *     ProcessingMode.streaming(),
+ *     (doc, pageIndex) -> {
+ *         try (PdfPage page = doc.page(pageIndex)) {
+ *             page.flatten();
+ *         }
+ *     });
+ *
+ * // Read-only parallel: PDFium extraction serialized, Java work parallel
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         String text;
+ *         // No caller locking: the PdfiumRuntime execution domain serializes internally. Do NOT wrap
+ *         // in synchronized(PDFIUM_LOCK): holding a monitor across a downcall
+ *         // pins virtual-thread carriers for the native duration (JEP 444/491).
  *         try (PdfPage page = doc.page(pageIndex)) {
  *             text = page.extractTextJson();
  *         }
+ *         // Runs in parallel across 4 threads:
  *         processText(text);
+ *     });
+ *
+ * // Modification with parallel split-process-merge
+ * PdfPipeline.processAndSave(input, output,
+ *     ProcessingMode.parallel(4),
+ *     (doc, pageIndex) -> {
+ *         try (PdfPage page = doc.page(pageIndex)) {
+ *             page.flatten();
+ *         }
  *     });
  * }</pre>
  *
@@ -300,7 +333,7 @@ public final class PdfPipeline {
                 probe.close();
             }
 
-            ExecutorService executor = Executors.newFixedThreadPool(  // NOPMD - shut down on every path
+            ExecutorService executor = Executors.newFixedThreadPool(
                     Math.min(parallelism, chunks.size()));
             List<Future<?>> futures = new ArrayList<>();
             // Visible to the failure path: if shutdown throws after the merge
@@ -352,6 +385,7 @@ public final class PdfPipeline {
                     throw shutdownFailure;
                 }
                 PdfDocument result = merged;
+                merged = null;
                 return result;
             } catch (Throwable t) {
                 for (Future<?> f : futures) f.cancel(true);
@@ -404,7 +438,7 @@ public final class PdfPipeline {
 
         record ChunkResult(int order, byte[] bytes) {}
 
-        ExecutorService executor = Executors.newFixedThreadPool(  // NOPMD - shut down on every path
+        ExecutorService executor = Executors.newFixedThreadPool(
                 Math.min(parallelism, chunks.size()));
         List<Future<ChunkResult>> futures = new ArrayList<>();
         // Visible to the failure path: if shutdown throws after the merge
@@ -445,6 +479,7 @@ public final class PdfPipeline {
                 throw shutdownFailure;
             }
             PdfDocument result = merged;
+            merged = null;
             return result;
         } catch (Throwable t) {
             for (Future<ChunkResult> f : futures) f.cancel(true);
@@ -494,7 +529,7 @@ public final class PdfPipeline {
 
         int parallelism = Math.min(mode.parallelism(), totalPages);
 
-        ExecutorService executor = Executors.newFixedThreadPool(parallelism);  // NOPMD - shut down on every path
+        ExecutorService executor = Executors.newFixedThreadPool(parallelism);
         List<Future<?>> futures = new ArrayList<>();
         try {
             // Submit one task per page for maximum pipeline overlap:

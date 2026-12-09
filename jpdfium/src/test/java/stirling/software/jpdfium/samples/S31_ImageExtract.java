@@ -24,9 +24,11 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         List<ExtractedImage> images;
- *         try (PdfPage page = doc.page(pageIndex)) {
- *             images = PdfImageExtractor.extract(
- *                 doc.rawHandle(), page.rawHandle(), pageIndex);
+ *         synchronized (PdfPipeline.PDFIUM_LOCK) {
+ *             try (PdfPage page = doc.page(pageIndex)) {
+ *                 images = PdfImageExtractor.extract(
+ *                     doc.rawHandle(), page.rawHandle(), pageIndex);
+ *             }
  *         }
  *         // Save images in parallel
  *         for (ExtractedImage img : images) img.save(outPath);
@@ -51,7 +53,7 @@ public class S31_ImageExtract {
                 int totalImages = 0;
                 for (int p = 0; p < doc.pageCount(); p++) {
                     try (PdfPage page = doc.page(p)) {
-                        ImageStats stats = PdfImageExtractor.stats(page.rawHandle());
+                        ImageStats stats = PdfImageExtractor.stats(doc.rawHandle(), page.rawHandle());
                         if (stats.totalImages() > 0) {
                             System.out.printf("  %s page %d: %d image(s), %d raw bytes, formats: %s%n",
                                     stem, p, stats.totalImages(), stats.totalRawBytes(), stats.formatBreakdown());

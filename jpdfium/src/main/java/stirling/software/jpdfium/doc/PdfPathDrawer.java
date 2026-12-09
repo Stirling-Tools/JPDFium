@@ -39,22 +39,12 @@ public final class PdfPathDrawer {
         this.rawPage = rawPage;
     }
 
-    /** @deprecated the document handle is unused; use {@link #on(MemorySegment)}. */
-    @Deprecated(since = "1.3.3", forRemoval = true)
-    @SuppressWarnings("unused")
     public static PdfPathDrawer on(MemorySegment rawDoc, MemorySegment rawPage) {
-        return on(rawPage);
-    }
-
-    public static PdfPathDrawer on(MemorySegment rawPage) {
         return new PdfPathDrawer(rawPage);
     }
 
     public PdfPathDrawer fillColor(int r, int g, int b, int a) {
-        this.fillR = r;
-        this.fillG = g;
-        this.fillB = b;
-        this.fillA = a;
+        this.fillR = r; this.fillG = g; this.fillB = b; this.fillA = a;
         return this;
     }
 
@@ -63,10 +53,7 @@ public final class PdfPathDrawer {
     }
 
     public PdfPathDrawer strokeColor(int r, int g, int b, int a) {
-        this.strokeR = r;
-        this.strokeG = g;
-        this.strokeB = b;
-        this.strokeA = a;
+        this.strokeR = r; this.strokeG = g; this.strokeB = b; this.strokeA = a;
         return this;
     }
 
@@ -74,34 +61,13 @@ public final class PdfPathDrawer {
         return strokeColor(r, g, b, 255);
     }
 
-    public PdfPathDrawer strokeWidth(float w) {
-        this.widthValue = w;
-        return this;
-    }
-    public PdfPathDrawer fillNone() {
-        this.fillMode = FPDF_FILLMODE_NONE;
-        return this;
-    }
-    public PdfPathDrawer fillAlternate() {
-        this.fillMode = FPDF_FILLMODE_ALTERNATE;
-        return this;
-    }
-    public PdfPathDrawer fillWinding() {
-        this.fillMode = FPDF_FILLMODE_WINDING;
-        return this;
-    }
-    public PdfPathDrawer stroke(boolean s) {
-        this.isStroked = s;
-        return this;
-    }
-    public PdfPathDrawer lineCap(int cap) {
-        this.capStyle = cap;
-        return this;
-    }
-    public PdfPathDrawer lineJoin(int join) {
-        this.joinStyle = join;
-        return this;
-    }
+    public PdfPathDrawer strokeWidth(float w) { this.widthValue = w; return this; }
+    public PdfPathDrawer fillNone() { this.fillMode = FPDF_FILLMODE_NONE; return this; }
+    public PdfPathDrawer fillAlternate() { this.fillMode = FPDF_FILLMODE_ALTERNATE; return this; }
+    public PdfPathDrawer fillWinding() { this.fillMode = FPDF_FILLMODE_WINDING; return this; }
+    public PdfPathDrawer stroke(boolean s) { this.isStroked = s; return this; }
+    public PdfPathDrawer lineCap(int cap) { this.capStyle = cap; return this; }
+    public PdfPathDrawer lineJoin(int join) { this.joinStyle = join; return this; }
 
     /**
      * Begin a new path at the given point.
@@ -125,53 +91,41 @@ public final class PdfPathDrawer {
 
     public PdfPathDrawer moveTo(float x, float y) {
         ensurePath();
-        try {
-            int ok = (int) PageEditBindings.FPDFPath_MoveTo.invokeExact(currentPath, x, y);
+        try { int ok = (int) PageEditBindings.FPDFPath_MoveTo.invokeExact(currentPath, x, y);
             if (ok == 0) {
                 throw new JPDFiumException("FPDFPath_MoveTo failed");
-            }
-        } catch (Throwable t) {
-            throw new JPDFiumException(t);
-        }
+            } }
+        catch (Throwable t) { throw new JPDFiumException(t); }
         return this;
     }
 
     public PdfPathDrawer lineTo(float x, float y) {
         ensurePath();
-        try {
-            int ok = (int) PageEditBindings.FPDFPath_LineTo.invokeExact(currentPath, x, y);
+        try { int ok = (int) PageEditBindings.FPDFPath_LineTo.invokeExact(currentPath, x, y);
             if (ok == 0) {
                 throw new JPDFiumException("FPDFPath_LineTo failed");
-            }
-        } catch (Throwable t) {
-            throw new JPDFiumException(t);
-        }
+            } }
+        catch (Throwable t) { throw new JPDFiumException(t); }
         return this;
     }
 
     public PdfPathDrawer bezierTo(float x1, float y1, float x2, float y2, float x3, float y3) {
         ensurePath();
-        try {
-            int ok = (int) PageEditBindings.FPDFPath_BezierTo.invokeExact(currentPath, x1, y1, x2, y2, x3, y3);
+        try { int ok = (int) PageEditBindings.FPDFPath_BezierTo.invokeExact(currentPath, x1, y1, x2, y2, x3, y3);
             if (ok == 0) {
                 throw new JPDFiumException("FPDFPath_BezierTo failed");
-            }
-        } catch (Throwable t) {
-            throw new JPDFiumException(t);
-        }
+            } }
+        catch (Throwable t) { throw new JPDFiumException(t); }
         return this;
     }
 
     public PdfPathDrawer closePath() {
         ensurePath();
-        try {
-            int ok = (int) PageEditBindings.FPDFPath_Close.invokeExact(currentPath);
+        try { int ok = (int) PageEditBindings.FPDFPath_Close.invokeExact(currentPath);
             if (ok == 0) {
                 throw new JPDFiumException("FPDFPath_Close failed");
-            }
-        } catch (Throwable t) {
-            throw new JPDFiumException(t);
-        }
+            } }
+        catch (Throwable t) { throw new JPDFiumException(t); }
         return this;
     }
 

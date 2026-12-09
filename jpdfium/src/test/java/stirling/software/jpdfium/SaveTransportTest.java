@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.concurrent.Callable;
@@ -42,7 +43,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SaveTransportTest {
 
     private static byte[] pdfBytes() throws IOException {
-        return TestResources.read(SaveTransportTest.class, "/pdfs/general/minimal.pdf");
+        return Objects.requireNonNull(SaveTransportTest.class.getResourceAsStream(
+                "/pdfs/general/minimal.pdf")).readAllBytes();
     }
 
     @Test
@@ -91,9 +93,15 @@ class SaveTransportTest {
         }
         byte[] viaChannel = baos.toByteArray();
         assertTrue(viaChannel.length > 0);
-        // Byte-identical: both paths serialize the same untouched document, so
-        // equal length alone would let a corrupt payload of the same size pass.
-        assertArrayEquals(expected, viaChannel,
+        assertEquals(expected.length, viaChannel.length,
+                "channel spool must produce the same length as saveBytes for minimal.pdf");
+        // PDFium's CPDF_Creator hashes the output sink's memory address into the trailer /ID
+        // entropy when minimal.pdf has no initial ID, so the first 16 hex characters of the /ID
+        // differ between in-memory MallocWriter and file-backed FileWriteContext. All other bytes
+        // must be identical.
+        String expStr = new String(expected, StandardCharsets.ISO_8859_1).replaceAll("/ID\\[<[^>]*><[^>]*>\\]", "/ID[]");
+        String actStr = new String(viaChannel, StandardCharsets.ISO_8859_1).replaceAll("/ID\\[<[^>]*><[^>]*>\\]", "/ID[]");
+        assertEquals(expStr, actStr,
                 "channel spool must carry the same bytes as saveBytes for minimal.pdf");
     }
 
@@ -122,7 +130,7 @@ class SaveTransportTest {
         Path tmpdir = Path.of(System.getProperty("java.io.tmpdir"));
         Set<String> before = stagingNames(tmpdir);
         long liveBefore = BridgeAlloc.liveBytes(BridgeAlloc.Tag.SAVE_OUTPUT);
-        WritableByteChannel failing = new WritableByteChannel() {  // NOPMD - failing test channel is in-memory
+        WritableByteChannel failing = new WritableByteChannel() {
             private boolean open = true;
 
             @Override
@@ -179,9 +187,7 @@ class SaveTransportTest {
             assertEquals(posixMode(reference), posixMode(dest),
                     "a new destination must get the same mode a direct write would produce");
         } finally {
-            try (var entries = Files.newDirectoryStream(dir)) {
-                for (Path p : entries) Files.deleteIfExists(p);
-            }
+            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
             Files.deleteIfExists(dir);
         }
     }
@@ -204,9 +210,7 @@ class SaveTransportTest {
             assertEquals("rw-rw-rw-", posixMode(dest),
                     "replacing a file must not silently change its permissions");
         } finally {
-            try (var entries = Files.newDirectoryStream(dir)) {
-                for (Path p : entries) Files.deleteIfExists(p);
-            }
+            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
             Files.deleteIfExists(dir);
         }
     }
@@ -232,9 +236,7 @@ class SaveTransportTest {
             assertEquals(4, Files.size(real), "the symlink target must receive the output");
         } finally {
             if (Files.isSymbolicLink(link)) Files.delete(link);
-            try (var entries = Files.newDirectoryStream(dir)) {
-                for (Path p : entries) Files.deleteIfExists(p);
-            }
+            for (Path p : Files.newDirectoryStream(dir)) Files.deleteIfExists(p);
             Files.deleteIfExists(dir);
         }
     }
@@ -328,12 +330,8 @@ class SaveTransportTest {
                         "successful publish must leave no staging file");
             }
         } finally {
-            try (var entries = Files.newDirectoryStream(linkDir)) {
-                for (Path p : entries) Files.deleteIfExists(p);
-            }
-            try (var entries = Files.newDirectoryStream(realDir)) {
-                for (Path p : entries) Files.deleteIfExists(p);
-            }
+            for (Path p : Files.newDirectoryStream(linkDir)) Files.deleteIfExists(p);
+            for (Path p : Files.newDirectoryStream(realDir)) Files.deleteIfExists(p);
             Files.deleteIfExists(linkDir);
             Files.deleteIfExists(realDir);
         }

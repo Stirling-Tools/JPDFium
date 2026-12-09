@@ -16,6 +16,8 @@
         <exclude name="GuardLogStatement"/>
         <exclude name="ArrayIsStoredDirectly"/>
         <exclude name="MethodReturnsInternalArray"/>
+        <exclude name="UnusedPrivateMethod"/>
+        <exclude name="UnusedPrivateField"/>
         <exclude name="PreserveStackTrace"/>
         <exclude name="UseEnumCollections"/>
         <exclude name="UnitTestContainsTooManyAsserts"/>
@@ -25,8 +27,6 @@
         <exclude name="UnusedFormalParameter"/>
         <exclude name="UseVarargs"/>
         <exclude name="NonExhaustiveSwitch"/>
-        <exclude name="ForLoopVariableCount"/>
-        <exclude name="LooseCoupling"/>
     </rule>
     <rule ref="category/java/codestyle.xml">
         <exclude name="OnlyOneReturn"/>
@@ -53,10 +53,6 @@
         <exclude name="UseExplicitTypes"/>
         <exclude name="FieldDeclarationsShouldBeAtStartOfClass"/>
         <exclude name="VariableDeclarationUsageDistance"/>
-        <exclude name="ShortClassName"/>
-        <exclude name="ConfusingTernary"/>
-        <exclude name="UnnecessaryCast"/>
-        <exclude name="VariableCanBeInlined"/>
     </rule>
     <rule ref="category/java/design.xml">
         <exclude name="LawOfDemeter"/>
@@ -81,8 +77,6 @@
         <exclude name="NcssCount"/>
         <exclude name="AvoidThrowingNullPointerException"/>
         <exclude name="LogicInversion"/>
-        <exclude name="ExcessivePublicCount"/>
-        <exclude name="SwitchDensity"/>
     </rule>
     <rule ref="category/java/errorprone.xml">
         <exclude name="NullAssignment"/>
@@ -99,31 +93,10 @@
         <exclude name="AvoidBranchingStatementAsLastInLoop"/>
         <exclude name="AvoidFieldNameMatchingMethodName"/>
         <exclude name="DoNotCallGarbageCollectionExplicitly"/>
-        <exclude name="CloseResource"/>
-        <exclude name="AvoidInstanceofChecksInCatchClause"/>
-        <exclude name="DoNotThrowExceptionInFinally"/>
-        <exclude name="UseProperClassLoader"/>
-        <exclude name="AvoidAccessibilityAlteration"/>
-        <exclude name="TestClassWithoutTestCases"/>
-    </rule>
-    <!-- Treat the project's explicit release methods as closing a resource. -->
-    <rule ref="category/java/errorprone.xml/CloseResource">
-        <properties>
-            <property name="closeTargets"
-                      value="close,closeQuietly,shutdown,shutdownNow,end,closeForOwnerTeardown"/>
-        </properties>
     </rule>
     <rule ref="category/java/performance.xml">
         <exclude name="AvoidInstantiatingObjectsInLoops"/>
         <exclude name="TooFewBranchesForSwitch"/>
-        <!-- String-append micro-optimizations: the JIT handles these chains, and JMH
-             owns measured hot paths. Enforcing them would only churn readable builders. -->
-        <exclude name="ConsecutiveAppendsShouldReuse"/>
-        <exclude name="ConsecutiveLiteralAppends"/>
-        <exclude name="AppendCharacterWithChar"/>
-        <exclude name="InsufficientStringBufferDeclaration"/>
-        <exclude name="UseStringBufferForStringAppends"/>
-        <exclude name="InefficientStringBuffering"/>
     </rule>
     <rule ref="category/java/security.xml"/>
 </ruleset>

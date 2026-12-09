@@ -5,7 +5,6 @@ import stirling.software.jpdfium.doc.Attachment;
 import stirling.software.jpdfium.doc.Bookmark;
 import stirling.software.jpdfium.doc.MetadataTag;
 import stirling.software.jpdfium.doc.PageBoxes;
-import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
 import stirling.software.jpdfium.doc.PdfMerger;
@@ -15,6 +14,7 @@ import stirling.software.jpdfium.doc.PdfPageImporter;
 import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
+import stirling.software.jpdfium.doc.PdfPageEditor;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.FlattenMode;
@@ -23,30 +23,21 @@ import stirling.software.jpdfium.model.ImageToPdfOptions;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.FfmHelper;
+import stirling.software.jpdfium.panama.FfmHelper.Scratch;
 import stirling.software.jpdfium.panama.EmbedPdfDocumentBindings;
-import stirling.software.jpdfium.panama.EmbedPdfTextBindings;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
 
-import java.awt.Color;
-import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.UncheckedIOException;
-import javax.imageio.IIOImage;
-import javax.imageio.ImageIO;
-import javax.imageio.ImageWriteParam;
-import javax.imageio.ImageWriter;
-import javax.imageio.stream.ImageOutputStream;
 import java.lang.foreign.Arena;
-import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
@@ -55,8 +46,10 @@ import java.nio.channels.Channels;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -82,10 +75,32 @@ import java.util.function.ObjIntConsumer;
  */
 public final class PdfDocument implements AutoCloseable {
 
-    private final long handle;
+    private volatile long handle;
     private volatile MemorySegment rawDocSegment;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicInteger structureEpoch = new AtomicInteger(0);
+
+    /**
+     * Known page count for a lazily opened temp document ({@code -1} when the
+     * count must be queried from PDFium). Lazy temp documents defer the native
+     * open until an operation actually needs the PDFium handle.
+     */
+    private final int knownPageCount;
+
+    /** Set once a page handle is opened; a lazy temp document must then be opened eagerly. */
+    private volatile boolean pageOpened;
+
+    /** Mirrors the QPDF sanitize-on-save flag so save reuse stays correct. */
+    private volatile boolean sanitizeOnSave;
+
+    /**
+     * True when the document was opened with a password. Its source file is
+     * encrypted, so it is not byte-compatible with the decrypted live document
+     * and must never be reused verbatim by a save or split.
+     */
+    private volatile boolean encryptedSource;
+    /** Whether {@link #encryptedSource} has been determined for this document. */
+    private volatile boolean encryptionKnown;
 
     /**
      * Bumped by every successful content mutation: annotation flattening, cropping,
@@ -115,16 +130,31 @@ public final class PdfDocument implements AutoCloseable {
      * (no structural mutation since open). Never deleted by this document.
      */
     private volatile Path sourcePath;
+    /** Size of {@link #sourcePath} when it was recorded, or -1 when unknown. */
+    private volatile long sourceSize = -1L;
+    /** Last-modified time of {@link #sourcePath} when it was recorded, or -1 when unknown. */
+    private volatile long sourceMtime = -1L;
     private volatile byte[] sourceBytes;
+    private final boolean layerDocument;
 
     PdfDocument(long handle) {
         this(handle, null);
     }
 
     PdfDocument(long handle, Path ownedTempFile) {
+        this(handle, ownedTempFile, -1);
+    }
+
+    PdfDocument(long handle, Path ownedTempFile, int knownPageCount) {
+        this(handle, ownedTempFile, knownPageCount, false);
+    }
+
+    private PdfDocument(long handle, Path ownedTempFile, int knownPageCount, boolean layerDocument) {
         this.handle = handle;
-        this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
+        this.rawDocSegment = handle != 0L ? JpdfiumLib.docRawHandle(handle) : MemorySegment.NULL;
         this.ownedTempFile = ownedTempFile;
+        this.knownPageCount = knownPageCount;
+        this.layerDocument = layerDocument;
     }
 
     /**
@@ -136,6 +166,95 @@ public final class PdfDocument implements AutoCloseable {
     static PdfDocument openTemp(Path tmp) {
         Path abs = tmp.toAbsolutePath();
         return new PdfDocument(JpdfiumLib.docOpen(abs.toString()), abs);
+    }
+
+    /**
+     * Open a temp-owned document without opening it in PDFium yet.
+     *
+     * <p>The known page count answers {@link #pageCount()} and the open-time
+     * file answers {@link #saveTo(Path, SaveOptions)} while the document is
+     * untouched, so a split that produces thousands of bookmark-free parts does
+     * not pay one native parse per part. The native handle is opened lazily on
+     * the first operation that needs it.
+     *
+     * @param tmp             existing readable PDF file, deleted on close
+     * @param knownPageCount  page count to report before the first native open
+     */
+    static PdfDocument openTempLazy(Path tmp, int knownPageCount) {
+        Path abs = tmp.toAbsolutePath();
+        return new PdfDocument(0L, abs, knownPageCount);
+    }
+
+    /**
+     * True while the live document still matches its open-time bytes: no
+     * content edit, no page opened, no structural reload, and no sanitize pass
+     * requested. File-backed saves can then reuse the source file instead of
+     * re-serializing.
+     */
+    boolean isUntouchedSinceOpen() {
+        return !contentModified
+                && !pageOpened
+                && contentGeneration.get() == 0
+                && structureEpoch.get() == 0
+                && !sanitizeOnSave
+                && !isEncryptedSource();
+    }
+
+    /** Resolve the encryption flag on first use (open must not pay the probe). */
+    private boolean isEncryptedSource() {
+        if (encryptionKnown) return encryptedSource;
+        if (handle == 0L) {
+            // Lazy temp documents are produced by merge/split and are already
+            // decrypted; probing here would force the lazy native open.
+            encryptionKnown = true;
+            return false;
+        }
+        synchronized (this) {
+            if (!encryptionKnown) {
+                encryptedSource = securityHandlerRevision() > 0;
+                encryptionKnown = true;
+            }
+        }
+        return encryptedSource;
+    }
+
+    /**
+     * Resolve the native document handle, opening a lazy temp document on
+     * first use. Double-checked so concurrent first accesses open exactly once.
+     */
+    private long ensureNativeHandle() {
+        ensureOpen();
+        long h = this.handle;
+        if (h != 0L) return h;
+        synchronized (this) {
+            ensureOpen();
+            h = this.handle;
+            if (h == 0L) {
+                Path tmp = this.ownedTempFile != null ? this.ownedTempFile : this.sourcePath;
+                if (tmp == null) {
+                    throw new IllegalStateException("document has no native handle");
+                }
+                h = JpdfiumLib.docOpen(tmp.toString());
+                this.rawDocSegment = JpdfiumLib.docRawHandle(h);
+                this.handle = h;
+            }
+            return h;
+        }
+    }
+
+    /** Resolve the raw FPDF_DOCUMENT segment, opening a lazy temp document if needed. */
+    private MemorySegment ensureRawDocSegment() {
+        long h = ensureNativeHandle();
+        MemorySegment raw = this.rawDocSegment;
+        if (raw != null && !raw.equals(MemorySegment.NULL)) return raw;
+        synchronized (this) {
+            raw = this.rawDocSegment;
+            if (raw == null || raw.equals(MemorySegment.NULL)) {
+                raw = JpdfiumLib.docRawHandle(h);
+                this.rawDocSegment = raw;
+            }
+            return raw;
+        }
     }
 
     /**
@@ -151,7 +270,7 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
-        this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
+        this.rawDocSegment = JpdfiumLib.docRawHandle(ensureNativeHandle());
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
     }
@@ -200,6 +319,10 @@ public final class PdfDocument implements AutoCloseable {
         Path abs = path.toAbsolutePath();
         PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
         doc.sourcePath = abs;
+        doc.recordSourceStamp(abs);
+        // Encryption is only needed to decide whether the verbatim source-reuse
+        // path is safe; defer the native security-handler probe until a save or
+        // split actually asks for that reuse.
         return doc;
     }
 
@@ -237,6 +360,8 @@ public final class PdfDocument implements AutoCloseable {
                 ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
                 : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
         doc.sourceBytes = data;
+        doc.encryptedSource = !password.isEmpty();
+        doc.encryptionKnown = !password.isEmpty();
         return doc;
     }
 
@@ -316,6 +441,10 @@ public final class PdfDocument implements AutoCloseable {
                     ? JpdfiumLib.docOpen(spooled.toAbsolutePath().toString())
                     : JpdfiumLib.docOpenProtected(spooled.toAbsolutePath().toString(), password);
             PdfDocument doc = new PdfDocument(handle, spooled);
+            if (password != null) {
+                doc.encryptedSource = true;
+                doc.encryptionKnown = true;
+            }
             ok = true;
             return doc;
         } finally {
@@ -370,6 +499,111 @@ public final class PdfDocument implements AutoCloseable {
             Files.deleteIfExists(p);
         } catch (IOException ignored) {
             // Best effort: a leftover spool is removed by the OS temp sweeper.
+        }
+    }
+
+    /**
+     * Open a layer view over a frozen base document.
+     *
+     * <p>The returned document supports ordinary page/annotation/form APIs, but
+     * edits are stored only in the layer. Persist them with {@link
+     * #saveLayerArtifact(Path)} and materialize with {@link #saveLayerMaterialized(Path)}.
+     * A full {@code save} is intentionally not the layer persistence format.
+     *
+     * @param base  immutable base PDF
+     * @param delta optional existing delta artifact; null/empty opens a fresh layer
+     * @return layer document, owned by the caller
+     * @throws IOException if the base/delta cannot be loaded
+     */
+    public static PdfDocument openLayer(Path base, Path delta) throws IOException {
+        if (base == null) throw new IllegalArgumentException("base must not be null");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cBase = arena.allocateFrom(base.toAbsolutePath().toString());
+            MemorySegment cDelta = delta == null
+                    ? MemorySegment.NULL
+                    : arena.allocateFrom(delta.toAbsolutePath().toString());
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_LONG);
+            int rc;
+            try {
+                rc = (int) DocBindings.JPDFIUM_LAYER_OPEN.invokeExact(cBase, cDelta, out);
+            } catch (Throwable t) {
+                throw new JPDFiumException("layer open failed", t);
+            }
+            if (rc != 0) throw new IOException("layer open failed: " + rc);
+            long handle = out.get(ValueLayout.JAVA_LONG, 0);
+            if (handle == 0L) throw new IOException("layer open returned a null handle");
+            stirling.software.jpdfium.panama.PdfiumRuntime.documentOpened();
+            return new PdfDocument(handle, null, -1, true);
+        }
+    }
+
+    /** True when this document was opened with {@link #openLayer}. */
+    public boolean isLayerDocument() { return layerDocument; }
+
+    /**
+     * Save the layer artifact (base identity + cumulative delta). This is the
+     * file accepted by {@link #openLayer(Path, Path)}; it is not a standalone PDF.
+     */
+    public void saveLayerArtifact(Path destination) throws IOException {
+        if (!layerDocument) throw new IllegalStateException("not a layer document");
+        if (destination == null) throw new IllegalArgumentException("destination must not be null");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment path = arena.allocateFrom(destination.toAbsolutePath().toString());
+            MemorySegment changed = arena.allocate(ValueLayout.JAVA_INT);
+            int rc;
+            try {
+                rc = (int) DocBindings.JPDFIUM_LAYER_SAVE_DELTA.invokeExact(handle, path, changed);
+            } catch (Throwable t) {
+                throw new JPDFiumException("layer delta save failed", t);
+            }
+            if (rc != 0) throw new IOException("layer delta save failed: " + rc);
+        }
+    }
+
+    /** SHA-256 of the exact base bytes a layer was opened on, lower-case hex. */
+    public java.util.Optional<String> layerBaseSha256() {
+        ensureOpen();
+        if (!layerDocument) return java.util.Optional.empty();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(32);
+            int rc = (int) DocBindings.JPDFIUM_LAYER_BASE_SHA256.invokeExact(handle, out);
+            if (rc != 0) return java.util.Optional.empty();
+            return java.util.Optional.of(HexFormat.of().formatHex(
+                    out.toArray(ValueLayout.JAVA_BYTE)));
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("layer base sha256 failed", t);
+        }
+    }
+
+    /** Committed objects in the layer overlay; -1 for a non-layer document. */
+    public long layerPromotedObjectCount() {
+        ensureOpen();
+        if (!layerDocument) return -1L;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_LONG);
+            int rc = (int) DocBindings.JPDFIUM_LAYER_PROMOTED_OBJECT_COUNT.invokeExact(handle, out);
+            if (rc != 0) return -1L;
+            return out.get(ValueLayout.JAVA_LONG, 0);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("layer promoted object count failed", t);
+        }
+    }
+
+    /** Materialize base bytes followed by the current cumulative delta. */
+    public void saveLayerMaterialized(Path destination) throws IOException {
+        if (!layerDocument) throw new IllegalStateException("not a layer document");
+        if (destination == null) throw new IllegalArgumentException("destination must not be null");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment path = arena.allocateFrom(destination.toAbsolutePath().toString());
+            int rc;
+            try {
+                rc = (int) DocBindings.JPDFIUM_LAYER_MATERIALIZE.invokeExact(handle, path);
+            } catch (Throwable t) {
+                throw new JPDFiumException("layer materialize failed", t);
+            }
+            if (rc != 0) throw new IOException("layer materialize failed: " + rc);
         }
     }
 
@@ -454,15 +688,52 @@ public final class PdfDocument implements AutoCloseable {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         if (password == null) throw new IllegalArgumentException("password must not be null");
         if (password.isEmpty()) return open(path);
-        PdfDocument doc =
-                new PdfDocument(JpdfiumLib.docOpenProtected(path.toAbsolutePath().toString(), password));
-        doc.sourcePath = path.toAbsolutePath();
+        Path abs = path.toAbsolutePath();
+        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenProtected(abs.toString(), password));
+        doc.sourcePath = abs;
+        doc.recordSourceStamp(abs);
+        doc.encryptedSource = true;
+        doc.encryptionKnown = true;
         return doc;
     }
 
     /** Original open path, or null when not file-backed. Never deleted here. */
     public Path sourcePath() {
         return sourcePath;
+    }
+
+    /**
+     * Records the size and last-modified time of a path-backed source so callers can detect a file
+     * that was rewritten after it was opened.
+     */
+    private void recordSourceStamp(Path path) {
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            sourceSize = attrs.size();
+            sourceMtime = attrs.lastModifiedTime().toMillis();
+        } catch (IOException e) {
+            sourceSize = -1L;
+            sourceMtime = -1L;
+        }
+    }
+
+    /**
+     * Returns whether the file-backed source still matches the snapshot taken when this document was
+     * opened. Callers that reuse {@link #sourcePath()} instead of serialising the in-memory document
+     * must check this first: a file rewritten after open would otherwise be read from behind the
+     * document's back.
+     */
+    public boolean sourceFileUnchanged() {
+        Path path = sourcePath;
+        if (path == null) {
+            return false;
+        }
+        try {
+            return Files.size(path) == sourceSize
+                    && Files.getLastModifiedTime(path).toMillis() == sourceMtime;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     /**
@@ -689,14 +960,24 @@ public final class PdfDocument implements AutoCloseable {
      * Merge multiple PDF files into a single output file using the fast, lossless QPDF engine
      * with automatic fallback to safe PDFium page import if QPDF is unavailable.
      *
+     * <p>Delegates to {@link PdfMerge#mergeFilesToFile(List, Path)} so the inputs and the
+     * result stay on disk instead of being reopened in PDFium and re-saved. Bookmark trees
+     * are not merged on this path; use {@link PdfMerge#mergeFiles(List)} followed by a save,
+     * or apply the combined tree with {@code stirling.software.jpdfium.doc.PdfBookmarkEditor},
+     * when they must be preserved.
+     *
      * @param inputPaths  list of input PDF file paths
      * @param outputPath destination PDF file path
      * @throws IOException on I/O error
      */
     public static void merge(List<Path> inputPaths, Path outputPath) throws IOException {
-        try (PdfDocument merged = PdfMerge.mergeFiles(inputPaths)) {
-            merged.save(outputPath);
+        if (inputPaths == null || inputPaths.isEmpty()) {
+            throw new IllegalArgumentException("inputPaths must not be null or empty");
         }
+        if (outputPath == null) {
+            throw new IllegalArgumentException("outputPath must not be null");
+        }
+        PdfMerge.mergeFilesToFile(inputPaths, outputPath);
     }
 
     /**
@@ -716,13 +997,13 @@ public final class PdfDocument implements AutoCloseable {
             if (result != null) return result;
         }
         List<PdfDocument> docs = new ArrayList<>(inputs.size());
-        try {  // NOPMD - documents are owned by the list and closed below
-            for (byte[] b : inputs) docs.add(open(b));
+        try {
+            for (byte[] b : inputs) docs.add(PdfDocument.open(b));
             try (PdfDocument merged = PdfMerge.merge(docs)) {
                 return merged.saveBytes();
             }
         } finally {
-            for (PdfDocument d : docs) {  // NOPMD - each document is closed in this loop
+            for (PdfDocument d : docs) {
                 try { d.close(); } catch (Exception _) {}
             }
         }
@@ -764,7 +1045,10 @@ public final class PdfDocument implements AutoCloseable {
      */
     public int pageCount() {
         ensureOpen();
-        return JpdfiumLib.docPageCount(handle);
+        if (handle == 0L && knownPageCount >= 0 && isUntouchedSinceOpen()) {
+            return knownPageCount;
+        }
+        return JpdfiumLib.docPageCount(ensureNativeHandle());
     }
 
     /**
@@ -777,7 +1061,8 @@ public final class PdfDocument implements AutoCloseable {
      */
     public PdfPage page(int index) {
         ensureOpen();
-        return PdfPage.open(this, handle, index);
+        this.pageOpened = true;
+        return PdfPage.open(this, ensureNativeHandle(), index);
     }
 
     /**
@@ -785,7 +1070,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public int namedPageCount(PdfNamedPages.Tree tree) {
         ensureOpen();
-        return PdfNamedPages.count(rawDocSegment, tree);
+        return PdfNamedPages.count(ensureRawDocSegment(), tree);
     }
 
     /**
@@ -793,7 +1078,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public List<PdfNamedPages.NamedPageEntry> namedPages(PdfNamedPages.Tree tree) {
         ensureOpen();
-        return PdfNamedPages.list(rawDocSegment, tree);
+        return PdfNamedPages.list(ensureRawDocSegment(), tree);
     }
 
     /**
@@ -801,7 +1086,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public boolean setNamedPage(String name, int pageObjectNumber) {
         ensureOpen();
-        boolean set = PdfNamedPages.setNamedPage(rawDocSegment, name, pageObjectNumber);
+        boolean set = PdfNamedPages.setNamedPage(ensureRawDocSegment(), name, pageObjectNumber);
         if (set) markContentModified();
         return set;
     }
@@ -811,7 +1096,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public boolean removeNamedPage(String name) {
         ensureOpen();
-        boolean removed = PdfNamedPages.removeNamedPage(rawDocSegment, name);
+        boolean removed = PdfNamedPages.removeNamedPage(ensureRawDocSegment(), name);
         if (removed) markContentModified();
         return removed;
     }
@@ -822,7 +1107,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public int getPageObjectNumber(int pageIndex) {
         ensureOpen();
-        return PdfNamedPages.getPageObjectNumber(rawDocSegment, pageIndex);
+        return PdfNamedPages.getPageObjectNumber(ensureRawDocSegment(), pageIndex);
     }
 
     /**
@@ -1019,7 +1304,7 @@ public final class PdfDocument implements AutoCloseable {
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
         switch (mode) {
             case ANNOTATIONS -> {
-                long pageHandle = JpdfiumLib.pageOpen(handle, pageIndex);
+                long pageHandle = JpdfiumLib.pageOpen(ensureNativeHandle(), pageIndex);
                 try {
                     JpdfiumLib.pageFlatten(pageHandle);
                 } finally {
@@ -1045,13 +1330,11 @@ public final class PdfDocument implements AutoCloseable {
      * Flatten all pages using the specified mode.
      *
      * <ul>
-     *   <li>{@link FlattenMode#ANNOTATIONS}: bakes every drawable annotation, including
-     *       no-view markup, and form fields into the content stream. Text remains
-     *       selectable. Runs {@code jpdfium_doc_flatten_annotations}.</li>
+     *   <li>{@link FlattenMode#ANNOTATIONS}: bakes annotations and form fields into
+     *       the content stream. Text remains selectable. Runs {@code
+     *       jpdfium_doc_flatten_annotations}.</li>
      *   <li>{@link FlattenMode#FULL}: rasterizes each page at the given DPI,
-     *       replacing all content with an image. Nothing is selectable. Follows the
-     *       on-screen view: screen-only markup is baked, while no-view, hidden and
-     *       invisible annotations are left out. Runs {@code
+     *       replacing all content with an image. Nothing is selectable. Runs {@code
      *       jpdfium_doc_flatten_to_images}.</li>
      * </ul>
      *
@@ -1063,20 +1346,6 @@ public final class PdfDocument implements AutoCloseable {
      * @param dpi  render resolution for {@link FlattenMode#FULL} (ignored for other modes)
      */
     public void flatten(FlattenMode mode, int dpi) {
-        flatten(mode, dpi, true);
-    }
-
-    /**
-     * Flatten all pages using the specified mode, DPI, and annotation visibility behavior.
-     *
-     * @param mode                           what to flatten (see {@link FlattenMode})
-     * @param dpi                            render resolution for {@link FlattenMode#FULL} (ignored for other modes)
-     * @param includeNonPrintableAnnotations {@code true} for PDFBox behavior (render all visible
-     *                                       annotations and form fields); {@code false} for PDFium
-     *                                       print behavior ({@code FPDF_PRINTING}, skipping
-     *                                       non-printable annotations)
-     */
-    public void flatten(FlattenMode mode, int dpi, boolean includeNonPrintableAnnotations) {
         ensureOpen();
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
         switch (mode) {
@@ -1084,94 +1353,36 @@ public final class PdfDocument implements AutoCloseable {
                 // Flatten rewrites page content in place and keeps every open page
                 // valid, so a partial pass only needs the content flag.
                 try {
-                    JpdfiumLib.docFlattenAnnotationsDisplay(handle);
+                    JpdfiumLib.docFlattenAnnotations(ensureNativeHandle());
                 } finally {
                     // A failed pass can still have baked the pages before it.
                     markContentModified();
                 }
             }
             case FULL -> {
+                // Validate before the try: the Java guard in JpdfiumLib throws
+                // for a non-positive dpi before any native work, and the finally
+                // below would otherwise mark pages stale for an untouched
+                // document.
                 if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
-                if (securityHandlerRevision() > 0) {
-                    throw new JPDFiumException(
-                            "full flatten would remove encryption; decrypt the document first");
-                }
-                // Flatten form widgets and annotations into page content before
-                // rasterizing. FPDF_ANNOT alone does not draw widgets; they only
-                // reach the bitmap after FPDFPage_Flatten bakes their appearances.
-                boolean hadAnnotations = hasAnnotations();
+                // The native pass rolls back any failure it can still undo and reports
+                // CONTENT_MUTATED only once the replaced pages can no longer be restored.
+                boolean replacedPages = false;
                 try {
-                    JpdfiumLib.docFlattenAnnotations(handle);
+                    JpdfiumLib.docFlattenToImages(ensureNativeHandle(), dpi);
+                    // An empty document leaves nothing replaced, so nothing is stale.
+                    replacedPages = pageCount() > 0;
+                } catch (JPDFiumException e) {
+                    replacedPages = e.isContentMutated();
+                    throw e;
                 } finally {
-                    if (hadAnnotations) markContentModified();
-                }
-                int count = pageCount();
-                List<byte[]> jpegs = new ArrayList<>(count);
-                float[] widths = new float[count];
-                float[] heights = new float[count];
-                for (int i = 0; i < count; i++) {
-                    try (PdfPage p = page(i)) {
-                        var sz = p.size();
-                        widths[i] = sz.width();
-                        heights[i] = sz.height();
-                        int renderFlags = includeNonPrintableAnnotations ? 0x01 : (0x01 | 0x800);
-                        BufferedImage img =
-                                p.renderAtFlags(dpi, renderFlags).toBufferedImage();
-                        jpegs.add(encodeJpeg(img, 0.85f));
+                    if (replacedPages) {
+                        invalidateOpenPages();
+                        markContentModified();
                     }
                 }
-                for (int i = 0; i < count; i++) {
-                    JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i], heights[i]);
-                }
-                JpdfiumLib.docRebuildClean(handle);
-                invalidateOpenPages();
-                markContentModified();
             }
         }
-    }
-
-    void replacePageWithJpeg(int pageIndex, byte[] jpegBytes, float wPt, float hPt) {
-        JpdfiumLib.pageReplaceWithJpeg(handle, pageIndex, jpegBytes, wPt, hPt);
-    }
-
-    static byte[] encodeJpeg(BufferedImage image, float quality) {
-        try {
-            BufferedImage rgb = new BufferedImage(
-                    image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = rgb.createGraphics();
-            try {
-                g.setColor(Color.WHITE);
-                g.fillRect(0, 0, rgb.getWidth(), rgb.getHeight());
-                g.drawImage(image, 0, 0, null);
-            } finally {
-                g.dispose();
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
-            try (ImageOutputStream ios = ImageIO.createImageOutputStream(baos)) {
-                writer.setOutput(ios);
-                ImageWriteParam param = writer.getDefaultWriteParam();
-                param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-                param.setCompressionQuality(quality);
-                writer.write(null, new IIOImage(rgb, null, null), param);
-            } finally {
-                writer.dispose();
-            }
-            return baos.toByteArray();
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to encode flattened page as JPEG", e);
-        }
-    }
-
-    /** True when any page still carries an annotation for the bake pass to consume. */
-    private boolean hasAnnotations() {
-        int pages = pageCount();
-        for (int i = 0; i < pages; i++) {
-            try (PdfPage open = page(i)) {
-                if (PdfAnnotations.count(open.rawHandleForRead()) > 0) return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -1199,14 +1410,46 @@ public final class PdfDocument implements AutoCloseable {
      * @param destination target file, overwritten on success
      * @param options     save policy; null uses {@link SaveOptions#fast()}
      */
+    private void rejectLayerSave() {
+        if (layerDocument) {
+            throw new IllegalStateException(
+                    "layer documents must use saveLayerArtifact/saveLayerMaterialized");
+        }
+    }
+
     public void saveTo(Path destination, SaveOptions options) {
         ensureOpen();
+        rejectLayerSave();
         if (destination == null) throw new IllegalArgumentException("destination must not be null");
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        // An untouched temp-owned document still matches its open-time file, so
+        // publish that file directly instead of paying a native re-serialization
+        // (and, for a lazy temp document, a native open at all).
+        Path tmp = this.ownedTempFile;
+        if (tmp != null && isUntouchedSinceOpen() && !opts.verifyReopen()) {
+            if (this.handle == 0L) {
+                // Not open in PDFium yet: the temp file can be moved directly
+                // onto the destination instead of copied. The move transfers
+                // ownership, so clear ownedTempFile and remember where the
+                // bytes now live in case a later call needs a native open.
+                if (JpdfiumLib.moveOrCopyTempToDestination(tmp, destination, opts)) {
+                    this.sourcePath = destination.toAbsolutePath();
+                    this.ownedTempFile = null;
+                }
+                return;
+            }
+            JpdfiumLib.copyFileToDestination(tmp, destination, opts);
+            return;
+        }
+        if (tmp == null && this.handle == 0L && this.sourcePath != null
+                && isUntouchedSinceOpen() && !opts.verifyReopen()) {
+            JpdfiumLib.copyFileToDestination(this.sourcePath, destination, opts);
+            return;
+        }
         // Staging, reopen validation, and publish all live in docSaveToFile
         // (via OutputTransaction.publish); duplicating the probe here would
         // let the two paths drift.
-        JpdfiumLib.docSaveToFile(handle, destination, opts);
+        JpdfiumLib.docSaveToFile(ensureNativeHandle(), destination, opts);
     }
 
     /**
@@ -1245,7 +1488,9 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void saveTo(WritableByteChannel channel, SaveOptions options) throws IOException {
         ensureOpen();
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        rejectLayerSave();
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        JpdfiumLib.docSaveTo(ensureNativeHandle(), channel, opts);
     }
 
     /**
@@ -1279,9 +1524,9 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void saveTo(OutputStream out, SaveOptions options) throws IOException {
         ensureOpen();
+        rejectLayerSave();
         if (out == null) throw new IllegalArgumentException("out must not be null");
-        WritableByteChannel channel = Channels.newChannel(out);
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        saveTo(Channels.newChannel(out), options);
     }
 
     /**
@@ -1289,8 +1534,7 @@ public final class PdfDocument implements AutoCloseable {
      * Useful when the caller needs a file path without choosing one.
      */
     public Path saveToTempFile() {
-        ensureOpen();
-        return JpdfiumLib.docSaveToTempFile(handle, SaveOptions.fast());
+        return saveToTempFile(SaveOptions.fast());
     }
 
     /**
@@ -1302,7 +1546,9 @@ public final class PdfDocument implements AutoCloseable {
      */
     public Path saveToTempFile(SaveOptions options) {
         ensureOpen();
-        return JpdfiumLib.docSaveToTempFile(handle, options == null ? SaveOptions.fast() : options);
+        rejectLayerSave();
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        return JpdfiumLib.docSaveToTempFile(ensureNativeHandle(), opts);
     }
 
     /**
@@ -1312,7 +1558,22 @@ public final class PdfDocument implements AutoCloseable {
      */
     public byte[] saveBytes() {
         ensureOpen();
-        return JpdfiumLib.docSaveBytes(handle);
+        rejectLayerSave();
+        return JpdfiumLib.docSaveBytes(ensureNativeHandle());
+    }
+
+    /**
+     * Serialise the document through PDFium even when it still appears
+     * unchanged. Use this after writing through a raw handle: those writes
+     * bypass edit tracking and the unchanged-bytes fast path, so {@link
+     * #saveBytes()} could otherwise return the open-time bytes and drop them.
+     *
+     * @return PDF bytes
+     */
+    public byte[] saveBytesNative() {
+        ensureOpen();
+        rejectLayerSave();
+        return JpdfiumLib.docSaveBytes(ensureNativeHandle());
     }
 
     /**
@@ -1325,8 +1586,9 @@ public final class PdfDocument implements AutoCloseable {
         ensureOpen();
         MethodHandle getBox = EmbedPdfDocumentBindings.EPDF_GetPageBoxByIndex;
         if (getBox != null) {
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment rectBuf = arena.allocate(EmbedPdfTextBindings.FS_RECTF_LAYOUT);
+            Scratch scratch = FfmHelper.scratch();
+            try {
+                MemorySegment rectBuf = scratch.rect;
                 Rect mediaBox = queryBoxByIndex(getBox, pageIndex, 0, rectBuf)
                         .orElseGet(() -> {
                             try (PdfPage p = page(pageIndex)) {
@@ -1358,15 +1620,50 @@ public final class PdfDocument implements AutoCloseable {
 
     private Optional<Rect> queryBoxByIndex(MethodHandle getBox, int pageIndex, int boxType, MemorySegment rectBuf) {
         try {
-            int ok = (int) getBox.invokeExact(rawDocSegment, pageIndex, boxType, rectBuf);
+            int ok = (int) getBox.invokeExact(ensureRawDocSegment(), pageIndex, boxType, rectBuf);
             if (ok == 0) return Optional.empty();
-            float left = rectBuf.get(ValueLayout.JAVA_FLOAT, EmbedPdfTextBindings.FS_RECTF_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("left")));
-            float bottom = rectBuf.get(ValueLayout.JAVA_FLOAT, EmbedPdfTextBindings.FS_RECTF_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("bottom")));
-            float right = rectBuf.get(ValueLayout.JAVA_FLOAT, EmbedPdfTextBindings.FS_RECTF_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("right")));
-            float top = rectBuf.get(ValueLayout.JAVA_FLOAT, EmbedPdfTextBindings.FS_RECTF_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("top")));
+            float left = rectBuf.get(ValueLayout.JAVA_FLOAT, 0);
+            float top = rectBuf.get(ValueLayout.JAVA_FLOAT, 4);
+            float right = rectBuf.get(ValueLayout.JAVA_FLOAT, 8);
+            float bottom = rectBuf.get(ValueLayout.JAVA_FLOAT, 12);
             return Optional.of(new Rect(left, bottom, right - left, top - bottom));
         } catch (Throwable t) {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Set page rotation by index without loading the page when the object API
+     * is available. Falls back to a normal page open, preserving behavior for
+     * direct objects and unusual page trees.
+     *
+     * @param pageIndex zero-based page index
+     * @param degrees   rotation in degrees; normalized to 0/90/180/270
+     * @return true when the rotation was applied
+     */
+    public boolean setPageRotation(int pageIndex, int degrees) {
+        ensureOpen();
+        int rotation = ((degrees % 360) + 360) % 360;
+        if (rotation % 90 != 0) throw new IllegalArgumentException("rotation must be a multiple of 90");
+        int objectNumber = getPageObjectNumber(pageIndex);
+        MethodHandle mh = EmbedPdfDocumentBindings.EPDFDoc_SetPageRotationByObjectNumber;
+        if (objectNumber != 0 && mh != null) {
+            try {
+                if ((int) mh.invokeExact(ensureRawDocSegment(), objectNumber, rotation) != 0) {
+                    contentGeneration.incrementAndGet();
+                    return true;
+                }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+            }
+        }
+        try (PdfPage page = page(pageIndex)) {
+            PdfPageEditor.setRotation(page.rawHandle(), rotation / 90);
+            contentGeneration.incrementAndGet();
+            return true;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
         }
     }
 
@@ -1382,7 +1679,7 @@ public final class PdfDocument implements AutoCloseable {
         if (getRot != null) {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment rotSeg = arena.allocate(ValueLayout.JAVA_INT);
-                int ok = (int) getRot.invokeExact(rawDocSegment, pageIndex, rotSeg);
+                int ok = (int) getRot.invokeExact(ensureRawDocSegment(), pageIndex, rotSeg);
                 if (ok != 0) {
                     // The native returns /Rotate as written: normalize it and treat
                     // non-multiples of 90 as unusable so the fallback below applies.
@@ -1413,11 +1710,11 @@ public final class PdfDocument implements AutoCloseable {
         ensureOpen();
         MethodHandle getUnit = EmbedPdfDocumentBindings.EPDF_GetPageUserUnitByIndex;
         if (getUnit != null) {
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT);
-                int ok = (int) getUnit.invokeExact(rawDocSegment, pageIndex, buf);
+            Scratch scratch = FfmHelper.scratch();
+            try {
+                int ok = (int) getUnit.invokeExact(ensureRawDocSegment(), pageIndex, scratch.float0);
                 if (ok != 0) {
-                    return buf.get(ValueLayout.JAVA_FLOAT, 0);
+                    return scratch.float0.get(ValueLayout.JAVA_FLOAT, 0);
                 }
             } catch (Throwable t) {
                 NativeRuntime.rethrowFatal(t);
@@ -1465,7 +1762,8 @@ public final class PdfDocument implements AutoCloseable {
      */
     public byte[] saveBytesIncremental() {
         ensureOpen();
-        return JpdfiumLib.docSaveIncremental(handle);
+        rejectLayerSave();
+        return JpdfiumLib.docSaveIncremental(ensureNativeHandle());
     }
 
     /**
@@ -1482,13 +1780,7 @@ public final class PdfDocument implements AutoCloseable {
     public void convertPageToImage(int pageIndex, int dpi) {
         ensureOpen();
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
-        // Page rasterization has no form environment; bake widget appearances
-        // into the page before rasterizing so field values are not dropped.
-        // The bake follows the on-screen view, so no-view markup stays out.
-        try (PdfPage page = page(pageIndex)) {
-            page.flattenForDisplay();
-        }
-        JpdfiumLib.pageToImage(handle, pageIndex, dpi);
+        JpdfiumLib.pageToImage(ensureNativeHandle(), pageIndex, dpi);
         // The page is replaced by an image, so the document no longer matches
         // the bytes it was opened with.
         invalidateOpenPages();
@@ -1505,7 +1797,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public String sanitizeReport() {
         ensureOpen();
-        return JpdfiumLib.docSanitizeReport(handle);
+        return JpdfiumLib.docSanitizeReport(ensureNativeHandle());
     }
 
     /**
@@ -1513,7 +1805,8 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void setSanitizeOnSave(boolean enable) {
         ensureOpen();
-        JpdfiumLib.docSetSanitizeOnSave(handle, enable);
+        this.sanitizeOnSave = enable;
+        JpdfiumLib.docSetSanitizeOnSave(ensureNativeHandle(), enable);
     }
 
     /** Set a document information metadata value through the EmbedPDF extension. */
@@ -1589,8 +1882,9 @@ public final class PdfDocument implements AutoCloseable {
      */
     public MemorySegment rawHandle() {
         ensureOpen();
+        MemorySegment raw = ensureRawDocSegment();
         markContentModified();
-        return rawDocSegment;
+        return raw;
     }
 
     /**
@@ -1605,7 +1899,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public MemorySegment rawHandleForRead() {
         ensureOpen();
-        return rawDocSegment;
+        return ensureRawDocSegment();
     }
 
     /**
@@ -1634,7 +1928,7 @@ public final class PdfDocument implements AutoCloseable {
         ensureOpen();
         try {
             if (DocBindings.FPDF_GetDocPermissions != null) {
-                return (int) DocBindings.FPDF_GetDocPermissions.invokeExact(rawDocSegment);
+                return (int) DocBindings.FPDF_GetDocPermissions.invokeExact(ensureRawDocSegment());
             }
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
@@ -1649,7 +1943,7 @@ public final class PdfDocument implements AutoCloseable {
         ensureOpen();
         try {
             if (DocBindings.FPDF_GetSecurityHandlerRevision != null) {
-                return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(ensureRawDocSegment());
             }
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
@@ -1660,6 +1954,10 @@ public final class PdfDocument implements AutoCloseable {
     /**
      * Get the document's complete bookmark tree.
      */
+    public boolean hasBookmarks() {
+        return PdfBookmarks.hasBookmarks(rawHandleForRead());
+    }
+
     public List<Bookmark> bookmarks() {
         return PdfBookmarks.list(rawHandleForRead());
     }
@@ -1695,7 +1993,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public SignatureDetails signatureDetails(int index) {
         ensureOpen();
-        return PdfSignatures.details(handle, index);
+        return PdfSignatures.details(ensureNativeHandle(), index);
     }
 
     /**
@@ -1706,13 +2004,13 @@ public final class PdfDocument implements AutoCloseable {
      */
     public byte[] signatureDigest(int index, int algorithm) {
         ensureOpen();
-        return PdfSignatures.digest(handle, index, algorithm);
+        return PdfSignatures.digest(ensureNativeHandle(), index, algorithm);
     }
 
     /** Number of byte revisions in the loaded document (-1 when indeterminate). */
     public int signatureRevisionCount() {
         ensureOpen();
-        return PdfSignatures.revisionCount(handle);
+        return PdfSignatures.revisionCount(ensureNativeHandle());
     }
 
     /**
@@ -1804,8 +2102,9 @@ public final class PdfDocument implements AutoCloseable {
      */
     public long nativeHandle() {
         ensureOpen();
+        long h = ensureNativeHandle();
         markContentModified();
-        return handle;
+        return h;
     }
 
     private void ensureOpen() {
@@ -1822,7 +2121,10 @@ public final class PdfDocument implements AutoCloseable {
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
         try {
-            JpdfiumLib.docClose(handle);
+            long h = handle;
+            if (h != 0L) {
+                JpdfiumLib.docClose(h);
+            }
         } finally {
             // PDFium has released its handle on the temp file, so it can go now.
             // A still-locked file (Windows) falls back to delete-on-exit rather

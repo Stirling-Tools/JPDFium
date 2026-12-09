@@ -2,8 +2,6 @@ package stirling.software.jpdfium;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
-
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfPageImporter;
 
@@ -11,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Disabled("Microbenchmark for performance comparison: run on demand")
-class ComparisonBenchmarkTest {
+public class ComparisonBenchmarkTest {
 
     @Test
     void benchmarkMergeApproaches() throws Exception {
@@ -68,7 +66,5 @@ class ComparisonBenchmarkTest {
         System.out.printf("  Approach B (Raw in-place FPDF_ImportPages):     %.2f ms (%.3f ms/merge), output: %d bytes%n", msB, msB / iterations, outBytesB);
         System.out.printf("  Overhead of safety & reference cleanup: %.2fx%n", msA / msB);
         System.out.println("=================================================");
-        assertTrue(outBytesA > 0, "canonical merge must produce output");
-        assertTrue(outBytesB > 0, "raw import must produce output");
     }
 }

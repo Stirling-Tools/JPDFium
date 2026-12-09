@@ -15,7 +15,6 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.stream.Stream;
-import java.util.Objects;
 
 /**
  * Shared utilities for all JPDFium sample classes.
@@ -144,7 +143,7 @@ final class SampleBase {
 
     /** Filename without extension, e.g. {@code "minimal.pdf"} -> {@code "minimal"}. */
     static String stem(Path pdf) {
-        String name = Objects.requireNonNull(pdf.getFileName(), "path has no file name").toString();
+        String name = pdf.getFileName().toString();
         int dot = name.lastIndexOf('.');
         return dot > 0 ? name.substring(0, dot) : name;
     }

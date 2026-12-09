@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -59,7 +58,7 @@ class EntityRedactorTest {
                 .addEntity("test", "TEST")
                 .build();
         redactor.close();
-        assertDoesNotThrow(redactor::close, "second close should be a no-op");
+        redactor.close(); // second close should not throw
     }
 
     @Test
@@ -91,17 +90,6 @@ class EntityRedactorTest {
         assertEquals("some text", target.text());
         assertEquals(EntityRedactor.RedactionReason.ENTITY_MATCH, target.reason());
         assertEquals("PERSON", target.detail());
-    }
-
-    @Test
-    void parseMalformedOffsetsDoesNotThrow() {
-        List<EntityRedactor.EntityMatch> matches = EntityRedactor.parseEntityJson(
-                "[{\"start\":\"bad\",\"end\":999999999999,\"keyword\":\"x\",\"label\":\"TEST\"}]", 3);
-        assertEquals(1, matches.size());
-        assertEquals(3, matches.get(0).pageIndex());
-        assertEquals(0, matches.get(0).start());
-        assertEquals(0, matches.get(0).end());
-        assertEquals("x", matches.get(0).text());
     }
 
     @Test

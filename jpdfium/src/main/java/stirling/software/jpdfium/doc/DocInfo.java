@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * One-call document audit summarizing a PDF.
+ * One-call document audit. Tells you everything about a PDF.
  */
 public final class DocInfo {
 
@@ -84,10 +84,7 @@ public final class DocInfo {
         // Tagged
         try {
             b.tagged = (int) DocBindings.FPDFCatalog_IsTagged.invokeExact(rawDoc) != 0;
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            b.tagged = false;
-        }
+        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); b.tagged = false; }
 
         // Encrypted
         PdfMetadata meta = PdfMetadata.of(rawDoc);
@@ -127,8 +124,7 @@ public final class DocInfo {
                             if (type == 3) imgCount++; // IMAGE
                         }
                     }
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
+                } catch (Throwable t) { NativeRuntime.rethrowFatal(t);
                     // Page object enumeration optional
                 }
 
@@ -155,11 +151,7 @@ public final class DocInfo {
         try {
             b.javaScriptCount = (int) JavaScriptBindings.FPDFDoc_GetJavaScriptActionCount.invokeExact(rawDoc);
             b.hasJavaScript = b.javaScriptCount > 0;
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            b.hasJavaScript = false;
-            b.javaScriptCount = 0;
-        }
+        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); b.hasJavaScript = false; b.javaScriptCount = 0; }
 
         // Signatures
         b.signatureCount = PdfSignatures.count(rawDoc);
@@ -260,25 +252,12 @@ public final class DocInfo {
         return sb;
     }
 
-    private static final class Builder {
+    private static class Builder {
         String pdfVersion = PdfVersion.V1_7.toString();
-        boolean tagged;
-        boolean encrypted;
-        boolean hasJavaScript;
-        boolean hasSignatures;
-        boolean hasBookmarks;
-        boolean hasAttachments;
-        boolean hasAnnotations;
-        boolean hasFormFields;
-        int pageCount;
-        int javaScriptCount;
-        int signatureCount;
-        int bookmarkCount;
-        int attachmentCount;
-        int formFieldCount;
-        int imageCount;
-        int estimatedTextPages;
-        int permissions;
+        boolean tagged, encrypted, hasJavaScript, hasSignatures, hasBookmarks,
+                hasAttachments, hasAnnotations, hasFormFields;
+        int pageCount, javaScriptCount, signatureCount, bookmarkCount, attachmentCount,
+                formFieldCount, imageCount, estimatedTextPages, permissions;
         List<PageSize> pageSizes = List.of();
         Map<AnnotationType, Integer> annotationCounts = Map.of();
         List<Integer> blankPages = List.of();

@@ -104,9 +104,7 @@ public final class BlankPageDetector {
         if (pixels.length < 4) return true;
 
         // Calculate mean color
-        long sumR = 0;
-        long sumG = 0;
-        long sumB = 0;
+        long sumR = 0, sumG = 0, sumB = 0;
         int count = width * height;
         for (int i = 0; i < count && i * 4 + 2 < pixels.length; i++) {
             sumR += pixels[i * 4] & 0xFF;
@@ -118,9 +116,7 @@ public final class BlankPageDetector {
         double meanB = (double) sumB / count;
 
         // Calculate variance
-        double varR = 0;
-        double varG = 0;
-        double varB = 0;
+        double varR = 0, varG = 0, varB = 0;
         for (int i = 0; i < count && i * 4 + 2 < pixels.length; i++) {
             double dr = (pixels[i * 4] & 0xFF) - meanR;
             double dg = (pixels[i * 4 + 1] & 0xFF) - meanG;

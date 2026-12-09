@@ -24,6 +24,7 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -50,7 +51,8 @@ class LifecycleTest {
     }
 
     private static byte[] pdfBytes() throws IOException {
-        return TestResources.read(LifecycleTest.class, "/pdfs/general/minimal.pdf");
+        return Objects.requireNonNull(
+                LifecycleTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
     }
 
     // Structural mutation must invalidate pages opened before it.
@@ -189,7 +191,7 @@ class LifecycleTest {
     @Test
     void throwingChannelPropagatesAndReleasesGuard() throws Exception {
         try (PdfDocument doc = PdfDocument.open(pdfPath())) {
-            WritableByteChannel throwing = new WritableByteChannel() {  // NOPMD - in-memory test channel
+            WritableByteChannel throwing = new WritableByteChannel() {
                 private boolean open = true;
 
                 @Override
@@ -222,7 +224,7 @@ class LifecycleTest {
         try (PdfDocument doc = PdfDocument.open(pdfPath())) {
             int expectedPages = doc.pageCount();
             ByteArrayOutputStream sink = new ByteArrayOutputStream();
-            WritableByteChannel chunked = new WritableByteChannel() {  // NOPMD - in-memory test channel
+            WritableByteChannel chunked = new WritableByteChannel() {
                 private boolean open = true;
 
                 @Override
@@ -315,16 +317,17 @@ class LifecycleTest {
         }
     }
 
-    // PdfiumRuntime execution domain counting is always on; wait/hold timing stays gated off by default.
+    // PdfiumRuntime execution domain counting and hold timing are always recorded; there is no switch.
     @Test
-    void guardStatsAdvanceWithUse() {
+    void guardStatsAdvanceWithUse() throws Exception {
         var before = PdfiumRuntime.stats();
-        PdfiumRuntime.execute(() -> {
-        });
+        try (PdfDocument doc = PdfDocument.open(pdfPath())) {
+            doc.pageCount();
+        }
         var after = PdfiumRuntime.stats();
-        assertTrue(after.acquisitions() >= before.acquisitions() + 1);
-        assertEquals(0, after.waitNanos());
-        assertEquals(0, after.holdNanos());
+        assertTrue(after.acquisitions() > before.acquisitions());
+        // The native domain always records hold time; there is no telemetry switch.
+        assertTrue(after.holdNanos() > before.holdNanos());
     }
 
     // Over-budget saves fail before the Java copy exists.
@@ -455,7 +458,7 @@ class LifecycleTest {
         assumeTrue(NativeRuntime.isFull(), "concurrency probe requires real native library");
         try (PdfDocument doc = PdfDocument.open(pdfPath())) {
             AtomicInteger writes = new AtomicInteger();
-            WritableByteChannel slow = new WritableByteChannel() {  // NOPMD - in-memory test channel
+            WritableByteChannel slow = new WritableByteChannel() {
                 private boolean open = true;
 
                 @Override
@@ -486,7 +489,7 @@ class LifecycleTest {
                 try {
                     JpdfiumLib.docSaveTo(doc.nativeHandle(), slow);
                 } catch (IOException e) {
-                    throw new IllegalStateException(e);
+                    throw new RuntimeException(e);
                 }
             });
             saver.start();

@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,7 +41,7 @@ class ConcurrencyTest {
     private static final int ITERATIONS = 40;
 
     private static byte[] pdfBytes() throws IOException {
-        return TestResources.read(ConcurrencyTest.class, "/pdfs/general/minimal.pdf");
+        return Objects.requireNonNull(ConcurrencyTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
     }
 
     /** Runs {@code body} on {@code threadCount} threads and returns the first failure, if any. */

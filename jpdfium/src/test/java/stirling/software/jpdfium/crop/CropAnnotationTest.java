@@ -1,12 +1,5 @@
 package stirling.software.jpdfium.crop;
 
-import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI;
-import org.apache.pdfbox.pdmodel.common.PDRectangle;
-import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationSquare;
-import java.io.ByteArrayOutputStream;
-import java.awt.image.BufferedImage;
-import java.util.regex.Pattern;
-
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -22,7 +15,6 @@ import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import stirling.software.jpdfium.PdfDocument;
-import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.transform.PdfPageGeometry;
 
@@ -68,7 +60,7 @@ class CropAnnotationTest {
             boolean straddle = false;
             for (PDAnnotationLink link : links) {
                 String uri = link.getAction() instanceof
-                        PDActionURI u ? u.getURI() : "";
+                        org.apache.pdfbox.pdmodel.interactive.action.PDActionURI u ? u.getURI() : "";
                 assertFalse(uri.contains("outside.example"), "outside link target still present");
                 assertFalse(uri.contains("SECRET_NOTE"), "note text still present");
                 if (uri.contains("inside.example")) {
@@ -294,11 +286,11 @@ class CropAnnotationTest {
         return out;
     }
 
-    private static PDRectangle squareRect(byte[] pdf)
+    private static org.apache.pdfbox.pdmodel.common.PDRectangle squareRect(byte[] pdf)
             throws IOException {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             for (PDAnnotation a : doc.getPage(0).getAnnotations()) {
-                if (a instanceof PDAnnotationSquare) {
+                if (a instanceof org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationSquare) {
                     return a.getRectangle();
                 }
             }
@@ -312,11 +304,11 @@ class CropAnnotationTest {
         byte[] reference;
         try (PDDocument doc = Loader.loadPDF(input)) {
             PDPage page = doc.getPage(0);
-            var box = new PDRectangle(
+            var box = new org.apache.pdfbox.pdmodel.common.PDRectangle(
                     crop.x(), crop.y(), crop.width(), crop.height());
             page.setMediaBox(box);
             page.setCropBox(box);
-            try (var baos = new ByteArrayOutputStream()) {
+            try (var baos = new java.io.ByteArrayOutputStream()) {
                 doc.save(baos);
                 reference = baos.toByteArray();
             }
@@ -342,9 +334,9 @@ class CropAnnotationTest {
         assertTrue(mean < 3.0, "annotation crop changed visible pixels (mean diff " + mean + ")");
     }
 
-    private static BufferedImage render(byte[] pdf) {
+    private static java.awt.image.BufferedImage render(byte[] pdf) {
         try (PdfDocument doc = PdfDocument.open(pdf);
-             PdfPage page = doc.page(0)) {
+             stirling.software.jpdfium.PdfPage page = doc.page(0)) {
             return page.renderAt(96).toBufferedImage();
         }
     }
@@ -363,17 +355,17 @@ class CropAnnotationTest {
         assumeTrue(isOnPath("qpdf"), "qpdf not installed - skipping structural gate");
         Process p = new ProcessBuilder("qpdf", "--check", pdf.toString())
                 .redirectErrorStream(true).start();
-        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String out = new String(p.getInputStream().readAllBytes());
         assertEquals(0, p.waitFor(), "qpdf --check failed:\n" + out);
         assertTrue(out.contains("No syntax or stream encoding errors found"), out);
-        assertFalse(Pattern.compile("(?m)^(WARNING|ERROR):").matcher(out).find(), out);
+        assertFalse(java.util.regex.Pattern.compile("(?m)^(WARNING|ERROR):").matcher(out).find(), out);
     }
 
     private static void assertGhostscriptRenders(Path pdf) throws Exception {
         assumeTrue(isOnPath("gs"), "ghostscript not installed - skipping render gate");
         Process p = new ProcessBuilder("gs", "-q", "-dNOPAUSE", "-dBATCH",
                 "-sDEVICE=nullpage", pdf.toString()).redirectErrorStream(true).start();
-        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String out = new String(p.getInputStream().readAllBytes());
         assertEquals(0, p.waitFor(), "gs -sDEVICE=nullpage failed:\n" + out);
     }
 

@@ -89,7 +89,6 @@ public final class PathologicalPdfFactory {
         map.put(name, new Specimen(name, category, bytes, expectedOpenable));
     }
 
-    // Generator helpers
 
     public static byte[] createValidBasePdf() {
         try (PDDocument doc = new PDDocument()) {
@@ -108,7 +107,7 @@ public final class PathologicalPdfFactory {
             doc.save(out);
             return out.toByteArray();
         } catch (IOException e) {
-            throw new IllegalStateException(e);
+            throw new RuntimeException(e);
         }
     }
 

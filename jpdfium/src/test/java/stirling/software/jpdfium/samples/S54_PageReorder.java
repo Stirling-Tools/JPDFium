@@ -8,7 +8,6 @@ import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * SAMPLE 54 - Page Reordering.
@@ -99,8 +98,7 @@ public class S54_PageReorder {
         // Verify: check page counts
         SampleBase.section("Verification");
         for (Path p : produced) {
-            if (!Objects.requireNonNull(p.getFileName(), "output has no file name")
-                    .toString().endsWith(".pdf")) continue;
+            if (!p.getFileName().toString().endsWith(".pdf")) continue;
             try (PdfDocument doc = PdfDocument.open(p)) {
                 System.out.printf("  %s: %d pages [OK]%n",
                         p.getFileName(), doc.pageCount());

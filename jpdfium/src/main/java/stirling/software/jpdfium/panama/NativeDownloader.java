@@ -20,7 +20,6 @@ import java.util.HashSet;
 import java.util.Set;
 import org.tukaani.xz.XZInputStream;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Properties;
 import java.util.zip.ZipFile;
 
@@ -32,9 +31,9 @@ import stirling.software.jpdfium.exception.NativeLoadException;
  * <p>Off by default. When {@code -Djpdfium.native.download=true} is set and
  * the classpath has no natives jar for the current platform, the matching
  * {@code com.stirling:jpdfium-natives-<platform>:<version>} jar is fetched
- * from https://maven.stirlingpdf.com (or {@code -Djpdfium.native.repo=...}),
- * cached under the native cache root for offline reuse, and loaded through
- * the same checksum-verified extraction path as a bundled jar.
+ * from Maven Central (or {@code -Djpdfium.native.repo=...}), cached under the
+ * native cache root for offline reuse, and loaded through the same
+ * checksum-verified extraction path as a bundled jar.
  *
  * <p>Trust model: TLS authenticates the repository (plain http is refused
  * except for loopback test servers), and every extracted file is still
@@ -51,7 +50,7 @@ final class NativeDownloader {
     static final String ENABLE_PROPERTY = "jpdfium.native.download";
     static final String VERSION_PROPERTY = "jpdfium.native.version";
     static final String REPO_PROPERTY = "jpdfium.native.repo";
-    static final String DEFAULT_REPO = "https://maven.stirlingpdf.com";
+    static final String DEFAULT_REPO = "https://repo1.maven.org/maven2";
     static final String GROUP_PATH = "com/stirling";
     static final String VERSION_RESOURCE = "jpdfium-version.properties";
 
@@ -152,8 +151,7 @@ final class NativeDownloader {
         // (owner-only permissions enforced below).
         if (cached != null) {
             try {
-                NativeCache.requirePrivateDirectory(Objects.requireNonNull(
-                        cached.getParent(), "cached natives jar has no parent directory"));
+                NativeCache.requirePrivateDirectory(cached.getParent());
             } catch (IOException e) {
                 throw new NativeLoadException(
                         "Cannot create a private natives download directory.", e);
@@ -290,18 +288,16 @@ final class NativeDownloader {
         if (destination == null) {
             throw new NativeLoadException("No writable location for the natives download.");
         }
-        Path parent = Objects.requireNonNull(
-                destination.getParent(), "download destination has no parent directory");
         try {
             // The download holds native code, so tighten the directory before
             // anything is written into it and fail closed if that is impossible.
-            NativeCache.requirePrivateDirectory(parent);
+            NativeCache.requirePrivateDirectory(destination.getParent());
         } catch (IOException e) {
             throw new NativeLoadException("Cannot create a private natives download directory.", e);
         }
         Path staging = null;
         try {
-            staging = Files.createTempFile(parent, ".download-", ".jar");
+            staging = Files.createTempFile(destination.getParent(), ".download-", ".jar");
             // Never follow redirects: repoBase() already allows plain HTTP
             // for loopback test servers, and a redirect from there (or from a
             // compromised mirror) to non-loopback HTTP would deliver native

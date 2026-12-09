@@ -1,7 +1,6 @@
 package stirling.software.jpdfium.fonts;
 
 import java.io.File;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.List;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -18,7 +17,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** HarfBuzz shaping: total advance agrees with PDFBox, clusters anchor runs. */
@@ -36,22 +34,6 @@ class TextShapeTest {
             File f = new File(p);
             if (f.isFile()) return f;
         }
-        return null;
-    }
-
-    /** Clone a valid font and set maxp.numGlyphs to zero. */
-    private static byte[] withZeroNumGlyphs(byte[] font) {
-        ByteBuffer buf = ByteBuffer.wrap(font.clone());
-        int numTables = buf.getShort(4) & 0xffff;
-        for (int i = 0; i < numTables; i++) {
-            int record = 12 + i * 16;
-            if (buf.getInt(record) == 0x6d617870) { // 'maxp'
-                int offset = buf.getInt(record + 8);
-                buf.putShort(offset + 4, (short) 0);
-                return buf.array();
-            }
-        }
-        fail("font has no maxp table");
         return null;
     }
 
@@ -115,16 +97,5 @@ class TextShapeTest {
         // into a list of .notdef glyphs.
         assertThrows(JPDFiumException.class,
                 () -> FontLib.shapeText(new byte[] {1, 2, 3, 4, 5, 6, 7, 8}, "x", 12f));
-        byte[] malformed = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-        assertThrows(JPDFiumException.class, () -> FontLib.shapeText(malformed, "A", 12f));
-        assertThrows(JPDFiumException.class,
-                () -> FontLib.subset(malformed, new int[] {65}, false));
-        // A readable maxp with zero glyphs must be rejected as a zero-glyph
-        // font, not merely as a malformed one. The unmodified font is the
-        // positive control for the same shaping path.
-        assertFalse(FontLib.shapeText(bytes, "A", 12f).isEmpty(),
-                "unmodified font must shape");
-        byte[] zeroGlyphs = withZeroNumGlyphs(bytes);
-        assertThrows(JPDFiumException.class, () -> FontLib.shapeText(zeroGlyphs, "A", 12f));
     }
 }

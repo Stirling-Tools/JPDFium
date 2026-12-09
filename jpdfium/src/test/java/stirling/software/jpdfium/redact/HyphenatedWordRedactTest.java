@@ -2,6 +2,7 @@ package stirling.software.jpdfium.redact;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.InputStream;
@@ -65,6 +66,8 @@ class HyphenatedWordRedactTest {
             if (expectedMatches >= 0) {
                 assertEquals(expectedMatches, result.totalMatches());
             }
+            assertTrue(result.pageResults().stream().allMatch(p -> p.matchesFound() >= 0),
+                    "every page must verify");
             return result.saveBytes();
         } finally {
             result.document().close();

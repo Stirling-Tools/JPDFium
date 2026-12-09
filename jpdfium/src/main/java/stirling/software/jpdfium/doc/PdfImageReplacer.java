@@ -45,8 +45,9 @@ public final class PdfImageReplacer {
         try (PdfPage page = doc.page(pageIndex)) {
             MemorySegment rawPage = page.rawHandle();
             MemorySegment imgObj = findImageObject(rawPage, imageObjIdx);
-            return imgObj != null
-                    && replaceImageWithSolid(rawPage, imgObj, width, height, rgb);
+            if (imgObj == null) return false;
+
+            return replaceImageWithSolid(doc, rawPage, imgObj, width, height, rgb);
         }
     }
 
@@ -78,9 +79,10 @@ public final class PdfImageReplacer {
                 try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
                 catch (Throwable t) { continue; }
 
-                if (type == FPDF_PAGEOBJ_IMAGE
-                        && replaceImageWithSolid(rawPage, obj, 64, 64, rgb)) {
-                    replaced++;
+                if (type == FPDF_PAGEOBJ_IMAGE) {
+                    if (replaceImageWithSolid(doc, rawPage, obj, 64, 64, rgb)) {
+                        replaced++;
+                    }
                 }
             }
             return replaced;
@@ -144,7 +146,7 @@ public final class PdfImageReplacer {
         return null;
     }
 
-    private static boolean replaceImageWithSolid(MemorySegment rawPage,
+    private static boolean replaceImageWithSolid(PdfDocument doc, MemorySegment rawPage,
                                                   MemorySegment imgObj, int width, int height, int rgb) {
         // Create a new bitmap with the specified color
         // FPDFBitmap format: 2=BGR, 3=BGRx, 4=BGRA

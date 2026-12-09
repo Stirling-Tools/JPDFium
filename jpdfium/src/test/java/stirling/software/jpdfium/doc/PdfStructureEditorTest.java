@@ -10,7 +10,6 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -33,6 +32,7 @@ class PdfStructureEditorTest {
             PdfStructureEditor.TagResult result = PdfStructureEditor.autoTag(doc);
 
             assertNotNull(result);
+            assertTrue(result.total() >= 0, "Total tags should be non-negative");
             assertNotNull(result.summary(), "Summary should not be null");
             assertFalse(result.summary().isBlank(), "Summary should not be blank");
         } finally {
@@ -131,9 +131,10 @@ class PdfStructureEditorTest {
     void autoTagPdfWithTables() throws Exception {
         Path input = loadResource("/pdfs/general/pdfjs_annotation-border-styles.pdf");
         try (PdfDocument doc = PdfDocument.open(input)) {
-            PdfStructureEditor.TagResult result =
-                    assertDoesNotThrow(() -> PdfStructureEditor.autoTag(doc));
-            assertNotNull(result.summary());
+            PdfStructureEditor.TagResult result = PdfStructureEditor.autoTag(doc);
+            assertNotNull(result);
+            // Just verify it didn't crash; structure detection is best-effort
+            assertTrue(result.total() >= 0);
         } finally {
             Files.deleteIfExists(input);
         }

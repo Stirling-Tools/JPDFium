@@ -118,91 +118,11 @@ JPDFIUM_EXPORT int32_t jpdfium_rust_encode_cmyk_jpeg(const uint8_t* cmyk, int64_
                                                      int32_t width, int32_t height, int32_t quality,
                                                      uint8_t** out_ptr, int64_t* out_len);
 
-// Encode interleaved 8-bit gray (components=1) or RGB (components=3) pixels as
-// a baseline JPEG with optimized Huffman tables and, for RGB, 4:2:0 chroma.
-// Optimized tables shrink the stream 5-10% without changing DCT coefficients.
-JPDFIUM_EXPORT int32_t jpdfium_rust_encode_jpeg(const uint8_t* pixels, int64_t pixels_len,
-                                                int32_t width, int32_t height, int32_t components,
-                                                int32_t quality, uint8_t** out_ptr,
-                                                int64_t* out_len);
-
-// As jpdfium_rust_encode_jpeg, with progressive=1 for progressive JPEG.
-JPDFIUM_EXPORT int32_t jpdfium_rust_encode_jpeg_ex(const uint8_t* pixels, int64_t pixels_len,
-                                                   int32_t width, int32_t height,
-                                                   int32_t components, int32_t quality,
-                                                   int32_t progressive, uint8_t** out_ptr,
-                                                   int64_t* out_len);
-
-// Encode packed 1-bit pixels (MSB first) as CCITT Group 4 for /CCITTFaxDecode.
-JPDFIUM_EXPORT int32_t jpdfium_rust_encode_ccitt_g4(const uint8_t* pixels, int64_t pixels_len,
-                                                    int32_t width, int32_t height, int32_t invert,
-                                                    uint8_t** out_ptr, int64_t* out_len);
-
-// Encode packed 1-bit pixels (MSB first) as a PDF JBIG2 page/global pair.
-JPDFIUM_EXPORT int32_t jpdfium_rust_encode_jbig2(const uint8_t* pixels, int64_t pixels_len,
-                                                 int32_t width, int32_t height, int32_t invert,
-                                                 uint8_t** page_out, int64_t* page_len,
-                                                 uint8_t** globals_out, int64_t* globals_len);
-
 // Free a buffer allocated by any jpdfium_rust_* function.
 //
 // Must be called to release memory returned in out_ptr by the Rust functions.
 // Safe to call with a nullptr pointer.
 JPDFIUM_EXPORT void jpdfium_rust_free(uint8_t* ptr);
-
-// Shape a UTF-8 run with harfrust and return the same JSON array
-// [{"g":..,"ax":..,"ay":..,"dx":..,"dy":..,"cluster":..}] as the HarfBuzz path.
-JPDFIUM_EXPORT char* jpdfium_rust_text_shape(const uint8_t* font_data, int64_t font_len,
-                                             const char* utf8_text, float font_size);
-
-// Packed shaped-glyph ABI: 24 bytes per glyph (glyph, cluster, ax, ay, dx,
-// dy as int32; advances/offsets in 26.6). `*out` is freed with
-// jpdfium_free_buffer. Avoids JSON encoding/parsing on the hot path.
-typedef struct jpdfium_shaped_glyph {
-    int32_t glyph;
-    int32_t cluster;
-    int32_t ax;
-    int32_t ay;
-    int32_t dx;
-    int32_t dy;
-} jpdfium_shaped_glyph;
-
-JPDFIUM_EXPORT int32_t jpdfium_rust_text_shape_packed(const uint8_t* font_data, int64_t font_len,
-                                                      const char* utf8_text, float font_size,
-                                                      jpdfium_shaped_glyph** out, int32_t* count);
-
-// Shape UTF-32 codepoints with LTR direction and fill `out[p]` with the first
-// codepoint index of the cluster containing position `p`. Returns the number
-// of positions on success, or a negative error code.
-JPDFIUM_EXPORT int32_t jpdfium_rust_shape_clusters(const uint8_t* font_data, int64_t font_len,
-                                                   const uint32_t* codepoints, int32_t count,
-                                                   int32_t* out, int32_t cap);
-
-// Reusable per-font shaping session for repeated cluster runs. Create once per
-// font, call `..._clusters` for each run, then destroy. The session borrows
-// font_data (keep it alive until destroy) and caches the parsed Font,
-// ShaperFont, LTR plan and Buffer.
-JPDFIUM_EXPORT void* jpdfium_rust_shape_session_create(const uint8_t* font_data, int64_t font_len);
-JPDFIUM_EXPORT int32_t jpdfium_rust_shape_session_clusters(void* session,
-                                                           const uint32_t* codepoints,
-                                                           int32_t count, int32_t* out,
-                                                           int32_t cap);
-JPDFIUM_EXPORT void jpdfium_rust_shape_session_destroy(void* session);
-
-// Subset a font to the given Unicode codepoints with skera. When retain_gids
-// is non-zero, original glyph IDs are preserved.
-JPDFIUM_EXPORT int32_t jpdfium_rust_font_subset(const uint8_t* font_data, int64_t font_len,
-                                                const uint32_t* codepoints, int32_t count,
-                                                int32_t retain_gids, uint8_t** out_ptr,
-                                                int64_t* out_len);
-
-// Subset a font to explicit glyphs + Unicode mappings, keeping GIDs, glyph
-// names and the .notdef outline (the qpdf font-stripping contract).
-JPDFIUM_EXPORT int32_t jpdfium_rust_font_subset_glyphs(const uint8_t* font_data, int64_t font_len,
-                                                       const uint32_t* glyphs, int32_t glyph_count,
-                                                       const uint32_t* unicodes,
-                                                       int32_t unicode_count, uint8_t** out_ptr,
-                                                       int64_t* out_len);
 
 #ifdef __cplusplus
 }

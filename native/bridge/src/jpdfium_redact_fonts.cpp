@@ -51,18 +51,10 @@
 #endif
 
 #ifdef JPDFIUM_HAS_ICU
-#ifdef JPDFIUM_EMBEDDED_ICU_DATA
-extern "C" const unsigned char jpdfium_icu_common_data[];
-#endif
-
 void ensureIcuInit() {
     static std::once_flag s_icu_once;
     std::call_once(s_icu_once, [] {
         UErrorCode status = U_ZERO_ERROR;
-#ifdef JPDFIUM_EMBEDDED_ICU_DATA
-        udata_setCommonData(jpdfium_icu_common_data, &status);
-        status = U_ZERO_ERROR;
-#endif
         u_init(&status);
         if (U_SUCCESS(status)) return;
 
@@ -312,7 +304,7 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
         std::ifstream file(matchedPath, std::ios::binary | std::ios::ate);
         if (file) {
             auto size = file.tellg();
-            if (size > 0 && size < 100 * 1024 * 1024) {
+            if (size > 0 && size < static_cast<std::streamoff>(100) * 1024 * 1024) {
                 std::vector<uint8_t> data(static_cast<size_t>(size));
                 file.seekg(0, std::ios::beg);
                 if (file.read(reinterpret_cast<char*>(data.data()), size)) {

@@ -26,7 +26,7 @@ import java.util.List;
  * <p>When the optional {@code jpdfium-vips} module is on the classpath, operations
  * use libvips for high-speed encode/decode and support extended modern formats
  * (HEIC, HEIF, AVIF, JXL, WebP, JPEG2000, TIFF, PNG, JPEG).
- * When {@code jpdfium-vips} is absent, it falls back to standard {@link ImageIO}.
+ * When {@code jpdfium-vips} is absent, it falls back seamlessly to standard {@link ImageIO}.
  *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code

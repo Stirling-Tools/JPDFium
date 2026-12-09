@@ -1,7 +1,5 @@
 package stirling.software.jpdfium.doc;
 
-import java.util.Arrays;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -78,7 +76,7 @@ class IccProfileCorpusTest {
                                 file + " produced an out-of-range ink component");
                         int expectedInk = Math.round(expected[i] * 255f);
                         assertTrue(Math.abs(ink[i] - expectedInk) <= INK_TOLERANCE,
-                                file + " ink mismatch at RGB " + Arrays.toString(rgb)
+                                file + " ink mismatch at RGB " + java.util.Arrays.toString(rgb)
                                         + " component " + i + ": got " + ink[i]
                                         + ", expected " + expectedInk);
                     }

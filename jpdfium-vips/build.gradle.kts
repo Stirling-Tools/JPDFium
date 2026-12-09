@@ -1,5 +1,4 @@
 import jpdfium.HostPlatform
-import org.gradle.api.file.RelativePath
 
 plugins {
     id("jpdfium.library-conventions")
@@ -48,84 +47,6 @@ dependencies {
     }
     findProject(":jpdfium-natives:jpdfium-natives-$testVipsNatives")?.let {
         testRuntimeOnly(it)
-    }
-}
-
-// Jazzer fuzz source set. It lives outside src/test so the target is visible
-// to fuzzing tooling and to Scorecard's Fuzzing check.
-val fuzzSourceSet = sourceSets.create("fuzz") {
-    java.srcDir("src/fuzz/java")
-    compileClasspath += sourceSets.main.get().output
-    runtimeClasspath += output + compileClasspath
-}
-configurations["fuzzImplementation"].extendsFrom(configurations.implementation.get())
-configurations["fuzzRuntimeOnly"].extendsFrom(configurations.runtimeOnly.get())
-configurations["fuzzRuntimeClasspath"].extendsFrom(configurations.runtimeClasspath.get())
-
-dependencies {
-    "fuzzRuntimeOnly"("com.code-intelligence:jazzer:0.30.0")
-    findProject(":jpdfium-natives:jpdfium-natives-$testNatives")?.let {
-        "fuzzRuntimeOnly"(it)
-    }
-    findProject(":jpdfium-natives:jpdfium-natives-$testVipsNatives")?.let {
-        "fuzzRuntimeOnly"(it)
-    }
-}
-
-val vipsSeedDir = layout.buildDirectory.dir("fuzz/seeds/images")
-val vipsCorpusDir = layout.buildDirectory.dir("fuzz/corpus/images")
-val vipsImageExtensions = listOf(
-    "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp",
-    "jp2", "jxl", "heic", "heif", "avif"
-)
-val vipsCorpus = tasks.register<Sync>("vipsCorpus") {
-    from(rootProject.file("jpdfium-fuzz/src/main/resources/fuzz/images")) {
-        eachFile { relativePath = RelativePath(true, name) }
-    }
-    from(rootProject.file("jpdfium/src/test/resources/images")) {
-        vipsImageExtensions.forEach { include("**/*.$it") }
-        eachFile { relativePath = RelativePath(true, name) }
-    }
-    into(vipsSeedDir)
-}
-
-tasks.register<JavaExec>("fuzzVips") {
-    group = "verification"
-    description = "Run Jazzer against the libvips image decode path"
-    dependsOn(vipsCorpus)
-
-    classpath = fuzzSourceSet.runtimeClasspath
-    mainClass.set("com.code_intelligence.jazzer.Jazzer")
-    workingDir = layout.buildDirectory.dir("fuzz").get().asFile
-
-    val duration = (findProperty("jpdfium.fuzz.duration") ?: "60s").toString()
-    val fuzzDir = layout.buildDirectory.dir("fuzz").get().asFile
-    args(
-        "--target_class=stirling.software.jpdfium.vips.fuzz.VipsFuzzTarget",
-        "--instrumentation_includes=stirling.software.jpdfium.**",
-        "--max_duration=$duration",
-        "--reproducer_path=$fuzzDir/reproducers",
-        "-artifact_prefix=$fuzzDir/artifacts/",
-        vipsCorpusDir.get().asFile.absolutePath,
-        vipsSeedDir.get().asFile.absolutePath
-    )
-
-    jvmArgs(
-        "--enable-native-access=ALL-UNNAMED",
-        "-Djava.awt.headless=true",
-        "-Djpdfium.image.max_pixels=1000000",
-        "-Djpdfium.image.max_frames=64",
-        "-Xmx2g"
-    )
-
-    // Malformed images make libvips emit a warning per decode attempt; that
-    // floods the fuzz log without affecting findings (errors still surface).
-    environment("VIPS_WARNING", "1")
-
-    doFirst {
-        fuzzDir.resolve("reproducers").mkdirs()
-        fuzzDir.resolve("artifacts").mkdirs()
-        vipsCorpusDir.get().asFile.mkdirs()
     }
 }
 

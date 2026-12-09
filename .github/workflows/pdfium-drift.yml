@@ -32,8 +32,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Read pinned PDFium tag (codebase)
         id: pin
@@ -96,7 +94,7 @@ jobs:
             "" \
             "Consumers (ci.yml, fuzz.yml, bundling.yml, snapshot.yml, release.yml) build against the pinned prebuild via native/fetch-prebuilt-pdfium.sh until the pin is bumped." \
             "" \
-            "To fix: merge the auto-bump PR opened by the Prebuild PDFium workflow, or update BOTH native/pdfium.version and native/pdfium-checksums.txt to $LATEST. Updating only the pin is rejected by native/fetch-prebuilt-pdfium.sh. Re-run this workflow to confirm the issue closes itself.")
+            "To fix: merge the auto-bump PR opened by the Prebuild PDFium workflow, or set native/pdfium.version to $LATEST. Re-run this workflow to confirm the issue closes itself.")
           if [ -n "$EXISTING" ]; then
             gh issue edit "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
             echo "Updated drift issue #$EXISTING."

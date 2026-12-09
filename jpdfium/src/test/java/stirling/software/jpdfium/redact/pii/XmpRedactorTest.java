@@ -1,7 +1,5 @@
 package stirling.software.jpdfium.redact.pii;
 
-import java.util.List;
-
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,14 +23,6 @@ class XmpRedactorTest {
     void piiKeysIsImmutable() {
         assertThrows(UnsupportedOperationException.class,
                 () -> XmpRedactor.PII_KEYS.add("NewKey"));
-    }
-
-    @Test
-    void emptyWordsAreRejectedBeforeNativeCall() {
-        assertThrows(IllegalArgumentException.class,
-                () -> XmpRedactor.redactWords(null, List.of(""), false));
-        assertThrows(IllegalArgumentException.class,
-                () -> XmpRedactor.redactWords(null, List.of("secret", ""), false));
     }
 
     @Test

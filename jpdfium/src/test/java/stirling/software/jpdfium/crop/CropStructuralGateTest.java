@@ -9,7 +9,6 @@ import stirling.software.jpdfium.transform.PdfPageGeometry;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -59,7 +58,6 @@ class CropStructuralGateTest {
         assertGhostscriptRenders(out);
     }
 
-    // helpers
 
     private static Path produce(byte[] input, Rect crop) throws IOException {
         Path dir = Files.createTempDirectory("crop-gate");
@@ -75,7 +73,7 @@ class CropStructuralGateTest {
         assumeTrue(isOnPath("qpdf"), "qpdf not installed - skipping structural gate");
         Process p = new ProcessBuilder("qpdf", "--check", pdf.toString())
                 .redirectErrorStream(true).start();
-        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String out = new String(p.getInputStream().readAllBytes());
         assertEquals(0, p.waitFor(), "qpdf --check failed:\n" + out);
         // Success marker is authoritative; the success text itself contains the word
         // "errors" ("no ... errors found"), so only flag explicit WARNING:/ERROR: lines.
@@ -87,7 +85,7 @@ class CropStructuralGateTest {
         assumeTrue(isOnPath("gs"), "ghostscript not installed - skipping render gate");
         Process p = new ProcessBuilder("gs", "-q", "-dNOPAUSE", "-dBATCH",
                 "-sDEVICE=nullpage", pdf.toString()).redirectErrorStream(true).start();
-        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String out = new String(p.getInputStream().readAllBytes());
         assertEquals(0, p.waitFor(), "gs -sDEVICE=nullpage failed:\n" + out);
     }
 

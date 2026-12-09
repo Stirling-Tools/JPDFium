@@ -104,20 +104,22 @@ public class RedactExample {
 
         // Example 5: Redact in-place on an already-open document
         System.out.println("\n=== Example 5: In-place redaction on open document ===");
-        try (PdfDocument doc = PdfDocument.open(input)) {
-            RedactOptions opts = RedactOptions.builder()
-                    .addWord("password")
-                    .addWord("secret")
-                    .wholeWord(false)       // match even as part of larger words
-                    .removeContent(true)
-                    .build();
+        {
+            try (PdfDocument doc = PdfDocument.open(input)) {
+                RedactOptions opts = RedactOptions.builder()
+                        .addWord("password")
+                        .addWord("secret")
+                        .wholeWord(false)       // match even as part of larger words
+                        .removeContent(true)
+                        .build();
 
-            RedactResult result = PdfRedactor.redact(doc, opts);
-            // The same 'doc' is now modified - save it
-            doc.save(Path.of("/tmp/redacted-inplace.pdf"));
+                RedactResult result = PdfRedactor.redact(doc, opts);
+                // The same 'doc' is now modified - save it
+                doc.save(Path.of("/tmp/redacted-inplace.pdf"));
 
-            System.out.printf("  Processed %d pages in %d ms%n",
-                    result.pagesProcessed(), result.durationMs());
+                System.out.printf("  Processed %d pages in %d ms%n",
+                        result.pagesProcessed(), result.durationMs());
+            }
         }
 
         System.out.println("\nAll examples completed successfully.");

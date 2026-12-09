@@ -2,9 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 
 import java.util.ArrayList;
@@ -26,15 +24,8 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  */
 public final class FontLib {
 
-    private static final MethodHandle jpdfium_strip_fonts;
-
-    static {
-        NativeLoader.ensureLoaded();
-        var symbol = SymbolLookup.loaderLookup().find("jpdfium_strip_fonts").orElse(null);
-        jpdfium_strip_fonts = (symbol != null)
-                ? PdfiumRuntime.guarded(Linker.nativeLinker().downcallHandle(symbol, FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS)))
-                : null;
-    }
+    private static final MethodHandle jpdfium_strip_fonts = Symbols.downcallOptional(
+            "jpdfium_strip_fonts", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS));
 
     private static final MethodHandle jpdfium_font_covers_text =
             Symbols.downcallOptional("jpdfium_font_covers_text",
@@ -43,14 +34,6 @@ public final class FontLib {
     private static final MethodHandle jpdfium_text_shape =
             Symbols.downcallOptional("jpdfium_text_shape",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS));
-
-    private static final MethodHandle jpdfium_text_shape_packed =
-            Symbols.downcallOptional("jpdfium_text_shape_packed",
-                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS, ADDRESS));
-
-    // jpdfium_shaped_glyph: six int32 fields per glyph.
-    private static final int SHAPED_GLYPH_INTS = 6;
-    private static final int SHAPED_GLYPH_BYTES = SHAPED_GLYPH_INTS * Integer.BYTES;
 
     private FontLib() {}
 
@@ -108,39 +91,6 @@ public final class FontLib {
         }
         return PdfiumRuntime.execute(() -> {
             try {
-                if (jpdfium_text_shape_packed != null) {
-                    try (Arena a = Arena.ofConfined()) {
-                        MemorySegment outSeg = a.allocate(ADDRESS);
-                        MemorySegment countSeg = a.allocate(JAVA_INT);
-                        JpdfiumLib.check((int) jpdfium_text_shape_packed.invokeExact(
-                                a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
-                                a.allocateFrom(text), fontSize, outSeg, countSeg), "textShape");
-                        int count = countSeg.get(JAVA_INT, 0);
-                        if (count <= 0) {
-                            return List.of();
-                        }
-                        MemorySegment packedPtr = outSeg.get(ADDRESS, 0);
-                        try {
-                            int[] v = packedPtr.reinterpret((long) count * SHAPED_GLYPH_BYTES)
-                                    .toArray(JAVA_INT);
-                            List<ShapedGlyph> out = new ArrayList<>(count);
-                            for (int i = 0; i < count; i++) {
-                                // Packed order: glyph, cluster, ax, ay, dx, dy.
-                                int o = i * SHAPED_GLYPH_INTS;
-                                out.add(new ShapedGlyph(
-                                        v[o],
-                                        v[o + 2] / 64f,
-                                        v[o + 3] / 64f,
-                                        v[o + 4] / 64f,
-                                        v[o + 5] / 64f,
-                                        v[o + 1]));
-                            }
-                            return out;
-                        } finally {
-                            JpdfiumH.jpdfium_free_buffer(packedPtr);
-                        }
-                    }
-                }
                 try (Arena a = Arena.ofConfined()) {
                     MemorySegment ptrSeg = a.allocate(ADDRESS);
                     JpdfiumLib.check((int) jpdfium_text_shape.invokeExact(

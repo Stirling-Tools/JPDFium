@@ -148,8 +148,11 @@ bool rectsOverlap(float al, float ab, float ar, float at, float bl, float bb, fl
 void markTouchedByRects(FPDF_TEXTPAGE textPage, int count, const std::vector<FS_RECTF>& rects,
                         std::vector<char>& out);
 float overlapRatio(float al, float ab, float ar, float at, float bl, float bb, float br, float bt);
+// `unicodeSeq`, when non-null, is filled with FPDFText_GetUnicode(i) for every
+// character in the same pass, so callers that also need the raw code points do
+// not walk the text page a second time.
 void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& normIdxMap,
-                         std::u32string& norm);
+                         std::u32string& norm, std::vector<uint32_t>* unicodeSeq = nullptr);
 std::u32string buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& normIdxMap);
 std::u32string survivingFingerprint(FPDF_TEXTPAGE textPage, int count,
                                     const std::u32string& normalizedText,
@@ -167,7 +170,7 @@ const char* getStandard14FontName(const char* baseName);
 bool isStandard14Font(FPDF_FONT font);
 int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE textPage,
                             const std::vector<TextMatch>& matches, uint32_t argb,
-                            const std::shared_ptr<DocCore>& core, int32_t pageIndex,
+                            const std::shared_ptr<DocCore>& core,
                             std::vector<FPDF_PAGEOBJECT>* paintedCovers = nullptr,
                             const FS_RECTF* cropRect = nullptr, bool skipTextObjects = false,
                             bool* refusedUnmodified = nullptr);
@@ -205,16 +208,6 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
 // Sets the quad of each match on text that is not upright, for its REDACT mark's
 // /QuadPoints. Must run while `tp` still describes the page the matches came from.
 void orientMatchQuads(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matches);
-struct CoverAnchors {
-    FPDF_DOCUMENT doc = nullptr;
-    unsigned int pageObjNum = 0;
-    std::vector<std::pair<FS_RECTF, int>> taggedChars;
-};
-CoverAnchors snapshotCoverAnchors(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tp,
-                                  int32_t pageIndex, DocCore* core);
-FPDF_PAGEOBJECTMARK markRedactionCover(FPDF_PAGEOBJECT cover, const FS_RECTF& area,
-                                       const CoverAnchors* anchors, DocCore* core,
-                                       FPDF_PAGEOBJECTMARK shared);
 bool auditNoSurvivorsInRegion(FPDF_PAGE page, const std::vector<FS_RECTF>& regions,
                               const std::vector<FPDF_PAGEOBJECT>& exclude);
 void deletePatternCache(void* p);

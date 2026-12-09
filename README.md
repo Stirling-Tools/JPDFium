@@ -7,8 +7,8 @@
 <p align="center"><b>PDF rendering, editing, and redaction for Java</b></p>
 
 <p align="center">
-  <a href="https://maven.stirlingpdf.com/com/stirling/jpdfium/maven-metadata.xml">
-    <img src="https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Fmaven.stirlingpdf.com%2Fcom%2Fstirling%2Fjpdfium%2Fmaven-metadata.xml&amp;label=stirling%20maven" alt="Stirling Maven">
+  <a href="https://central.sonatype.com/artifact/com.stirling/jpdfium">
+    <img src="https://img.shields.io/maven-central/v/com.stirling/jpdfium.svg" alt="Maven Central">
   </a>
   <a href="https://jdk.java.net/25/">
     <img src="https://img.shields.io/badge/java-25-ED8B00.svg" alt="Java 25">
@@ -18,9 +18,6 @@
   </a>
   <a href="https://github.com/Stirling-Tools/JPDFium/actions/workflows/ci.yml">
     <img src="https://github.com/Stirling-Tools/JPDFium/actions/workflows/ci.yml/badge.svg" alt="CI">
-  </a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/Stirling-Tools/JPDFium">
-    <img src="https://api.scorecard.dev/projects/github.com/Stirling-Tools/JPDFium/badge" alt="OpenSSF Scorecard">
   </a>
 </p>
 
@@ -32,6 +29,8 @@ JPDFium is a Java 25 library for rendering, editing, and redacting PDFs. It runs
 - **Editing** - Flatten annotations and form fields into page content, fill forms, linearise, and write full or incremental saves.
 - **Redaction** - Remove matched page content by pattern, audit the extracted text, and optionally sanitise metadata and form values on save.
 - **Images** - Read and write raster images through ImageIO, with optional libvips support for WebP, HEIC, AVIF, JXL, and JPEG 2000.
+
+JPDFium ships prebuilt PDFium binaries for Linux, macOS, and Windows on x64 and arm64. Package the native module for each target operating system and architecture, or enable runtime download to fetch a missing module and cache it.
 
 ## Quick Start
 
@@ -45,9 +44,6 @@ plugins {
 }
 
 repositories {
-    maven("https://maven.stirlingpdf.com") {
-        content { includeGroup("com.stirling") }
-    }
     mavenCentral()
 }
 
@@ -58,7 +54,7 @@ java {
 }
 
 dependencies {
-    implementation(platform("com.stirling:jpdfium-bom:1.3.3"))
+    implementation(platform("com.stirling:jpdfium-bom:1.3.1"))
     implementation("com.stirling:jpdfium")
     runtimeOnly("com.stirling:jpdfium-natives-linux-x64")
 }
@@ -108,7 +104,7 @@ Documents and pages are `AutoCloseable`, so use try-with-resources. The output f
 
 ## Platform artifacts
 
-Declare one native module per platform your application runs on. All are published for `x64` and `arm64` under the `com.stirling` group.
+Declare one native module per platform your application runs on. All are published for `x64` and `arm64`.
 
 | Runtime platform | Native module |
 |---|---|
@@ -117,15 +113,15 @@ Declare one native module per platform your application runs on. All are publish
 | macOS | `jpdfium-natives-darwin-x64`, `jpdfium-natives-darwin-arm64` |
 | Windows | `jpdfium-natives-windows-x64`, `jpdfium-natives-windows-arm64` |
 
+All modules use the `com.stirling` group. Package a native module for each target operating system and architecture.
+
 The musl modules are experimental. They are packaged only when the Alpine PDFium prebuild is available, so a release can publish them without libraries, and loading then fails with `NativeNotFoundException`. Use a glibc base image, or build the natives yourself as described in the [contributing guide](CONTRIBUTING.md).
 
-The `jpdfium` artifact does **not** publish a platform native dependency, so declare only the module for your target platform (as in the example above); this keeps other platforms out of your dependency graph and image.
+The `jpdfium` artifact does **not** publish a platform native dependency. Declare exactly the native module for your target platform (as in the example above); this keeps other platforms out of your dependency graph and image.
 
-Verify that your runtime classpath, application distribution, or container includes the required modules. If none is present, the loader downloads the module when runtime downloading is enabled, then falls back to `System.loadLibrary("jpdfium")`; without a compatible system library it fails with `NativeNotFoundException`.
+Verify that your runtime classpath, application distribution, or container includes the required modules. Missing native modules cause `NativeNotFoundException` unless runtime downloading is enabled.
 
-Optional: `com.stirling:jpdfium-fonts` adds the bundled metric-compatible fallback font pack used when a document is missing fonts and no matching system font is installed. Without it, font embedding still uses installed system fonts, but small offline containers may not have a suitable fallback.
-
-Optional: `com.stirling:jpdfium-vips` with a matching `jpdfium-natives-vips-<platform>` adds those image formats. Bundled vips natives are published for Linux (glibc), macOS, and Windows. FreeBSD x64 is prebuild-only until its asset is pinned for release.
+Optional: `com.stirling:jpdfium-vips` with a matching `jpdfium-natives-vips-<platform>` adds WebP, HEIC, AVIF, JXL, and JPEG 2000. Bundled vips natives are published for Linux (glibc), macOS, and Windows. FreeBSD x64 is prebuild-only until its asset is pinned for release.
 
 ## Editing and thread safety
 

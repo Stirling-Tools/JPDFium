@@ -1,6 +1,5 @@
 package stirling.software.jpdfium.corpus;
 
-import stirling.software.jpdfium.TestResources;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -74,7 +73,7 @@ class CorpusSyntheticPdfBoxTest {
                             pdf.getFileName() + " must render");
                 }
                 byte[] saved = doc.saveBytes();
-                assertEquals(pages, PdfVerifier.pageCount(saved, TestResources.fileName(pdf)),
+                assertEquals(pages, PdfVerifier.pageCount(saved, pdf.getFileName().toString()),
                         pdf.getFileName() + " save round-trip must keep pages");
                 assertTrue(saved.length > 0);
             }

@@ -25,7 +25,7 @@ public final class PdfJavaScriptInspector {
     private PdfJavaScriptInspector() {}
 
     /**
-     * Generate a JavaScript report for the document.
+     * Generate a comprehensive JavaScript report for the document.
      *
      * @param rawDoc raw FPDF_DOCUMENT
      * @param pages  list of raw FPDF_PAGE segments (one per page)
@@ -46,20 +46,14 @@ public final class PdfJavaScriptInspector {
         int count;
         try {
             count = (int) JavaScriptBindings.FPDFDoc_GetJavaScriptActionCount.invokeExact(rawDoc);
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            return Collections.emptyList();
-        }
+        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return Collections.emptyList(); }
 
         List<JsAction> scripts = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             MemorySegment jsAction;
             try {
                 jsAction = (MemorySegment) JavaScriptBindings.FPDFDoc_GetJavaScriptAction.invokeExact(rawDoc, i);
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
-                continue;
-            }
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
             if (jsAction.equals(MemorySegment.NULL)) continue;
 
             try {
@@ -79,7 +73,7 @@ public final class PdfJavaScriptInspector {
      */
     public static List<JsAction> annotationScripts(MemorySegment rawDoc, List<MemorySegment> pages) {
         // Form fill environment is needed for annotation JS
-        Arena arena = Arena.ofConfined();  // NOPMD - closed in the finally block
+        Arena arena = Arena.ofConfined();
         MemorySegment formHandle;
         try {
             MemorySegment formInfo = arena.allocate(168);
@@ -95,7 +89,7 @@ public final class PdfJavaScriptInspector {
             return Collections.emptyList();
         }
 
-        try {  // NOPMD - form environment needs ordered native teardown
+        try {
             List<JsAction> scripts = new ArrayList<>();
             // Action event types: 0=KeyStroke, 1=Format, 2=Validate, 3=Calculate
             String[] triggers = {"KeyStroke", "Format", "Validate", "Calculate"};
@@ -104,19 +98,13 @@ public final class PdfJavaScriptInspector {
                 int annotCount;
                 try {
                     annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(pages.get(p));
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    continue;
-                }
+                } catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
 
                 for (int ai = 0; ai < annotCount; ai++) {
                     MemorySegment annot;
                     try {
                         annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(pages.get(p), ai);
-                    } catch (Throwable t) {
-                        NativeRuntime.rethrowFatal(t);
-                        continue;
-                    }
+                    } catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
                     if (annot.equals(MemorySegment.NULL)) continue;
 
                     try {
@@ -148,10 +136,7 @@ public final class PdfJavaScriptInspector {
             MemorySegment buf = arena.allocate(needed);
             mh.invokeExact(jsAction, buf, needed);
             return FfmHelper.fromWideString(buf, needed);
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            return "";
-        }
+        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return ""; }
     }
 
     private static String getAnnotActionJs(MemorySegment formHandle, MemorySegment annot, int event) {
@@ -163,9 +148,6 @@ public final class PdfJavaScriptInspector {
             long written = (long) AnnotationBindings.FPDFAnnot_GetFormAdditionalActionJavaScript.invokeExact(
                     formHandle, annot, event, buf, needed);
             return FfmHelper.fromWideString(buf, written);
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            return "";
-        }
+        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return ""; }
     }
 }

@@ -10,6 +10,7 @@ import stirling.software.jpdfium.panama.PdfiumBuffers;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
 
 import java.io.IOException;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 import java.lang.foreign.ValueLayout;
@@ -23,7 +24,6 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -40,7 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PdfiumDomainTest {
 
     private static byte[] pdfBytes() throws IOException {
-        return TestResources.read(PdfiumDomainTest.class, "/pdfs/general/minimal.pdf");
+        return Objects.requireNonNull(PdfiumDomainTest.class.getResourceAsStream(
+                "/pdfs/general/minimal.pdf")).readAllBytes();
     }
 
     @Test
@@ -362,11 +363,11 @@ class PdfiumDomainTest {
 
     @Test
     void sharedBufferRejectsBadDimensions() {
-        assertThrows(IllegalArgumentException.class, () -> {
-            try (PdfiumBuffers.SharedRenderBuffer buffer =
-                         PdfiumBuffers.allocateRenderBuffer(0, 10)) {
-                assertNotNull(buffer);
-            }
-        });
+        try {
+            PdfiumBuffers.SharedRenderBuffer bad = PdfiumBuffers.allocateRenderBuffer(0, 10);
+            bad.close();
+            throw new AssertionError("zero width must be rejected");
+        } catch (IllegalArgumentException expected) {
+        }
     }
 }

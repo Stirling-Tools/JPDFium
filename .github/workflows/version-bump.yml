@@ -101,12 +101,6 @@ jobs:
             git diff --stat
           fi
 
-      - name: Configure signed commits
-        uses: ./.github/actions/setup-gpg-signing
-        with:
-          gpg-private-key: ${{ secrets.GPG_SIGNING_KEY }}
-          gpg-passphrase: ${{ secrets.GPG_SIGNING_PASSWORD }}
-
       - name: Open the pull request
         if: steps.existing.outputs.found != 'true' && steps.bump.outputs.changed == 'true'
         env:
@@ -115,14 +109,8 @@ jobs:
           BASE: ${{ steps.v.outputs.base }}
           BRANCH: ${{ steps.v.outputs.branch }}
         run: |
-          # setup-gpg-signing sets the identity from the signing key's UID.
-          # Do not override it with the bot identity: a mismatched committer
-          # email makes GitHub report the signed commit as unverified.
-          if [ "$(git config --bool commit.gpgsign 2>/dev/null || true)" != "true" ]; then
-            echo "::error::GPG signing is required for version-bump commits" >&2
-            exit 1
-          fi
-          AUTHOR_EMAIL="$(git config user.email)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
           git add -A
           git commit -m "Update version references to $VERSION"
@@ -136,7 +124,7 @@ jobs:
             git fetch --quiet "$REMOTE_URL" "$BRANCH"
             EXPECTED="$(git rev-parse FETCH_HEAD)"
             FOREIGN="$(git log --format='%ae' HEAD..FETCH_HEAD |
-              grep -v -x -F "$AUTHOR_EMAIL" || true)"
+              grep -v -F '41898282+github-actions[bot]@users.noreply.github.com' || true)"
             OFF_SCRIPT="$(git log --format='%s' HEAD..FETCH_HEAD |
               grep -v -E '^(chore: )?Update version references to ' || true)"
             if [ -n "$FOREIGN" ] || [ -n "$OFF_SCRIPT" ]; then

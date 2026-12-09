@@ -20,7 +20,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -170,7 +169,7 @@ class CorpusRedactTest {
         assertFalse(corpusPdfs.isEmpty(), "Corpus is empty -- no PDFs to test");
 
         return corpusPdfs.stream()
-                .filter(pdf -> !SKIP_PDFS.contains(TestResources.fileName(pdf)))
+                .filter(pdf -> !SKIP_PDFS.contains(pdf.getFileName().toString()))
                 .map(pdf -> DynamicTest.dynamicTest(
                 "redact-preserves: " + pdf.getFileName(),
                 () -> {
@@ -182,7 +181,7 @@ class CorpusRedactTest {
 
 
     private void testSinglePdf(Path pdf) throws Exception {
-        String stem = TestResources.fileName(pdf).replace(".pdf", "");
+        String stem = pdf.getFileName().toString().replace(".pdf", "");
         Path pdfOutDir = REPORT_DIR.resolve(stem);
         Files.createDirectories(pdfOutDir);
 
@@ -313,12 +312,15 @@ class CorpusRedactTest {
         pa.pageIndex = pageIndex;
 
         if (before.getWidth() != after.getWidth() || before.getHeight() != after.getHeight()) {
-                VisualDiff.save(before, outDir.resolve("page-" + pageIndex + "-before.png"));
+            pa.sizeMismatch = true;
+            VisualDiff.save(before, outDir.resolve("page-" + pageIndex + "-before.png"));
             VisualDiff.save(after, outDir.resolve("page-" + pageIndex + "-after.png"));
             return pa;
         }
 
         VisualDiff.DiffResult diff = VisualDiff.compare(before, after);
+        pa.totalPixels = diff.totalPixels();
+        pa.changedPixels = diff.changedPixels();
         pa.pixelChangeFraction = diff.changedFraction();
 
         VisualDiff.save(before, outDir.resolve("page-" + pageIndex + "-before.png"));
@@ -338,9 +340,10 @@ class CorpusRedactTest {
         String plainAfter = extractPlainText(jsonAfter);
 
         List<String> nonTargetWords = extractNonTargetWords(plainBefore);
+        pa.sampledNonTargetWords = nonTargetWords.size();
 
         for (String word : nonTargetWords) {
-            if (!plainAfter.toLowerCase(Locale.ROOT).contains(word.toLowerCase(Locale.ROOT))) {
+            if (!plainAfter.toLowerCase().contains(word.toLowerCase())) {
                 pa.missingNonTargetWords.add(word);
             }
         }
@@ -396,7 +399,7 @@ class CorpusRedactTest {
         for (String w : allWords) {
             // Only consider words with 4+ alphabetic chars to avoid noise
             if (w.length() >= 4 && w.chars().allMatch(Character::isLetter)
-                    && !targetSet.contains(w.toLowerCase(Locale.ROOT))) {
+                    && !targetSet.contains(w.toLowerCase())) {
                 candidates.add(w);
             }
         }
@@ -471,7 +474,7 @@ class CorpusRedactTest {
             sorted.sort(Comparator.comparingInt(a -> a.severity.ordinal()));
 
             for (PdfReport r : sorted) {
-                String sevClass = r.severity.name().toLowerCase(Locale.ROOT);
+                String sevClass = r.severity.name().toLowerCase();
                 String badge = switch (r.severity) {
                     case FAIL -> "<span class='badge fail'>FAIL</span>";
                     case WARN -> "<span class='badge warn'>WARN</span>";
@@ -613,10 +616,14 @@ class CorpusRedactTest {
 
     static class PageAnalysis {
         int pageIndex;
+        int totalPixels;
+        int changedPixels;
         double pixelChangeFraction;
         int charsBefore;
         int charsAfter;
         double charLossFraction;
+        int sampledNonTargetWords;
         final List<String> missingNonTargetWords = new ArrayList<>();
+        boolean sizeMismatch;
     }
 }

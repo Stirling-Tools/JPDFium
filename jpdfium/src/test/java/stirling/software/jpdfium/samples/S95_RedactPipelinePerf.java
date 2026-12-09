@@ -132,9 +132,7 @@ public class S95_RedactPipelinePerf {
         }
     }
 
-    // ------------------------------------------------------------------
     // Synthetic content
-    // ------------------------------------------------------------------
 
     private static byte[] generateReportPdf(int pages) throws Exception {
         try (PDDocument doc = new PDDocument()) {
@@ -190,9 +188,7 @@ public class S95_RedactPipelinePerf {
         return filler[(page * 7 + line) % filler.length];
     }
 
-    // ------------------------------------------------------------------
     // Harness (fresh document per iteration)
-    // ------------------------------------------------------------------
 
     private static final class Sample {
         private final byte[] pdf;
@@ -205,24 +201,15 @@ public class S95_RedactPipelinePerf {
 
         void run(String label, Op op) {
             for (int i = 0; i < WARMUP; i++) {
-                try {
-                    op.run(pdf);
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
-                }
+                try { op.run(pdf); } catch (Exception e) { throw new RuntimeException(e); }
             }
             double[] samples = new double[ITERATIONS];
             for (int i = 0; i < ITERATIONS; i++) {
                 long t0 = System.nanoTime();
-                try {
-                    op.run(pdf);
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
-                }
+                try { op.run(pdf); } catch (Exception e) { throw new RuntimeException(e); }
                 samples[i] = (System.nanoTime() - t0) / 1_000_000.0;  // ms
             }
-            if ("baseline-open-save".equals(label)) baseline = samples;
-            else totals.put(label, samples);
+            if ("baseline-open-save".equals(label)) baseline = samples; else totals.put(label, samples);
         }
 
         void writeTo(StringBuilder sb) {

@@ -7,7 +7,6 @@ import stirling.software.jpdfium.doc.PdfPageInterleaver;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.nio.charset.StandardCharsets;
 
 /**
  * SAMPLE 45 - Page Interleaver.
@@ -89,7 +88,7 @@ public class S45_PageInterleaver {
         sb.append(String.format("%010d 00000 n \n", obj3));
         sb.append("trailer<</Size 4/Root 1 0 R>>\nstartxref\n");
         sb.append(xref).append("\n%%EOF");
-        byte[] pdfBytes = sb.toString().getBytes(StandardCharsets.ISO_8859_1);
+        byte[] pdfBytes = sb.toString().getBytes();
 
         // Round-trip through save/reopen for clean PDFium state, then delete blank page
         PdfDocument doc = PdfDocument.open(pdfBytes);

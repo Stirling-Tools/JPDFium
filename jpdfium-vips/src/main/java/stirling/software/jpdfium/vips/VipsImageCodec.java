@@ -7,7 +7,6 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.List;
-import stirling.software.jpdfium.internal.ImageCodecs;
 import stirling.software.jpdfium.internal.PixelFormat;
 import stirling.software.jpdfium.internal.RenderedPageView;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -22,7 +21,7 @@ import stirling.software.jpdfium.spi.ImageCodec;
  * to the core's image-to-PDF path); encoding uses libvips savers, which makes
  * WebP writing work without an ImageIO plugin. Formats libvips cannot write
  * (BMP) fall back to ImageIO through
- * {@link ImageCodecs}. HEIC/HEIF
+ * {@link stirling.software.jpdfium.internal.ImageCodecs}. HEIC/HEIF
  * encoding uses the kvazaar (BSD-3-Clause) HEVC encoder on every platform,
  * including the Windows bundle.
  */

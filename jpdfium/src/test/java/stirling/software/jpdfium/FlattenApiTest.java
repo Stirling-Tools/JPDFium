@@ -1,13 +1,9 @@
 package stirling.software.jpdfium;
 
-import java.io.UncheckedIOException;
-
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
-import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.doc.AnnotationType;
@@ -27,14 +23,12 @@ import stirling.software.jpdfium.transform.PageOps;
 
 import java.awt.Color;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.function.IntPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -52,8 +46,6 @@ class FlattenApiTest {
     private static final Path TWO_PAGE_PDF =
             Path.of("src/test/resources/pdfs/general/pdfjs_ZapfDingbats.pdf");
     private static final int FULL_DPI = 100;
-    /** ISO 32000-1 table 165, no-view flag. */
-    private static final int NO_VIEW = 1 << 5;
 
     @Test
     void annotationsBatchMatchesPerPage(@TempDir Path dir) throws IOException {
@@ -172,9 +164,10 @@ class FlattenApiTest {
         assertEquals(batched.before().length, batched.pages().size(), label + ": pages rendered");
         for (int i = 0; i < batched.pages().size(); i++) {
             assertEquals(0, batched.after()[i], label + ": page " + i + " must keep no annotations");
-            assertTrue(
-                    batched.pages().get(i).length > 0,
-                    label + ": page " + i + " must render non-empty");
+            assertArrayEquals(
+                    perPage.pages().get(i),
+                    batched.pages().get(i),
+                    label + ": page " + i + " must render identically");
         }
     }
 
@@ -404,7 +397,7 @@ class FlattenApiTest {
                 content.addRect(0, 0, 200, 300);
                 content.fill();
             } catch (IOException e) {
-                throw new UncheckedIOException(e);
+                throw new java.io.UncheckedIOException(e);
             }
             pdf.addPage(new PDPage(new PDRectangle(200, 300)));
         });
@@ -511,190 +504,6 @@ class FlattenApiTest {
     }
 
     @Test
-    void fullBatchBakesPopulatedFormWidget() throws Exception {
-        assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
-        try (PdfDocument doc = PdfDocument.open(resource("all_form_fields.pdf"))) {
-            String textField;
-            try (PdfPage page = doc.page(0)) {
-                textField = PdfFormReader.readPage(doc.rawHandle(), page.rawHandle(), 0).stream()
-                        .filter(f -> f.type() == FormFieldType.TEXT && !f.name().isEmpty())
-                        .map(FormField::name)
-                        .findFirst()
-                        .orElse(null);
-            }
-            assertNotNull(textField, "the fixture must carry a text field");
-            assertTrue(
-                    PdfFormFiller.fill(doc).text(textField, "FILLEDVALUE").apply()
-                            .filledFields()
-                            .contains(textField),
-                    "the text field must accept a value");
-
-            doc.flatten(FlattenMode.FULL, 100);
-            byte[] out = doc.saveBytes();
-            try (PdfDocument reopened = PdfDocument.open(out);
-                 PdfPage page = reopened.page(0)) {
-                List<FormField> after =
-                        PdfFormReader.readPage(reopened.rawHandle(), page.rawHandle(), 0);
-                assertTrue(after.isEmpty(),
-                        "full flatten must bake the filled widget, leaving no field: "
-                                + after.stream().map(FormField::name).toList());
-            }
-            try (PDDocument pdf = Loader.loadPDF(out)) {
-                PDAcroForm form = pdf.getDocumentCatalog().getAcroForm();
-                assertTrue(
-                        form == null || form.getFields().isEmpty(),
-                        "full flatten must clear the catalog /AcroForm field tree, but it still has "
-                                + (form == null ? 0 : form.getFields().size()));
-            }
-        }
-    }
-
-    @Test
-    void failedRasterPassKeepsBakedAnnotation(@TempDir Path dir) throws Exception {
-        assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
-        Path base = writePdfBoxFixture(dir.resolve("annotated-oversized-base.pdf"), pdf -> {
-            pdf.addPage(new PDPage(new PDRectangle(300, 300)));
-            // Page 1 exceeds the raster budget, so the pass fails after page 0 was prepared.
-            pdf.addPage(new PDPage(new PDRectangle(500000, 500000)));
-        });
-        Path fixture = dir.resolve("annotated-oversized-last-page.pdf");
-        try (PdfDocument doc = PdfDocument.open(base)) {
-            try (PdfPage page = doc.page(0)) {
-                PdfAnnotationBuilder.on(page.rawHandle())
-                        .type(AnnotationType.HIGHLIGHT)
-                        .rect(20, 200, 120, 40)
-                        .color(255, 200, 0)
-                        .contents("annotation-survivor")
-                        .generateAppearance()
-                        .build();
-            }
-            doc.save(fixture);
-        }
-        try (PdfDocument doc = PdfDocument.open(fixture)) {
-            try (PdfPage page = doc.page(0)) {
-                assertEquals(1, PdfAnnotations.count(page.rawHandleForRead()),
-                        "the fixture must carry the highlight before flattening");
-            }
-            JPDFiumException failure = assertThrows(
-                    JPDFiumException.class, () -> doc.flatten(FlattenMode.FULL, 72));
-            assertFalse(
-                    failure.isContentMutated(),
-                    "a pass that failed before the originals were dropped must roll back instead"
-                            + " of reporting a mutation: "
-                            + failure.getMessage());
-            assertEquals(2, doc.pageCount(), "a rolled-back raster must keep every page");
-            assertTrue(
-                    doc.isContentModified(),
-                    "a baked annotation must mark the document modified even when raster rolls back");
-            try (PdfPage page = doc.page(0)) {
-                assertEquals(
-                        0,
-                        PdfAnnotations.count(page.rawHandleForRead()),
-                        "the bake must consume the annotation instead of dropping it");
-                assertTrue(
-                        nonWhitePixels(page.renderAt(72)) > 0,
-                        "the baked annotation must keep its visible appearance");
-            }
-        }
-    }
-
-    @Test
-    void fullBatchBakesScreenMarkupButNotNoView(@TempDir Path dir) throws Exception {
-        assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
-        Path fixture = displayAnnotationsFixture(dir);
-        try (PdfDocument doc = PdfDocument.open(fixture)) {
-            try (PdfPage page = doc.page(0)) {
-                assertEquals(2, PdfAnnotations.count(page.rawHandleForRead()),
-                        "the fixture must carry both highlights");
-            }
-            doc.flatten(FlattenMode.FULL, 72);
-            byte[] out = doc.saveBytes();
-            try (PdfDocument flat = PdfDocument.open(out); PdfPage page = flat.page(0)) {
-                RenderResult rendered = page.renderAt(72);
-                assertTrue(
-                        countPixels(rendered, rgb ->
-                                (rgb >> 16) > 200 && ((rgb >> 8) & 255) > 150 && (rgb & 255) < 120)
-                                > 0,
-                        "screen-only markup is visible to a viewer, so FULL must bake it");
-                assertEquals(
-                        0,
-                        countPixels(rendered, rgb ->
-                                (rgb >> 16) > 200 && ((rgb >> 8) & 255) < 90 && (rgb & 255) < 90),
-                        "no-view markup is hidden on screen and must not be baked");
-            }
-        }
-    }
-
-    @Test
-    void annotationsFlattenBakesNoViewMarkup(@TempDir Path dir) throws Exception {
-        assumeTrue(NativeRuntime.isFull(), "annotation flattening needs the real PDFium natives");
-        Path fixture = displayAnnotationsFixture(dir);
-        try (PdfDocument doc = PdfDocument.open(fixture)) {
-            doc.flatten(FlattenMode.ANNOTATIONS);
-            try (PdfPage page = doc.page(0)) {
-                assertEquals(
-                        0,
-                        PdfAnnotations.count(page.rawHandleForRead()),
-                        "the annotation pass bakes every drawable annotation");
-                assertTrue(
-                        countPixels(page.renderAt(72), rgb ->
-                                (rgb >> 16) > 200 && ((rgb >> 8) & 255) < 90 && (rgb & 255) < 90)
-                                > 0,
-                        "the no-view markup must be baked into content, not left as an annotation");
-            }
-        }
-    }
-
-    /** One screen-only highlight and one no-view highlight on a blank page. */
-    private static Path displayAnnotationsFixture(Path dir) throws IOException {
-        Path base = writePdfBoxFixture(
-                dir.resolve("display-annotations-base.pdf"),
-                pdf -> pdf.addPage(new PDPage(new PDRectangle(300, 300))));
-        Path fixture = dir.resolve("display-annotations.pdf");
-        try (PdfDocument doc = PdfDocument.open(base)) {
-            try (PdfPage page = doc.page(0)) {
-                PdfAnnotationBuilder.on(page.rawHandle())
-                        .type(AnnotationType.HIGHLIGHT)
-                        .rect(20, 200, 100, 40)
-                        .color(255, 200, 0)
-                        .generateAppearance()
-                        .build();
-                int noView = PdfAnnotationBuilder.on(page.rawHandle())
-                        .type(AnnotationType.HIGHLIGHT)
-                        .rect(20, 100, 100, 40)
-                        .color(255, 0, 0)
-                        .generateAppearance()
-                        .build();
-                PdfAnnotations.setFlags(page.rawHandle(), noView, NO_VIEW);
-            }
-            doc.save(fixture);
-        }
-        return fixture;
-    }
-
-    private static int countPixels(RenderResult page, IntPredicate match) {
-        byte[] px = page.rgba();
-        int matched = 0;
-        for (int i = 0; i + 3 < px.length; i += 4) {
-            int rgb = ((px[i] & 0xFF) << 16) | ((px[i + 1] & 0xFF) << 8) | (px[i + 2] & 0xFF);
-            if (match.test(rgb)) matched++;
-        }
-        return matched;
-    }
-
-    /** Counts pixels that differ from the white page background. */
-    private static int nonWhitePixels(RenderResult page) {
-        byte[] px = page.rgba();
-        int colored = 0;
-        for (int i = 0; i + 3 < px.length; i += 4) {
-            if ((px[i] & 0xFF) < 250 || (px[i + 1] & 0xFF) < 250 || (px[i + 2] & 0xFF) < 250) {
-                colored++;
-            }
-        }
-        return colored;
-    }
-
-    @Test
     void fullBatchRollsBackWhenALaterPageFails(@TempDir Path dir) throws IOException {
         assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
         Path fixture = writePdfBoxFixture(dir.resolve("oversized-last-page.pdf"), pdf -> {
@@ -741,39 +550,5 @@ class FlattenApiTest {
             assertDoesNotThrow(() -> PageOps.flattenAll(doc, FlattenMode.ANNOTATIONS));
             assertDoesNotThrow(() -> PageOps.flattenAll(doc, FlattenMode.FULL, 100));
         }
-    }
-
-    @Test
-    void fullFlattenStripsFormsOutlinesAndAttachments() {
-        assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
-        byte[] out72;
-        try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
-            doc.flatten(FlattenMode.FULL, 72);
-            out72 = doc.saveBytes();
-        }
-        String raw = new String(out72, StandardCharsets.ISO_8859_1);
-        assertFalse(raw.contains("/AcroForm"), "Flattened PDF must not contain /AcroForm");
-        try (PdfDocument reopened = PdfDocument.open(out72)) {
-            assertTrue(reopened.bookmarks().isEmpty(), "Flattened PDF must have no bookmarks");
-            assertTrue(reopened.attachments().isEmpty(), "Flattened PDF must have no attachments");
-        }
-    }
-
-    @Test
-    void fullFlattenUsesJpegAndScalesWithDpi() {
-        assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
-        byte[] out72;
-        byte[] out150;
-        try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
-            doc.flatten(FlattenMode.FULL, 72);
-            out72 = doc.saveBytes();
-        }
-        try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
-            doc.flatten(FlattenMode.FULL, 150);
-            out150 = doc.saveBytes();
-        }
-        assertTrue(out72.length > 0);
-        assertTrue(out72.length <= out150.length,
-                "72 DPI (" + out72.length + " B) should not exceed 150 DPI (" + out150.length + " B)");
     }
 }

@@ -61,7 +61,7 @@ public record ExtractedImage(
     }
 
     public void save(Path path) throws IOException {
-        if (rawBytes != null && rawBytes.length > 0 && ".jpg".equals(suggestedExtension())) {
+        if (rawBytes != null && rawBytes.length > 0 && suggestedExtension().equals(".jpg")) {
             Files.write(path, rawBytes);
         } else {
             Files.write(path, ImageCodecs.encode(toBufferedImage(), ImageFormat.PNG, 100));

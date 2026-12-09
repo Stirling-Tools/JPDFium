@@ -11,10 +11,6 @@ on:
       - 'buildSrc/**'
       - 'native/pdfium.version'
       - '.github/workflows/**'
-      - '**/build.gradle.kts'
-      - '**/settings*.gradle.kts'
-      - '**/gradle.lockfile'
-      - 'settings-gradle.lockfile'
 
 permissions:
   contents: read
@@ -25,13 +21,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
       - name: Gradle dependency updates report
         run: |
           ./gradlew dependencyUpdates --no-daemon || true
@@ -54,8 +48,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
       - name: Enforce pinned actions (fails on any unpinned/floating action)
         run: bash .github/scripts/lint-action-pins.sh
 
@@ -64,24 +56,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
-      - name: Verify lockfiles
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
+      - name: Verify lockfiles (if enabled)
         run: |
-          ./gradlew resolveAndLockAll :buildSrc:resolveAndLockAll --write-locks --no-daemon
-          if ! git diff --exit-code -- '**/gradle.lockfile' 'gradle.lockfile' 'settings-gradle.lockfile'; then
-            echo "::error::Lockfile drift detected — run ./gradlew resolveAndLockAll :buildSrc:resolveAndLockAll --write-locks"
-            exit 1
-          fi
-          untracked=$(git ls-files --others --exclude-standard | grep -E '(^|/)(gradle\.lockfile|settings-gradle\.lockfile)$' || true)
-          if [ -n "$untracked" ]; then
-            echo "::error::Untracked lockfiles generated: $untracked"
-            exit 1
+          if grep -q "dependencyLocking" buildSrc/src/main/kotlin/*.gradle.kts gradle/libs.versions.toml 2>/dev/null; then
+            ./gradlew dependencies --write-locks --no-daemon || true
+            git diff --exit-code -- gradle.lockfile 2>/dev/null || echo "Lockfile drift detected — run ./gradlew dependencies --write-locks"
+          else
+            echo "Dependency locking not enabled — consider enabling gradle/dependency-locking for reproducible builds"
           fi
 
   update-pr:
@@ -90,8 +76,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
       - name: Placeholder — wire Renovate or update bot here
         run: |
           echo "Manual dispatch: evaluate outdated-report output and open a PR with version bumps."

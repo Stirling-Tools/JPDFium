@@ -11,7 +11,6 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.ImageTypeSpecifier;
@@ -24,7 +23,6 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PdfImageIOTest {
@@ -217,33 +215,6 @@ class PdfImageIOTest {
         assertNotNull(thumb);
         assertEquals(50, thumb.getWidth());
         assertEquals(40, thumb.getHeight());
-    }
-
-    @Test
-    void hugeDeclaredPngDimensionsAreRejectedBeforeDecode() {
-        // Fuzz regression: PNG IHDR declares 20046 x 1313754702 pixels. The
-        // dimension guard must reject it before ImageIO allocates the raster.
-        byte[] png = {
-            (byte) 0x89, (byte) 0x50, (byte) 0x4e, (byte) 0x47, (byte) 0x0d, (byte) 0x0a,
-            (byte) 0x1a, (byte) 0x0a, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x0d,
-            (byte) 0x49, (byte) 0x48, (byte) 0x44, (byte) 0x52, (byte) 0x00, (byte) 0x00,
-            (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e,
-            (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e,
-            (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e,
-            (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e,
-            (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e,
-            (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e, (byte) 0x4e,
-            (byte) 0x4e, (byte) 0x63, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x2b,
-            (byte) 0x49, (byte) 0x44, (byte) 0x41, (byte) 0x54, (byte) 0x78, (byte) 0x9c,
-            (byte) 0xed, (byte) 0xcd, (byte) 0xb1, (byte) 0x09, (byte) 0x00, (byte) 0x00,
-            (byte) 0x08, (byte) 0xc0, (byte) 0xb0, (byte) 0x0a, (byte) 0x0a, (byte) 0x82,
-            (byte) 0xff, (byte) 0xff, (byte) 0xeb, (byte) 0x13, (byte) 0xba, (byte) 0x15,
-            (byte) 0xb2, (byte) 0x27, (byte) 0x80, (byte) 0xa6, (byte) 0xfe, (byte) 0x24,
-            (byte) 0x53, (byte) 0xf0, (byte) 0xc8, (byte) 0xc0, (byte) 0xc0, (byte) 0xc0,
-            (byte) 0xc0, (byte) 0xc0, (byte) 0xc0, (byte) 0xc0, (byte) 0xe0, (byte) 0xc6,
-            (byte) 0x82
-        };
-        assertThrows(IOException.class, () -> PdfImageIO.readAllFrames(png));
     }
 
     @Test

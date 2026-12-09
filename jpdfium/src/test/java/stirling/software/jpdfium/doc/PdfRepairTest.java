@@ -46,7 +46,7 @@ class PdfRepairTest {
                 startxref
                 190
                 %%EOF""")
-                .getBytes(StandardCharsets.ISO_8859_1);
+                .getBytes();
     }
 
     @Test

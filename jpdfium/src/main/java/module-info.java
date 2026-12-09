@@ -28,13 +28,11 @@ module stirling.software.jpdfium {
     exports stirling.software.jpdfium.internal;
     // Image codec SPI: jpdfium-vips registers a libvips-backed implementation
     exports stirling.software.jpdfium.spi;
-    // Several PDFium engines in one JVM
-    exports stirling.software.jpdfium.instance;
 
     uses ImageCodec;
 
     // Standard library requirements
-    requires transitive java.desktop;      // BufferedImage surfaces in the public API
-    requires java.net.http;     // HttpClient for link validation
+    requires transitive java.desktop;      // java.awt.image.BufferedImage surfaces in the public API
+    requires java.net.http;     // java.net.http.HttpClient for link validation
     requires org.tukaani.xz;     // xz-compressed native payloads in the per-platform jars
 }

@@ -187,10 +187,7 @@ public final class PdfDiff {
         if (pixels1 == null || pixels2 == null) return null;
 
         // Find bounding box of different pixels
-        int minX = bmpW;
-        int minY = bmpH;
-        int maxX = -1;
-        int maxY = -1;
+        int minX = bmpW, minY = bmpH, maxX = -1, maxY = -1;
         int diffCount = 0;
         int totalPixels = bmpW * bmpH;
 
@@ -233,39 +230,24 @@ public final class PdfDiff {
             MemorySegment bitmap;
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(bmpW, bmpH, 0);
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
-                return null;
-            }
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return null; }
             if (bitmap.equals(MemorySegment.NULL)) return null;
 
             try {
                 try { RenderBindings.FPDFBitmap_FillRect.invokeExact(bitmap, 0, 0, bmpW, bmpH, 0xFFFFFFFFL); }
-                catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return null;
-                }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); return null; }
 
                 int flags = RenderBindings.FPDF_PRINTING;
                 try { RenderBindings.FPDF_RenderPageBitmap.invokeExact(bitmap, rawPage, 0, 0, bmpW, bmpH, 0, flags); }
-                catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return null;
-                }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); return null; }
 
                 MemorySegment bufferPtr;
                 try { bufferPtr = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap); }
-                catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return null;
-                }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); return null; }
 
                 int stride;
                 try { stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap); }
-                catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return null;
-                }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); return null; }
 
                 MemorySegment buffer = bufferPtr.reinterpret((long) stride * bmpH);
 
@@ -289,20 +271,14 @@ public final class PdfDiff {
             MemorySegment textPage;
             try {
                 textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
-                return "";
-            }
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return ""; }
             if (textPage.equals(MemorySegment.NULL)) return "";
 
             try {
                 int charCount;
                 try {
                     charCount = (int) TextPageBindings.FPDFText_CountChars.invokeExact(textPage);
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return "";
-                }
+                } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return ""; }
                 if (charCount <= 0) return "";
 
                 try (Arena arena = Arena.ofConfined()) {
@@ -311,10 +287,7 @@ public final class PdfDiff {
                     try {
                         actual = (int) TextPageBindings.FPDFText_GetText.invokeExact(
                                 textPage, 0, charCount, buf);
-                    } catch (Throwable t) {
-                        NativeRuntime.rethrowFatal(t);
-                        return "";
-                    }
+                    } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return ""; }
                     return FfmHelper.fromWideString(buf, (long) actual * 2);
                 }
             } finally {
@@ -326,8 +299,7 @@ public final class PdfDiff {
 
     // Simple LCS (Longest Common Subsequence) implementation
     private static int[][] computeLCS(String[] a, String[] b) {
-        int m = a.length;
-        int n = b.length;
+        int m = a.length, n = b.length;
         int[][] dp = new int[m + 1][n + 1];
         for (int i = 1; i <= m; i++) {
             for (int j = 1; j <= n; j++) {
@@ -343,15 +315,13 @@ public final class PdfDiff {
 
     private static List<TextChange> extractDiffs(int[][] dp, String[] a, String[] b, int pageIndex) {
         List<TextChange> changes = new ArrayList<>();
-        int i = a.length;
-        int j = b.length;
+        int i = a.length, j = b.length;
 
         // Backtrack through LCS matrix
         List<Object[]> ops = new ArrayList<>(); // {type, oldLine, newLine}
         while (i > 0 || j > 0) {
             if (i > 0 && j > 0 && a[i - 1].equals(b[j - 1])) {
-                i--;
-                j--;
+                i--; j--;
             } else if (j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j])) {
                 ops.add(new Object[]{ChangeType.INSERTION, "", b[j - 1]});
                 j--;

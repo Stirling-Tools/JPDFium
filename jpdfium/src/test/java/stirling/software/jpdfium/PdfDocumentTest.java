@@ -14,6 +14,7 @@ import stirling.software.jpdfium.panama.PdfiumRuntime;
 import java.io.IOException;
 import java.net.URL;
 import java.nio.file.Path;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,7 +35,7 @@ class PdfDocumentTest {
     }
 
     private static byte[] pdfBytes() throws IOException {
-        return TestResources.read(PdfDocumentTest.class, "/pdfs/general/minimal.pdf");
+        return Objects.requireNonNull(PdfDocumentTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
     }
 
     @Test
@@ -352,12 +353,12 @@ class PdfDocumentTest {
     }
 
     @Test
-    void executeBatchAdmitsBatchedWork() throws Exception {
+    void executeBatchRunsBodyAndReturnsValue() throws Exception {
         int pages = PdfiumRuntime.executeBatch(() -> {
             try (var doc = PdfDocument.open(pdfPath())) {
                 return doc.pageCount();
             } catch (Exception e) {
-                throw new IllegalStateException(e);
+                throw new RuntimeException(e);
             }
         });
         assertEquals(3, pages);

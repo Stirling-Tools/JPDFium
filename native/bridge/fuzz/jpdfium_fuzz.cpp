@@ -33,10 +33,6 @@ namespace {
 
 // Keep fuzz inputs bounded: huge PDFs make save/render too slow to be useful.
 constexpr size_t kMaxInputSize = 8 * 1024 * 1024;
-// Zopfli is superlinear and can exceed the per-input fuzz timeout on large
-// documents. Keep it in the corpus for parser/repair coverage but skip the
-// compression pass above this size.
-constexpr size_t kMaxCompressInputSize = 64 * 1024;
 
 bool g_initialized = false;
 
@@ -94,25 +90,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         jpdfium_rust_repair_lopdf(data, static_cast<int64_t>(size), &out, &outLen);
         freeBuffer(out);
 
-        if (size <= kMaxCompressInputSize) {
-            out = nullptr;
-            outLen = 0;
-            jpdfium_rust_compress_pdf(data, static_cast<int64_t>(size), &out, &outLen, 5);
-            freeBuffer(out);
-        }
+        out = nullptr;
+        outLen = 0;
+        jpdfium_rust_compress_pdf(data, static_cast<int64_t>(size), &out, &outLen, 5);
+        freeBuffer(out);
     }
 
     int64_t doc = 0;
     if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &doc) != JPDFIUM_OK) return 0;
-
-    // Exercise the pugixml XMP parser through the metadata-redaction entry
-    // point. PDFium's own fuzzers split XML/XMP out; this keeps that surface
-    // in the JPDFium bridge reachable from a normal PDF.
-    {
-        const char* patterns[] = {"secret"};
-        int32_t fields = 0;
-        jpdfium_xmp_redact_patterns(doc, patterns, 1, &fields);
-    }
 
     int32_t count = 0;
     if (jpdfium_doc_page_count(doc, &count) == JPDFIUM_OK && count > 0 && count <= 16) {

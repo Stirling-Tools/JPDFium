@@ -1,6 +1,5 @@
 package stirling.software.jpdfium.corpus;
 
-import stirling.software.jpdfium.TestResources;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
@@ -79,7 +78,7 @@ class CorpusMetricsTest {
             return Stream.empty();
         }
         return corpus.stream().map(pdf -> DynamicTest.dynamicTest(
-                TestResources.fileName(pdf),
+                pdf.getFileName().toString(),
                 () -> assertTimeoutPreemptively(PER_PDF_TIMEOUT, () -> testSinglePdf(pdf))));
     }
 
@@ -145,7 +144,7 @@ class CorpusMetricsTest {
             boolean strict = isGenerated(pdf);
             boolean sourceParsableByPdfBox;
             try {
-                PdfVerifier.pageCount(Files.readAllBytes(pdf), TestResources.fileName(pdf));
+                PdfVerifier.pageCount(Files.readAllBytes(pdf), pdf.getFileName().toString());
                 sourceParsableByPdfBox = true;
             } catch (AssertionError e) {
                 sourceParsableByPdfBox = false;
@@ -153,7 +152,7 @@ class CorpusMetricsTest {
 
             int reopenedPages;
             try {
-                reopenedPages = PdfVerifier.pageCount(saved[0], TestResources.fileName(pdf));
+                reopenedPages = PdfVerifier.pageCount(saved[0], pdf.getFileName().toString());
             } catch (AssertionError pdfBoxError) {
                 if (!strict && !sourceParsableByPdfBox) {
                     // Encrypted / pathological source: PDFBox cannot verify it.
@@ -205,7 +204,7 @@ class CorpusMetricsTest {
         String err = error == null ? "" : error.getClass().getSimpleName() + ": "
                 + String.valueOf(error.getMessage()).replace('\n', ' ');
         csvRows.add(new String[]{
-                TestResources.fileName(pdf),
+                pdf.getFileName().toString(),
                 Long.toString(fileBytes),
                 Integer.toString(pages),
                 status,

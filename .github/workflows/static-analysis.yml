@@ -15,9 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: temurin
           java-version: '25'
@@ -28,7 +26,7 @@ jobs:
           curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
       - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
 
       - name: Build stub bridge
@@ -42,8 +40,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
       - name: Install analysers
         run: |
           sudo apt-get update
@@ -51,8 +47,8 @@ jobs:
             libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev libqpdf-dev libpugixml-dev libunibreak-dev
       - name: clang-format check
         run: |
-          find native/bridge -type f \( -name "*.cpp" -o -name "*.h" \) -print0 \
-            | xargs -0 clang-format --dry-run --Werror
+          FILES=$(find native/bridge -type f \( -name "*.cpp" -o -name "*.h" \))
+          clang-format --dry-run --Werror $FILES
 
       - name: cppcheck
         run: |

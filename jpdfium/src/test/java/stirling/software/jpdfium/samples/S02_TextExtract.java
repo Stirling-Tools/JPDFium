@@ -27,7 +27,9 @@ import java.util.List;
  * PdfPipeline.forEach(input, ProcessingMode.parallel(4),
  *     (doc, pageIndex) -> {
  *         String text;
- *         text = PdfTextExtractor.extractPage(doc, pageIndex).plainText();
+ *         synchronized (PdfPipeline.PDFIUM_LOCK) {
+ *             text = PdfTextExtractor.extractPage(doc, pageIndex).plainText();
+ *         }
  *         // Parallel: hashing, NLP, regex, file writes
  *         String hash = Integer.toHexString(text.hashCode());
  *         Files.writeString(outDir.resolve("page-" + pageIndex + ".txt"), text);

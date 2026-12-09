@@ -31,7 +31,7 @@ class PdfPathDrawerTest {
 
         try (PdfDocument doc = PdfDocument.open(Path.of(url.toURI()))) {
             try (PdfPage page = doc.page(0)) {
-                PdfPathDrawer.on(page.rawHandle())
+                PdfPathDrawer.on(doc.rawHandle(), page.rawHandle())
                         .fillColor(255, 0, 0, 128)
                         .strokeColor(0, 0, 0)
                         .strokeWidth(2f)
@@ -39,7 +39,7 @@ class PdfPathDrawerTest {
                         .rect(100, 100, 200, 100)
                         .commit();
 
-                PdfPathDrawer.on(page.rawHandle())
+                PdfPathDrawer.on(doc.rawHandle(), page.rawHandle())
                         .strokeColor(0, 0, 255)
                         .strokeWidth(3f)
                         .fillNone()
@@ -47,7 +47,7 @@ class PdfPathDrawerTest {
                         .lineTo(300, 500)
                         .commit();
 
-                PdfPathDrawer.on(page.rawHandle())
+                PdfPathDrawer.on(doc.rawHandle(), page.rawHandle())
                         .fillColor(0, 200, 0, 180)
                         .strokeColor(0, 100, 0)
                         .fillWinding()

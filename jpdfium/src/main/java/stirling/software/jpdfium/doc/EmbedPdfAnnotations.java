@@ -95,15 +95,15 @@ public final class EmbedPdfAnnotations {
     public static Optional<int[]> getColor(MemorySegment page, int index, int type) {
         MemorySegment annot = openAnnot(page, index);
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment rBuf = arena.allocate(JAVA_INT);
-            MemorySegment gBuf = arena.allocate(JAVA_INT);
-            MemorySegment bBuf = arena.allocate(JAVA_INT);
+            MemorySegment rBuf = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment gBuf = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment bBuf = arena.allocate(ValueLayout.JAVA_INT);
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetColor.invokeExact(annot, type, rBuf, gBuf, bBuf);
             if (ok == 0) return Optional.empty();
             return Optional.of(new int[]{
-                    rBuf.get(JAVA_INT, 0),
-                    gBuf.get(JAVA_INT, 0),
-                    bBuf.get(JAVA_INT, 0)
+                    rBuf.get(ValueLayout.JAVA_INT, 0),
+                    gBuf.get(ValueLayout.JAVA_INT, 0),
+                    bBuf.get(ValueLayout.JAVA_INT, 0)
             });
         } catch (Throwable t) { throw new JPDFiumException(t); }
         finally { closeAnnot(annot); }
@@ -229,6 +229,75 @@ public final class EmbedPdfAnnotations {
     }
 
     /**
+     * Read the annotation's rich-text model as UTF-8 JSON.
+     *
+     * <p>Works for FreeText annotations ({@code /RC}) and rich-text fields
+     * ({@code /RV}). When no rich text exists the native model is synthesised
+     * from {@code /Contents}.
+     *
+     * @return the JSON model, or empty when the symbol is unavailable
+     */
+    public static Optional<String> getRichTextJson(MemorySegment page, int index) {
+        MethodHandle getter = EmbedPdfAnnotationBindings.EPDFAnnot_GetRichTextJSON;
+        if (getter == null) return Optional.empty();
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            long needed = (long) getter.invokeExact(annot, MemorySegment.NULL, 0L);
+            if (needed <= 1) return Optional.empty();
+            MemorySegment buffer = arena.allocate(needed);
+            long written = (long) getter.invokeExact(annot, buffer, needed);
+            if (written <= 1) return Optional.empty();
+            int length = (int) Math.min(written - 1, needed - 1);
+            byte[] json = new byte[length];
+            MemorySegment.copy(buffer, ValueLayout.JAVA_BYTE, 0, json, 0, length);
+            return Optional.of(new String(json, java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        } finally {
+            closeAnnot(annot);
+        }
+    }
+
+    /**
+     * Replace a FreeText annotation's rich text from the JSON model returned by
+     * {@link #getRichTextJson(MemorySegment, int)}.
+     */
+    public static void setRichTextJson(MemorySegment page, int index, String json) {
+        MethodHandle setter = EmbedPdfAnnotationBindings.EPDFAnnot_SetRichTextJSON;
+        if (setter == null) throw new JPDFiumException("EPDFAnnot_SetRichTextJSON unavailable");
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            int ok = (int) setter.invokeExact(annot, arena.allocateFrom(json));
+            if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetRichTextJSON failed");
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        } finally {
+            closeAnnot(annot);
+        }
+    }
+
+    /**
+     * Replace a FreeText annotation's rich text from the XFA rich-text XHTML
+     * subset.
+     */
+    public static void setRichTextXhtml(MemorySegment page, int index, String xhtml) {
+        MethodHandle setter = EmbedPdfAnnotationBindings.EPDFAnnot_SetRichTextXHTML;
+        if (setter == null) throw new JPDFiumException("EPDFAnnot_SetRichTextXHTML unavailable");
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            int ok = (int) setter.invokeExact(annot, FfmHelper.toWideString(arena, xhtml));
+            if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetRichTextXHTML failed");
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        } finally {
+            closeAnnot(annot);
+        }
+    }
+
+    /**
      * Get overlay text from a Redact annotation.
      */
     public static Optional<String> getOverlayText(MemorySegment page, int index) {
@@ -239,7 +308,6 @@ public final class EmbedPdfAnnotations {
             if (needed <= 2) return Optional.empty();
             MemorySegment buf = arena.allocate(needed);
             long written = (long) EmbedPdfAnnotationBindings.EPDFAnnot_GetOverlayText.invokeExact(annot, buf, needed);
-            if (written <= 2) return Optional.empty();
             String value = FfmHelper.fromWideString(buf, written);
             return value.isEmpty() ? Optional.empty() : Optional.of(value);
         } catch (Throwable t) { throw new JPDFiumException(t); }
@@ -650,7 +718,7 @@ public final class EmbedPdfAnnotations {
             throw new UnsupportedOperationException("EPDFPage_MoveAnnots is not supported by this PDFium build");
         }
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment fromSeg = arena.allocateFrom(JAVA_INT, fromIndices);
+            MemorySegment fromSeg = arena.allocateFrom(ValueLayout.JAVA_INT, fromIndices);
             return (int) move.invokeExact(page, fromSeg, fromIndices.length, toIndex) != 0;
         } catch (Throwable t) { throw new JPDFiumException(t); }
     }

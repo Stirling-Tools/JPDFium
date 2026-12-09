@@ -5,6 +5,7 @@ import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -1556,7 +1557,7 @@ public class RedactTestPdfGenerator {
                 // NOTE: Td is relative to the last text position, so this
                 // offset is (120+60, 150+680-150) - place it explicitly.
                 // Absolute text matrix (Tm): PDFBox Td offsets are relative
-                // to the persisted line matrix; Tm is explicit.
+                // to the persisted line matrix; Tm is explicit and robust.
                 appendRaw(cs, "BT /F2 12 Tf 1 0 0 1 60 680 Tm "
                         + "(SECRET REDACT ME) Tj ET\n");
             }
@@ -1598,7 +1599,7 @@ public class RedactTestPdfGenerator {
                 "C:\\Windows\\Fonts\\arial.ttf"}) {
             var ttf = new File(path);
             if (ttf.exists()) {
-                try (var in = Files.newInputStream(ttf.toPath())) {
+                try (var in = new FileInputStream(ttf)) {
                     return PDType0Font.load(doc, in, false);
                 }
             }
@@ -1613,7 +1614,7 @@ public class RedactTestPdfGenerator {
                 "C:\\Windows\\Fonts\\arial.ttf"}) {
             var ttf = new File(path);
             if (ttf.exists()) {
-                try (var in = Files.newInputStream(ttf.toPath())) {
+                try (var in = new FileInputStream(ttf)) {
                     return PDType0Font.load(doc, in, embedSubset);
                 }
             }
@@ -1707,6 +1708,7 @@ public class RedactTestPdfGenerator {
 
             PDAcroForm form = new PDAcroForm(doc);
             doc.getDocumentCatalog().setAcroForm(form);
+            PDType1Font helv = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
             var dr = new COSDictionary();
             var fontDict = new COSDictionary();
             var f1Dict = new COSDictionary();

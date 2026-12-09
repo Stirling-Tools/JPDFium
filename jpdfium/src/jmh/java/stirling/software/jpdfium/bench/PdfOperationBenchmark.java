@@ -1,7 +1,5 @@
 package stirling.software.jpdfium.bench;
 
-import java.nio.file.StandardCopyOption;
-
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -17,6 +15,7 @@ import org.openjdk.jmh.annotations.Warmup;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfSplit;
 import stirling.software.jpdfium.doc.PdfOptimizer;
+import stirling.software.jpdfium.doc.RenderOptions;
 import stirling.software.jpdfium.model.StorageOptions;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 
@@ -32,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  * Whole-operation cost for the operations that dominate real workloads:
  * open, save, split, optimize, redact, metadata, render.
  *
- * <p>Harness contract:
+ * <p>Harness contract (fixed after the 188%-error episode):
  * <ul>
  *   <li>One logical operation per invocation. No manual {@code BATCH} loop:
  *       JMH controls sample count via iterations/forks, so the reported
@@ -131,7 +130,7 @@ public class PdfOperationBenchmark {
 
         doc = PdfDocument.open(inputPath);
         redactionSource = workDir.resolve("redact-src.pdf");
-        Files.copy(inputPath, redactionSource, StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(inputPath, redactionSource, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
     private Path multipageInput;
@@ -279,7 +278,7 @@ public class PdfOperationBenchmark {
     /** A fresh copy of the multi-page fixture, so no benchmark mutates the shared one. */
     private Path multipagePath() throws IOException {
         Path copy = workDir.resolve("split-src-" + System.nanoTime() + ".pdf");
-        Files.copy(multipageInput, copy, StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(multipageInput, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         return copy;
     }
 
@@ -354,6 +353,25 @@ public class PdfOperationBenchmark {
             }
             page.renderInto(renderBuffer, w, h);
             return (long) w * h;
+        }
+    }
+
+    /**
+     * Full-control render (RenderOptions). With the native packer the page's
+     * pixels stay in native memory and only the final int[] raster is copied;
+     * with {@code -Djpdfium.render.scalar=true} the old RGBA byte[] is
+     * materialised and the scalar pack loop runs. Run both settings for an
+     * identical-input A/B.
+     */
+    @Benchmark
+    public long renderOptions() {
+        try (var page = doc.page(0)) {
+            var size = page.size();
+            BufferedImage img = RenderOptions.builder()
+                    .dpi(150)
+                    .build()
+                    .render(page.rawHandle(), size.width(), size.height());
+            return img.getWidth() * (long) img.getHeight() + img.getRGB(0, 0);
         }
     }
 

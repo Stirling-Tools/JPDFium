@@ -8,6 +8,7 @@ import stirling.software.jpdfium.panama.QpdfLib;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,7 +37,8 @@ class MultiUserConcurrencyTest {
     private static final int ROUNDS = 8;
 
     private static byte[] resource(String name) throws IOException {
-        return TestResources.read(MultiUserConcurrencyTest.class, name);
+        return Objects.requireNonNull(
+                MultiUserConcurrencyTest.class.getResourceAsStream(name)).readAllBytes();
     }
 
     @Test

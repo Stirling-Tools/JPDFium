@@ -67,7 +67,7 @@ class NativeLoaderTest {
         String previous = System.getProperty("jpdfium.natives.allowUnsigned");
         System.setProperty("jpdfium.natives.allowUnsigned", "true");
         try {
-            assertDoesNotThrow(() -> NativeLoader.failClosedOnMissingChecksums("linux-x64"));
+            NativeLoader.failClosedOnMissingChecksums("linux-x64");
         } finally {
             if (previous == null) {
                 System.clearProperty("jpdfium.natives.allowUnsigned");

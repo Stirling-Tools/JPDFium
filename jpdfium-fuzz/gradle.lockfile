@@ -1,8 +1,0 @@
-# This is a Gradle generated file for dependency locking.
-# Manual edits can break the build and are not advised.
-# This file is expected to be part of source control.
-# To regenerate this file, run: ./gradlew :jpdfium-fuzz:dependencies --write-locks
-com.code-intelligence:jazzer-api:0.30.0=runtimeClasspath,testRuntimeClasspath
-com.code-intelligence:jazzer:0.30.0=runtimeClasspath,testRuntimeClasspath
-org.tukaani:xz:1.12=runtimeClasspath,testRuntimeClasspath
-empty=annotationProcessor,compileClasspath,testAnnotationProcessor,testCompileClasspath

@@ -5,7 +5,6 @@ import stirling.software.jpdfium.PdfDocument;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Example: PDF text extraction and search using jpdfium-text.
@@ -104,7 +103,7 @@ public class TextExample {
 
             var freq = new LinkedHashMap<String, Integer>();
             for (TextWord word : page0.allWords()) {
-                String w = word.text().toLowerCase(Locale.ROOT);
+                String w = word.text().toLowerCase();
                 freq.merge(w, 1, Integer::sum);
             }
 

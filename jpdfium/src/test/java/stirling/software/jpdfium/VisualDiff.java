@@ -1,14 +1,11 @@
 package stirling.software.jpdfium;
 
-import java.awt.image.SinglePixelPackedSampleModel;
-
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Objects;
 
 /**
  * Pixel-level image comparison for before/after redaction visual validation.
@@ -207,7 +204,7 @@ public final class VisualDiff {
         var raster = image.getRaster();
         if (!(raster.getDataBuffer() instanceof DataBufferInt buffer)) return null;
         if (!(raster.getSampleModel()
-                instanceof SinglePixelPackedSampleModel samples)) {
+                instanceof java.awt.image.SinglePixelPackedSampleModel samples)) {
             return null;
         }
         if (samples.getScanlineStride() != image.getWidth() || buffer.getOffset() != 0) return null;
@@ -225,9 +222,7 @@ public final class VisualDiff {
 
     /** Write a {@link BufferedImage} as PNG, creating parent directories as needed. */
     public static void save(BufferedImage image, Path path) throws IOException {
-        Path parent = Objects.requireNonNull(
-                path.toAbsolutePath().getParent(), "image path has no parent directory");
-        Files.createDirectories(parent);
+        Files.createDirectories(path.getParent());
         ImageIO.write(image, "PNG", path.toFile());
     }
 }

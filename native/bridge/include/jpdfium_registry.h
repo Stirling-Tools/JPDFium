@@ -40,7 +40,6 @@
 #include <cstdint>
 #include <mutex>
 #include <unordered_set>
-#include <vector>
 
 class HandleRegistry {
    public:
@@ -86,16 +85,6 @@ class HandleRegistry {
         }
         std::lock_guard<std::mutex> lock(overflow_mutex_);
         overflow_.erase(w);
-    }
-
-    void snapshot(std::vector<const void*>& out) const {
-        out.clear();
-        for (size_t i = 0; i < kSlots; i++) {
-            const void* cur = slots_[i].load(std::memory_order_acquire);
-            if (cur && cur != tombstone()) out.push_back(cur);
-        }
-        std::lock_guard<std::mutex> lock(overflow_mutex_);
-        out.insert(out.end(), overflow_.begin(), overflow_.end());
     }
 
     bool contains(const void* w) const {

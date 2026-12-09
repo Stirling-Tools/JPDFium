@@ -1,11 +1,12 @@
 /**
  * Redaction that removes content instead of covering it.
  *
- * <p>{@link PdfRedactor} takes a document and a {@link RedactOptions}
- * describing what to remove: literal words, regular expressions, built-in PII
- * patterns, image regions, or a drawn area. Matched text is stripped from the
- * page content stream rather than painted over, so it is gone from the saved
- * file, not merely hidden.
+ * <p>{@link stirling.software.jpdfium.redact.PdfRedactor} takes a document and
+ * a {@link stirling.software.jpdfium.redact.RedactOptions} describing what to
+ * remove: literal words, regular expressions, built-in PII patterns, image
+ * regions, or a drawn area. Matched text is stripped from the page content
+ * stream rather than painted over, so it is gone from the saved file, not
+ * merely hidden.
  *
  * <pre>{@code
  * RedactOptions opts = RedactOptions.builder()
@@ -19,7 +20,7 @@
  * result.document().close();
  * }</pre>
  *
- * @see PdfRedactor
- * @see RedactOptions
+ * @see stirling.software.jpdfium.redact.PdfRedactor
+ * @see stirling.software.jpdfium.redact.RedactOptions
  */
 package stirling.software.jpdfium.redact;

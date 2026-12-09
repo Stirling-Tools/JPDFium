@@ -1,6 +1,5 @@
 package stirling.software.jpdfium.doc;
 
-import stirling.software.jpdfium.TestResources;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -53,6 +52,7 @@ class RepairCorpusIntegrationTest {
 
     @Test
     void validPdfReportsCleanOrFixed() {
+        byte[] valid = corpus.values().iterator().next(); // first is damaged, use fresh
         try {
             byte[] freshValid = RepairCorpus.validMultiPage();
             RepairResult result = PdfRepair.builder()
@@ -192,7 +192,7 @@ class RepairCorpusIntegrationTest {
     @MethodSource("repairCorpusPdfs")
     void repairDoesNotCrashOnCorpusPdf(Path pdf) throws IOException {
         byte[] input = Files.readAllBytes(pdf);
-        String name = TestResources.fileName(pdf);
+        String name = pdf.getFileName().toString();
 
         RepairResult result = assertDoesNotThrow(
                 () -> PdfRepair.builder().input(input).all().build().execute(),

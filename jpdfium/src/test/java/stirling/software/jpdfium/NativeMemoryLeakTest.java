@@ -12,7 +12,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.regex.Pattern;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Native-memory leak detector for JPDFium's FFM/Panama layer.
  *
  * <p>JVM heap metrics do not capture native allocations made through FFM
- * {@code Arena} or PDFium's internal allocators. On Linux the test reads
+ * {@code Arena} or PDFium's internal allocators. On Linux we read
  * {@code /proc/self/status} (VmRSS) to track actual resident-set size before
  * and after a large number of open/render/close cycles.
  *
@@ -45,13 +44,11 @@ class NativeMemoryLeakTest {
 
         // Warm up JIT and any lazy-init paths before taking baseline.
         warmUp(src, 20);
-        System.gc();
-        Thread.sleep(200);
+        System.gc(); Thread.sleep(200);
 
         long baselineKb = readLinuxVmRSS();
         doOpenRenderCloseCycles(src, CYCLES);
-        System.gc();
-        Thread.sleep(200);
+        System.gc(); Thread.sleep(200);
         long afterKb = readLinuxVmRSS();
 
         long growthMb = (afterKb - baselineKb) / 1024;
@@ -70,8 +67,8 @@ class NativeMemoryLeakTest {
     void noExceptionLeakOnRepeatedOpenRenderClose() throws Exception {
         byte[] src = pdfBytes();
         warmUp(src, 10);
-        // The RSS assertion is Linux-only; this exercises the same cycles on every OS.
-        assertDoesNotThrow(() -> doOpenRenderCloseCycles(src, CYCLES));
+        // Just assert no unexpected exceptions; RSS check is Linux-only.
+        doOpenRenderCloseCycles(src, CYCLES);
     }
 
     @Test

@@ -34,6 +34,7 @@ target/
 # Java runtime artifacts
 *.class
 *.jar
+!buildSrc/libs/xz-1.10.jar
 *.war
 *.ear
 *.nar
@@ -77,6 +78,7 @@ jpdfium-natives/**/src/main/resources/natives/
 native/dist/
 native/pdfium/
 native/pdfium-*/
+native/ocr/onnxruntime/
 *.tgz
 
 native/pdfium/out/

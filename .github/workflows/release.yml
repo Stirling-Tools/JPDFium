@@ -1,4 +1,4 @@
-name: Release to maven.stirlingpdf.com
+name: Release to Central Portal
 
 on:
   push:
@@ -8,8 +8,18 @@ on:
       version:
         description: 'Version to publish (e.g. 1.0.0). If omitted on tag push, derived from the tag.'
         required: false
+      autoRelease:
+        description: 'Auto-release to Maven Central without manual Publish click'
+        required: false
+        default: 'false'
+        type: boolean
+      verifyReleased:
+        description: 'Run the Maven Central probe after a manual release'
+        required: false
+        default: 'false'
+        type: boolean
       dryRun:
-        description: 'Build, stage and verify, then delete the staging copy without releasing'
+        description: 'Build everything and publish to Maven Local instead of Central Portal'
         required: false
         default: false
         type: boolean
@@ -36,8 +46,6 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
       - name: Install build deps (Linux + mingw-w64)
         run: |
           sudo sed -i \
@@ -45,7 +53,7 @@ jobs:
             -e 's|http://archive\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             -e 's|http://security\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
-          for _ in 1 2 3; do
+          for attempt in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y \
               build-essential icu-devtools libicu-dev \
               mingw-w64 binutils-mingw-w64 \
@@ -124,10 +132,8 @@ jobs:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         # The musl legs build + smoke inside an Alpine container which ships its
         # own musl JDK - a glibc host JDK is neither needed nor usable there.
         if: matrix.libc != 'musl'
@@ -274,10 +280,10 @@ jobs:
           # vcpkg-install.sh adds our freetype overlay port (GitHub mirror, the
           # stock gitlab.freedesktop.org source is chronically flaky) + retries.
           if [ "${{ matrix.platform }}" = "windows-arm64" ]; then
-            TRIPLET="arm64-windows-jpdfium"
+            TRIPLET="arm64-windows"
             PLAT_GEN="ARM64"
           else
-            TRIPLET="x64-windows-jpdfium"
+            TRIPLET="x64-windows"
             PLAT_GEN="x64"
           fi
           bash native/vcpkg-install.sh \
@@ -305,10 +311,19 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           TARGET_PLATFORM: ${{ matrix.platform }}
           TARGET_LIBC: ${{ matrix.libc }}
-          # Static: PDFium and every bundled dependency link into one bridge
-          # library where the prebuild allows it; other platforms fall back
-          # to the component layout (native/ci/fetch-pdfium-for-natives.sh).
-          JPDFIUM_BUILD_MODE: static
+          # Release stays on component mode - verified empirically that the
+          # `static` variant (pdf_is_complete_lib=true) is BIGGER, not
+          # smaller, because --whole-archive linking + the FPDF_* dlsym
+          # export contract means the linker can't dead-strip anything in
+          # libpdfium.a (which already contains all bundled deps as their
+          # own .o files). linux-x64 raw artifact: 28 MB (component) ->
+          # 31 MB (static); linux-arm64: 28 MB -> 30 MB; windows-x64
+          # static doesn't even link (libc++ __Cr symbol mismatch). The
+          # dual-mode infrastructure is kept in place so we can iterate on
+          # gc-sections / function-sections later without redoing the
+          # prebuild plumbing, but the value isn't there with the obvious
+          # whole-archive approach. Set JPDFIUM_BUILD_MODE=static manually
+          # via workflow_dispatch if you want to experiment.
         run: |
           # A missing musl or freebsd prebuild is an expected state until Prebuild PDFium
           # is green. Check whether the release asset actually exists first; if absent,
@@ -320,7 +335,7 @@ jobs:
             SUFFIX=""
             case "$MODE" in
               component) SUFFIX="" ;;
-              static)    SUFFIX="" ;;
+              static)    SUFFIX="-static" ;;
               v8)        SUFFIX="-v8" ;;
               xfa)       SUFFIX="-xfa" ;;
             esac
@@ -355,20 +370,7 @@ jobs:
               fi
             fi
           fi
-          bash native/ci/fetch-pdfium-for-natives.sh "$TARGET_PLATFORM"
-
-      - name: Download bare trimmed ICU .dat (single library)
-        if: env.JPDFIUM_BUILD_MODE == 'static'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
-        with:
-          name: icu-data-trimmed
-          path: native/dist/icu-data/
-
-      - name: Prepare single-library build (ICU headers, LLVM toolchain)
-        if: env.JPDFIUM_BUILD_MODE == 'static'
-        env:
-          TARGET_PLATFORM: ${{ matrix.platform }}
-        run: bash native/ci/prepare-single-library.sh "$TARGET_PLATFORM"
+          bash native/fetch-prebuilt-pdfium.sh "$TARGET_PLATFORM"
 
       # musl legs run the ENTIRE native build + smoke inside an Alpine container
       # via docker run from the host (GitHub cannot host JS actions in Alpine
@@ -403,7 +405,7 @@ jobs:
         run: bash native/build-qpdf-native-crypto.sh
 
       - name: Build harfbuzz without GLib (Linux + macOS)
-        if: matrix.libc != 'musl' && env.JPDFIUM_BUILD_MODE != 'static' && (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'darwin-'))
+        if: matrix.libc != 'musl' && (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'darwin-'))
         run: bash native/build-harfbuzz-no-glib.sh
 
       - name: Build native bridge
@@ -414,7 +416,7 @@ jobs:
         run: bash native/build-real.sh
 
       - name: Build minimal ICU data (Linux)
-        if: startsWith(matrix.platform, 'linux-') && matrix.libc != 'musl' && env.JPDFIUM_BUILD_MODE != 'static'
+        if: startsWith(matrix.platform, 'linux-') && matrix.libc != 'musl'
         # JPDFIUM_TARGET_PLATFORM makes the trimmed lib land in the right natives
         # dist dir on the musl legs (linux-musl-*) too.
         env:
@@ -422,14 +424,14 @@ jobs:
         run: bash native/build-minimal-icu.sh
 
       - name: Download bare trimmed ICU .dat (macOS)
-        if: startsWith(matrix.platform, 'darwin-') && env.JPDFIUM_BUILD_MODE != 'static'
+        if: startsWith(matrix.platform, 'darwin-')
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
         with:
           name: icu-data-trimmed
           path: native/dist/icu-data/
 
       - name: Build minimal ICU data (macOS)
-        if: startsWith(matrix.platform, 'darwin-') && env.JPDFIUM_BUILD_MODE != 'static'
+        if: startsWith(matrix.platform, 'darwin-')
         run: bash native/build-minimal-icu-macos.sh
 
       - name: Import macOS signing certificate
@@ -478,60 +480,10 @@ jobs:
           name: windows-icu-trimmed
           path: native/dist/
 
-      - name: Check for Windows signing credentials
-        id: windows-signing
-        if: startsWith(matrix.platform, 'windows-')
-        env:
-          SM_API_KEY: ${{ secrets.SM_API_KEY }}
-        run: |
-          # Only main and release tags may use the release certificate.
-          case "$GITHUB_REF" in refs/heads/main | refs/tags/v*) trusted=1 ;; *) trusted= ;; esac
-          if [ -n "$SM_API_KEY" ] && [ -n "$trusted" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$trusted" ] && [ "$GITHUB_REPOSITORY" = "Stirling-Tools/JPDFium" ]; then
-            echo "::error::DigiCert KeyLocker credentials missing; official releases must be signed"
-            exit 1
-          else
-            echo "::warning::windows natives will be UNSIGNED (fork, dev CI or untrusted ref $GITHUB_REF)"
-            echo "WINDOWS_ALLOW_UNSIGNED=1" >> "$GITHUB_ENV"
-          fi
-
-      - name: Install DigiCert KeyLocker tools
-        if: steps.windows-signing.outputs.enabled == 'true'
-        uses: digicert/ssm-code-signing@1d820463733701cf1484c7eb5d7d24a15ca2c454 # v1.2.1
-        env:
-          SM_API_KEY: ${{ secrets.SM_API_KEY }}
-          SM_CLIENT_CERT_FILE_B64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
-          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
-          SM_KEYPAIR_ALIAS: ${{ secrets.SM_KEYPAIR_ALIAS }}
-          SM_HOST: ${{ secrets.SM_HOST }}
-
-      - name: Configure DigiCert KeyLocker
-        if: steps.windows-signing.outputs.enabled == 'true'
-        shell: pwsh
-        env:
-          SM_API_KEY: ${{ secrets.SM_API_KEY }}
-          SM_CLIENT_CERT_FILE_B64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
-          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
-          SM_KEYPAIR_ALIAS: ${{ secrets.SM_KEYPAIR_ALIAS }}
-          SM_HOST: ${{ secrets.SM_HOST }}
-        run: |
-          $certPath = Join-Path $env:RUNNER_TEMP "Certificate_pkcs12.p12"
-          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:SM_CLIENT_CERT_FILE_B64))
-          # Credentials stay out of GITHUB_ENV; only the signing step receives them.
-          $env:SM_CLIENT_CERT_FILE = $certPath
-          & smctl keypair ls
-          if ($LASTEXITCODE -ne 0) { throw "smctl keypair ls failed" }
-
       - name: Bundle runtime deps + strip
         if: matrix.libc != 'musl' && steps.fetch.outputs.freebsd_missing != 'true'
         env:
           FREEBSD_SYSROOT: ${{ github.workspace }}/native/freebsd-sysroot
-          SM_HOST: ${{ steps.windows-signing.outputs.enabled == 'true' && secrets.SM_HOST || '' }}
-          SM_API_KEY: ${{ steps.windows-signing.outputs.enabled == 'true' && secrets.SM_API_KEY || '' }}
-          SM_CLIENT_CERT_PASSWORD: ${{ steps.windows-signing.outputs.enabled == 'true' && secrets.SM_CLIENT_CERT_PASSWORD || '' }}
-          SM_KEYPAIR_ALIAS: ${{ steps.windows-signing.outputs.enabled == 'true' && secrets.SM_KEYPAIR_ALIAS || '' }}
-          SM_CLIENT_CERT_FILE: ${{ steps.windows-signing.outputs.enabled == 'true' && format('{0}/Certificate_pkcs12.p12', runner.temp) || '' }}
         run: |
           # Bridge runtime deps - walk the bridge's import table per-platform
           # and copy only referenced libs, skipping system libs. Also strips
@@ -540,11 +492,6 @@ jobs:
           SIZE_GATE_STRICT=1 bash native/bundle-runtime-deps.sh ${{ matrix.platform }}
           echo "--- staged ---"
           ls -la native/dist/${{ matrix.platform }}/
-
-      - name: Remove DigiCert client certificate
-        if: always() && steps.windows-signing.outputs.enabled == 'true'
-        shell: pwsh
-        run: Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "Certificate_pkcs12.p12") -Force -ErrorAction SilentlyContinue
 
       - name: Check glibc floor
         # The natives must load on the oldest supported glibc distribution,
@@ -671,7 +618,7 @@ jobs:
     needs: build-natives
     if: always()  # build whatever platform legs succeeded; others just fail that leg
     # CLI binaries are a release nicety, not the critical path: a failed leg
-    # must never block the Maven release publish. PR regressions are still
+    # must never block the Central Portal publish. PR regressions are still
     # caught hard by the dedicated cli.yml workflow.
     continue-on-error: true
     strategy:
@@ -689,22 +636,18 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Install Rosetta (macOS x86_64)
         if: matrix.platform == 'darwin-x64'
         run: sudo softwareupdate --install-rosetta --agree-to-license || true
 
-      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
+      - uses: graalvm/setup-graalvm@f70bc8032f90a104502824a54bcb94b6f01715bc # v1.6.8
         with:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
-        with:
-          cache-disabled: true
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
 
       - name: Download staged natives for ${{ matrix.platform }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
@@ -767,15 +710,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: ${{ matrix.platform == 'windows-arm64' && 'microsoft' || 'temurin' }}
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
-        with:
-          cache-disabled: true
+      - uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
 
       - name: Download core natives for ${{ matrix.platform }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
@@ -820,8 +759,6 @@ jobs:
           DIST="native/dist/vips-${{ matrix.platform }}"
           rm -rf "$DIST" && mkdir -p "$DIST"
           tar -xf "/tmp/vips-pinned/$ASSET" -C "$DIST"
-          # shellcheck disable=SC2193
-          # The expression is expanded by Actions before Bash runs.
           if [[ "${{ matrix.platform }}" == darwin-* ]]; then
             # Older vips prebuilds embedded a PDFium snapshot from a
             # different native/pdfium.version. Both bundles use the same install
@@ -1030,24 +967,18 @@ jobs:
   publish:
     needs: [build-natives, build-vips-natives, cli-binaries]
     runs-on: ubuntu-latest
-    environment: maven
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-      staging-url: ${{ steps.stage.outputs.staging-url }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
-        with:
-          cache-disabled: true
+        uses: gradle/actions/setup-gradle@c8a326d85724fce2ae59a38810306f4a058f26a4 # v6.3.0
 
       - name: Install jextract
         # jpdfium/build.gradle.kts uses jextract to generate JpdfiumH.java
@@ -1068,6 +999,13 @@ jobs:
         with:
           path: .artifacts
           pattern: natives-*
+
+      - name: Download all CLI binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        continue-on-error: true  # CLI legs can fail independently; natives still publish
+        with:
+          path: .artifacts
+          pattern: cli-*
 
       - name: Flatten into native/dist/<platform>/
         run: |
@@ -1091,30 +1029,27 @@ jobs:
             REF="${GITHUB_REF_NAME}"
             VERSION="${REF#v}"
           fi
-          if ! [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]]; then
-            echo "ERROR: '$VERSION' is not a valid release version"
+          if [ -z "$VERSION" ]; then
+            echo "ERROR: could not resolve version"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Publishing version: $VERSION"
 
-      - name: Build the signed release repo
+      - name: Publish to Central Portal
+        if: inputs.dryRun != true
         env:
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
           GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
           GPG_SIGNING_PASSWORD: ${{ secrets.GPG_SIGNING_PASSWORD }}
           VERSION: ${{ steps.v.outputs.version }}
-        run: ./gradlew publishAllToR2Staging "-Pjpdfium.version=$VERSION" --no-daemon --stacktrace
-
-      - name: Stage on the Stirling Maven repo
-        id: stage
-        uses: Stirling-Tools/maven-r2-publish/release@137b6b342d035155657660adf93da370b518ed8d # main
-        with:
-          step: stage
-          repo-dir: build/r2-repo
-          endpoint: ${{ secrets.R2_ENDPOINT }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          bucket: ${{ vars.R2_BUCKET || 'stirling-maven' }}
+        run: |
+          ARGS=(publishAllToCentralPortal "-Pjpdfium.version=$VERSION")
+          if [ "${{ inputs.autoRelease }}" = "true" ]; then
+            ARGS+=(-PautoRelease=true)
+          fi
+          ./gradlew "${ARGS[@]}" --no-daemon --stacktrace
 
       - name: Publish to Maven Local (dry run)
         if: inputs.dryRun == true
@@ -1122,95 +1057,8 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: ./gradlew publishToMavenLocal "-Pjpdfium.version=$VERSION" --no-daemon --stacktrace
 
-      - name: Summary
-        env:
-          VERSION: ${{ steps.v.outputs.version }}
-          STAGING_URL: ${{ steps.stage.outputs.staging-url }}
-        run: |
-          {
-            echo "### Staged com.stirling:*:$VERSION"
-            echo ""
-            echo "$STAGING_URL - released to the root once every platform verifies."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-
-  # ── Pre-release verification: every artifact in the staged deployment ──
-  verify-staging:
-    name: Verify staged artifacts (${{ matrix.platform }})
-    needs: publish
-    if: startsWith(github.ref, 'refs/tags/') || inputs.version != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: linux-x64,    runner: ubuntu-24.04     }
-          - { platform: linux-arm64,  runner: ubuntu-24.04-arm }
-          - { platform: darwin-x64,   runner: macos-15-intel }
-          - { platform: darwin-arm64, runner: macos-15         }
-          - { platform: windows-x64,  runner: windows-latest   }
-          - { platform: windows-arm64, runner: windows-11-arm  }
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
-        with:
-          distribution: ${{ matrix.platform == 'windows-arm64' && 'microsoft' || 'temurin' }}
-          java-version: '25'
-
-      - name: Verify every staged artifact and run the smoke
-        shell: bash
-        env:
-          MODE: r2
-          R2_REPO_URL: ${{ needs.publish.outputs.staging-url }}
-          VERSION: ${{ needs.publish.outputs.version }}
-          PLATFORM: ${{ matrix.platform }}
-        run: bash .github/scripts/verify-central.sh
-
-  # ── Release: copy the verified staging set to the root, then drop staging ──
-  promote:
-    name: Release to maven.stirlingpdf.com
-    needs: [publish, verify-staging]
-    if: ${{ !inputs.dryRun }}
-    runs-on: ubuntu-latest
-    environment: maven
-    concurrency:
-      group: stirling-maven
-      cancel-in-progress: false
-    steps:
-      - name: Release the verified staging set
-        uses: Stirling-Tools/maven-r2-publish/release@137b6b342d035155657660adf93da370b518ed8d # main
-        with:
-          step: promote
-          endpoint: ${{ secrets.R2_ENDPOINT }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          bucket: ${{ vars.R2_BUCKET || 'stirling-maven' }}
-
-  attach-cli:
-    name: Attach CLI binaries to the GitHub release
-    needs: [publish, promote]
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download all CLI binaries
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
-        continue-on-error: true  # CLI legs can fail independently; the release still ships
-        with:
-          path: .artifacts
-          pattern: cli-*
-
       - name: Attach CLI binaries to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') && inputs.dryRun != true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -1225,104 +1073,36 @@ jobs:
             gh release view "$TAG" >/dev/null 2>&1 || \
               gh release create "$TAG" --title "JPDFium ${TAG#v}" --generate-notes
             gh release upload "$TAG" dist/cli/* --clobber
-            echo "Attached CLI binaries to release $TAG:" >> "$GITHUB_STEP_SUMMARY"
-            ls -la dist/cli/ >> "$GITHUB_STEP_SUMMARY"
+            echo "Attached CLI binaries to release $TAG:" >> $GITHUB_STEP_SUMMARY
+            ls -la dist/cli/ >> $GITHUB_STEP_SUMMARY
           else
-            echo "No CLI binaries built for this release." >> "$GITHUB_STEP_SUMMARY"
+            echo "No CLI binaries built for this release." >> $GITHUB_STEP_SUMMARY
           fi
-
-      - name: Attest CLI binaries
-        id: attest
-        if: hashFiles('dist/cli/*') != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: 'dist/cli/*'
-
-      - name: Attach build provenance
-        if: steps.attest.outputs.bundle-path != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          # Publish the in-toto statement as the release provenance asset.
-          # The signed Sigstore bundle remains in GitHub's attestation store
-          # and can be verified with `gh attestation verify`.
-          jq -r '.dsseEnvelope.payload' "$BUNDLE" | base64 -d > provenance.intoto.jsonl
-          gh release upload "$TAG" provenance.intoto.jsonl --clobber
-
-  publish-central:
-    name: Publish to Maven Central
-    needs: [publish, promote]
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    concurrency:
-      group: central-portal
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
-        with:
-          distribution: 'temurin'
-          java-version: '25'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
-        with:
-          cache-disabled: true
-
-      - name: Install jextract
-        # jpdfium/build.gradle.kts uses jextract to generate JpdfiumH.java
-        # FFM bindings from native/bridge/include/jpdfium.h. Without it the
-        # publish job fails on compileJava with `cannot find symbol JpdfiumH`
-        # - the natives jars (built earlier in this run) ship fine but the
-        # main jpdfium.jar can't be built without bindings. Mirrors the
-        # snapshot.yml + publish-github-packages.yml jextract install step.
-        run: |
-          JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/openjdk-25-jextract+2-4_linux-x64_bin.tar.gz"
-          mkdir -p "$HOME/jextract-install"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 120 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
-          tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
-          echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
-
-      - name: Download all native artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
-        with:
-          path: .artifacts
-          pattern: natives-*
-
-      - name: Flatten into native/dist/<platform>/
-        run: |
-          mkdir -p native/dist
-          for d in .artifacts/natives-*; do
-            plat="${d##*natives-}"
-            mkdir -p "native/dist/$plat"
-            cp -v "$d"/* "native/dist/$plat/"
-          done
-          echo "--- final layout ---"
-          find native/dist -type f | sort
-
-      - name: Publish to Central Portal
-        env:
-          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-          GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
-          GPG_SIGNING_PASSWORD: ${{ secrets.GPG_SIGNING_PASSWORD }}
-          VERSION: ${{ needs.publish.outputs.version }}
-        run: ./gradlew publishAllToCentralPortal "-Pjpdfium.version=$VERSION" -PautoRelease=true --no-daemon --stacktrace
 
       - name: Summary
         env:
-          VERSION: ${{ needs.publish.outputs.version }}
-        run: echo "### Sent com.stirling:*:$VERSION to Maven Central; it appears there in 10-30 min" >> "$GITHUB_STEP_SUMMARY"
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          if [ "${{ inputs.dryRun }}" = "true" ]; then
+            echo "### Dry run: published com.stirling:*:$VERSION to Maven Local" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Published com.stirling:*:$VERSION" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            if [ "${{ inputs.autoRelease }}" = "true" ]; then
+              echo "Auto-release enabled - artifacts will land on Maven Central in 10–30 min." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Review and click **Publish** at https://central.sonatype.com/publishing/deployments" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
 
-  verify-central:
-    name: Verify Maven Central (${{ matrix.platform }})
-    needs: [publish, publish-central]
-    continue-on-error: true
+
+  # ── Pre-release verification: every artifact in the staged deployment ──
+  verify-staging:
+    name: Verify staged artifacts (${{ matrix.platform }})
+    needs: publish
+    # Automatic deployments can already be published by this point. Verify them
+    # through Maven Central below, rather than the validated-deployment endpoint.
+    if: inputs.dryRun != true && inputs.autoRelease != true && (startsWith(github.ref, 'refs/tags/') || inputs.version != '')
     strategy:
       fail-fast: false
       matrix:
@@ -1336,34 +1116,78 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-        with:
-          persist-credentials: false
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: ${{ matrix.platform == 'windows-arm64' && 'microsoft' || 'temurin' }}
           java-version: '25'
+
+      - name: Resolve version
+        id: v
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            REF="${GITHUB_REF_NAME}"
+            VERSION="${REF#v}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Verify every staged artifact and run the smoke
+        shell: bash
+        env:
+          MODE: staging
+          VERSION: ${{ steps.v.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+        run: bash .github/scripts/verify-central.sh
+
+  # ── Post-release verification: probe Maven Central once it is released ──
+  verify-released:
+    name: Verify Maven Central (${{ matrix.platform }})
+    needs: publish
+    if: inputs.dryRun != true && (inputs.autoRelease == true || inputs.verifyReleased == true)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64,    runner: ubuntu-24.04     }
+          - { platform: linux-arm64,  runner: ubuntu-24.04-arm }
+          - { platform: darwin-x64,   runner: macos-15-intel }
+          - { platform: darwin-arm64, runner: macos-15         }
+          - { platform: windows-x64,  runner: windows-latest   }
+          - { platform: windows-arm64, runner: windows-11-arm  }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
+        with:
+          distribution: ${{ matrix.platform == 'windows-arm64' && 'microsoft' || 'temurin' }}
+          java-version: '25'
+
+      - name: Resolve version
+        id: v
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            REF="${GITHUB_REF_NAME}"
+            VERSION="${REF#v}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Probe Maven Central and run the smoke
         shell: bash
         env:
           MODE: released
-          VERSION: ${{ needs.publish.outputs.version }}
+          VERSION: ${{ steps.v.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
         run: bash .github/scripts/verify-central.sh
-
-  cleanup-staging:
-    name: Delete the staging copy
-    needs: [publish, verify-staging, promote]
-    if: ${{ always() && needs.publish.result == 'success' && needs.verify-staging.result != 'failure' && needs.promote.result != 'failure' }}
-    runs-on: ubuntu-latest
-    environment: maven
-    steps:
-      - name: Delete this run's staging copy
-        uses: Stirling-Tools/maven-r2-publish/release@137b6b342d035155657660adf93da370b518ed8d # main
-        with:
-          step: cleanup
-          endpoint: ${{ secrets.R2_ENDPOINT }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          bucket: ${{ vars.R2_BUCKET || 'stirling-maven' }}

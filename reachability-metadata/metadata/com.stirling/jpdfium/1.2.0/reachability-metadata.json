@@ -88,6 +88,9 @@
       "type": "stirling.software.jpdfium.panama.RenderBindings"
     },
     {
+      "type": "stirling.software.jpdfium.panama.RenderConversionBindings"
+    },
+    {
       "type": "stirling.software.jpdfium.panama.RustBridgeBindings"
     },
     {
@@ -153,17 +156,16 @@
       "type": "stirling.software.jpdfium.panama.NativeRuntime"
     },
     {
-      "type": "stirling.software.jpdfium.panama.PdfiumRuntime",
+      "type": "stirling.software.jpdfium.panama.NativeDomain$Guards",
       "methods": [
         {
-          "name": "enterChecked",
-          "parameterTypes": []
-        },
-        {
-          "name": "exit",
+          "name": "checkRefusal",
           "parameterTypes": []
         }
       ]
+    },
+    {
+      "type": "stirling.software.jpdfium.panama.PdfiumRuntime"
     },
     {
       "type": "stirling.software.jpdfium.panama.Pcre2Lib"
@@ -245,38 +247,26 @@
   "foreign": {
     "downcalls": [
       {
-        "returnType": "jint",
-        "parameterTypes": ["jlong", "jint", "void*", "jlong", "jfloat", "jfloat"]
-      },
-      {
-        "returnType": "jint",
-        "parameterTypes": ["void*", "jlong", "jint", "void*", "jint", "jint", "jint", "void*", "void*", "void*", "jint"]
-      },
-      {
-        "returnType": "jint",
-        "parameterTypes": ["void*", "void*", "jint", "void*", "jint", "jint", "jint", "void*", "jint"]
-      },
-      {
-        "returnType": "jint",
+        "returnType": "jlong",
         "parameterTypes": [
           "void*",
-          "void*",
-          "void*",
-          "jint",
           "void*"
         ]
       },
       {
-        "returnType": "jint",
+        "returnType": "void*",
         "parameterTypes": [
-          "void*",
-          "void*",
-          "jint",
-          "void*",
-          "void*",
-          "void*",
           "jint"
         ]
+      },
+      {
+        "returnType": "jint",
+        "parameterTypes": [],
+        "options": {
+          "critical": {
+            "allowHeapAccess": false
+          }
+        }
       },
       {
         "returnType": "jint",
@@ -1961,6 +1951,16 @@
           "void*",
           "void*",
           "jint",
+          "void*"
+        ]
+      },
+      {
+        "returnType": "jint",
+        "parameterTypes": [
+          "void*",
+          "void*",
+          "void*",
+          "jint",
           "void*",
           "jfloat",
           "void*",
@@ -2035,38 +2035,31 @@
         "returnType": "jint",
         "parameterTypes": [
           "void*",
+          "void*",
+          "void*",
           "jlong",
           "jint",
-          "void*",
-          "void*",
-          "void*",
-          "jint",
-          "void*",
           "void*"
         ]
       },
       {
-        "returnType": "jint",
+        "returnType": "jlong",
         "parameterTypes": [
           "void*",
-          "jlong",
-          "jint",
-          "jint",
           "jint",
           "jint",
           "void*",
-          "void*"
+          "jlong"
         ]
       },
       {
-        "returnType": "jint",
+        "returnType": "jlong",
         "parameterTypes": [
+          "void*",
           "void*",
           "jlong",
           "void*",
-          "jfloat",
-          "void*",
-          "void*"
+          "jlong"
         ]
       }
     ],

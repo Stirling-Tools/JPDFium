@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class QpdfConcurrencyTest {
 
     private static byte[] pdfBytes(String name) throws Exception {
-        return TestResources.read(QpdfConcurrencyTest.class, "/pdfs/general/" + name);
+        return Objects.requireNonNull(QpdfConcurrencyTest.class.getResourceAsStream(
+                "/pdfs/general/" + name)).readAllBytes();
     }
 
     @BeforeEach
