@@ -2991,9 +2991,9 @@ void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle con
 
 void scanContentStream(std::string_view data, QPDFObjectHandle const& resources,
                        QPDFObjectHandle const& target, std::set<uint32_t>& cids,
-                       std::set<uint32_t>& codes, int depth,
-                       std::set<ScanKey>& seenStreams, int& budget, bool& complete,
-                       CidEncoding encoding = CidEncoding::TwoByte, bool initialSelected = false) {
+                       std::set<uint32_t>& codes, int depth, std::set<ScanKey>& seenStreams,
+                       int& budget, bool& complete, CidEncoding encoding = CidEncoding::TwoByte,
+                       bool initialSelected = false) {
     if (depth > 16 || budget-- <= 0) {
         complete = false;
         return;
