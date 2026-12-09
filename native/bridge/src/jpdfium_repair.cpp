@@ -1,6 +1,7 @@
 // jpdfium_repair.cpp - PDF structural repair pipeline.
 
 #if !defined(_WIN32) && !defined(_FILE_OFFSET_BITS)
+// NOLINTNEXTLINE(bugprone-reserved-identifier)
 #define _FILE_OFFSET_BITS 64
 #endif
 

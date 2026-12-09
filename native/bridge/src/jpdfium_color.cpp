@@ -1,6 +1,7 @@
 // jpdfium_color.cpp - DeviceCMYK pipeline: CMYK JPEG images and OutputIntent ICC.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -146,14 +147,14 @@ void RgbToCmykLut(const uint8_t* lut, int32_t grid, uint8_t r, uint8_t g, uint8_
         const float v0 = v00 + (v10 - v00) * dg;
         const float v1 = v01 + (v11 - v01) * dg;
         const float value = v0 + (v1 - v0) * db;
-        out[c] = static_cast<uint8_t>(std::clamp(static_cast<int32_t>(value + 0.5f), 0, 255));
+        out[c] = static_cast<uint8_t>(std::clamp(static_cast<int32_t>(std::lround(value)), 0, 255));
     }
 }
 
 // Reusable buffers for one image-conversion pass. The image pass can see many
 // XObjects; resizing vectors would zero-fill and reallocating would churn the
 // allocator. Grow only when an image is larger than the previous one.
-constexpr size_t kMaxRetainedScratchBytes = 4u * 1024u * 1024u;
+constexpr size_t kMaxRetainedScratchBytes = 4ull * 1024 * 1024;
 
 struct ImageScratch {
     std::unique_ptr<uint8_t[]> samples;
@@ -484,7 +485,7 @@ int32_t IccComponentCount(const uint8_t* icc, size_t len) {
     const uint32_t tag_count = ReadUint32Be(icc + 128);
     if (tag_count == 0 || tag_count > (declared - 132) / 12) return 0;
     for (uint32_t i = 0; i < tag_count; ++i) {
-        const uint8_t* entry = icc + 132 + i * 12;
+        const uint8_t* entry = icc + 132 + static_cast<size_t>(i) * 12;
         const uint32_t offset = ReadUint32Be(entry + 4);
         const uint32_t size = ReadUint32Be(entry + 8);
         if (size == 0 || offset < 132 || offset > declared || size > declared - offset) {
@@ -575,7 +576,7 @@ QPDFObjectHandle MergeOutputIntents(QPDF* qpdf, const uint8_t* icc, size_t icc_l
     QPDFObjectHandle merged = QPDFObjectHandle::newArray();
     QPDFObjectHandle existing = qpdf->getRoot().getKey("/OutputIntents");
     if (existing.isArray()) {
-        for (QPDFObjectHandle item : existing.getArrayAsVector()) {
+        for (const QPDFObjectHandle& item : existing.getArrayAsVector()) {
             bool replace = false;
             if (item.isDictionary()) {
                 QPDFObjectHandle s = item.getKey("/S");
@@ -720,7 +721,7 @@ std::string BuildPdfxXmp(const std::string& version, const std::string& conforma
 // XMP packets are edited as XML, never with libstdc++'s backtracking regex
 // engine: a multi-megabyte hostile packet could otherwise overflow the stack.
 // Packets above the cap are replaced with a minimal valid PDF/X packet.
-constexpr size_t kMaxXmpBytes = 8u * 1024u * 1024u;
+constexpr size_t kMaxXmpBytes = 8ull * 1024 * 1024;
 constexpr int kMaxXmpDepth = 64;
 constexpr const char* kRdfNs = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 constexpr const char* kPdfxNs = "http://ns.adobe.com/pdfx/1.3/";
@@ -1356,6 +1357,7 @@ JPDFIUM_EXPORT int32_t jpdfium_color_document_images_to_cmyk_ex(int64_t doc_hand
             image.jpeg = nullptr;
             changed_pages.insert(image.page);
         }
+        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
         for (FPDF_PAGE page : changed_pages) {
             if (!FPDFPage_GenerateContent(page)) return JPDFIUM_ERR_NATIVE;
         }

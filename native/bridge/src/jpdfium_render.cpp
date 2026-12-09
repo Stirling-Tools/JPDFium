@@ -94,7 +94,7 @@ inline int bitmapFormatForRenderer() {
 }
 
 #ifdef JPDFIUM_HAS_SKIA
-static const auto kUnpremulTable = [] {
+static constexpr auto kUnpremulTable = [] {
     std::array<std::array<uint8_t, 256>, 256> table{};
     for (uint32_t a = 1; a < 256; ++a) {
         for (uint32_t v = 0; v <= a; ++v) {
@@ -113,27 +113,29 @@ inline void bgraToRgbaInPlace(uint8_t* __restrict buf, int w, int h, int stride)
         int i = 0;
 #if defined(__ARM_NEON) || defined(__aarch64__)
         for (; i + 16 <= total; i += 16) {
-            uint8x16x4_t pixels = vld4q_u8(buf + i * 4);
+            uint8x16x4_t pixels = vld4q_u8(buf + static_cast<std::ptrdiff_t>(i) * 4);
             uint8x16_t b = pixels.val[0];
             pixels.val[0] = pixels.val[2];
             pixels.val[2] = b;
-            vst4q_u8(buf + i * 4, pixels);
+            vst4q_u8(buf + static_cast<std::ptrdiff_t>(i) * 4, pixels);
         }
 #elif defined(__SSSE3__)
         const __m128i mask = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
         for (; i + 4 <= total; i += 4) {
-            __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + i * 4));
+            __m128i p = _mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(buf + static_cast<std::ptrdiff_t>(i) * 4));
             p = _mm_shuffle_epi8(p, mask);
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(buf + i * 4), p);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(buf + static_cast<std::ptrdiff_t>(i) * 4),
+                             p);
         }
 #endif
         // Unaligned-safe: caller buffers only guarantee byte alignment.
         for (; i < total; ++i) {
             uint32_t px = 0;
-            std::memcpy(&px, buf + i * 4, sizeof(px));
+            std::memcpy(&px, buf + static_cast<std::ptrdiff_t>(i) * 4, sizeof(px));
             uint32_t swapped =
                 (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
-            std::memcpy(buf + i * 4, &swapped, sizeof(swapped));
+            std::memcpy(buf + static_cast<std::ptrdiff_t>(i) * 4, &swapped, sizeof(swapped));
         }
         return;
     }
@@ -142,10 +144,10 @@ inline void bgraToRgbaInPlace(uint8_t* __restrict buf, int w, int h, int stride)
         uint8_t* r = buf + static_cast<std::ptrdiff_t>(row) * stride;
         for (int col = 0; col < w; ++col) {
             uint32_t px = 0;
-            std::memcpy(&px, r + col * 4, sizeof(px));
+            std::memcpy(&px, r + static_cast<std::ptrdiff_t>(col) * 4, sizeof(px));
             uint32_t swapped =
                 (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
-            std::memcpy(r + col * 4, &swapped, sizeof(swapped));
+            std::memcpy(r + static_cast<std::ptrdiff_t>(col) * 4, &swapped, sizeof(swapped));
         }
     }
 }
@@ -238,6 +240,7 @@ struct ProgressiveState {
 // completing in a single Start call. The deadline is armed before each
 // Start/Continue; the callback pauses once the budget is exceeded. A set
 // cancel flag pauses immediately so cancellation is observed promptly.
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 static thread_local std::chrono::steady_clock::time_point g_pauseDeadline{};
 static constexpr std::chrono::milliseconds kProgressiveSliceBudget{8};
 
@@ -539,6 +542,7 @@ int32_t jpdfium_render_page_progressive_continue(void* fpdf_page,
         try {
             std::lock_guard<std::mutex> lock(g_progLock);
             g_progMap.erase(fpdf_page);
+            // NOLINTNEXTLINE(bugprone-empty-catch)
         } catch (...) {
             // Map erase cannot usefully fail here; teardown continues below.
         }
@@ -558,6 +562,7 @@ int32_t jpdfium_render_page_progressive_continue(void* fpdf_page,
     try {
         std::lock_guard<std::mutex> lock(g_progLock);
         g_progMap.erase(fpdf_page);
+        // NOLINTNEXTLINE(bugprone-empty-catch)
     } catch (...) {
         // Best-effort erase on the terminal path; Close/Destroy still run.
     }
@@ -616,6 +621,7 @@ void jpdfium_render_forget_progressive(void* fpdf_page) noexcept {
             if (it->second.bmp) FPDFBitmap_Destroy(it->second.bmp);
             g_progMap.erase(it);
         }
+        // NOLINTNEXTLINE(bugprone-empty-catch)
     } catch (...) {
         // Best-effort cleanup in a noexcept closer.
     }
@@ -634,14 +640,14 @@ namespace {
 // the kMaxRenderPixelsInt ceiling (1 GiB at 4 bytes per pixel). This bounds one
 // document, not the process: a trim or process-level budget would be the lever
 // for many open documents.
-constexpr size_t kRetainRasterFrameBytes = 32u * 1024u * 1024u;
+constexpr size_t kRetainRasterFrameBytes = 32ull * 1024 * 1024;
 
 #ifdef JPDFIUM_HAS_TURBOJPEG
 // Optional JPEG quality for the raster embed, latched from the environment.
 int flattenJpegQuality() {
     static const int quality = []() {
         const char* value = getenv("JPDFIUM_FLATTEN_JPEG_QUALITY");
-        return value ? atoi(value) : 0;
+        return value ? static_cast<int>(std::strtol(value, nullptr, 10)) : 0;
     }();
     return quality;
 }
@@ -772,7 +778,8 @@ int32_t prepare_replacement_page(DocWrapper* dw, int32_t insertAt, UniquePage& p
         FS_MATRIX matrix = {static_cast<float>(w_pt), 0, 0, static_cast<float>(h_pt), 0, 0};
         FPDFPageObj_SetMatrix(imgObj.get(), &matrix);
 
-        FPDFPage_InsertObject(newPage.get(), imgObj.get());
+        if (!FPDFPage_InsertObject(newPage.get(), imgObj.get())) return JPDFIUM_ERR_NATIVE;
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         imgObj.release();  // the page owns it now
         if (!FPDFPage_GenerateContent(newPage.get())) return JPDFIUM_ERR_NATIVE;
         // A generated replacement page must carry the image object; PDFium drops
@@ -978,7 +985,8 @@ int32_t jpdfium_page_replace_with_jpeg(int64_t docHandle, int32_t pageIndex,
         FS_MATRIX matrix = {wPt, 0, 0, hPt, 0, 0};
         FPDFPageObj_SetMatrix(imgObj.get(), &matrix);
 
-        FPDFPage_InsertObject(newPage.get(), imgObj.get());
+        if (!FPDFPage_InsertObject(newPage.get(), imgObj.get())) return JPDFIUM_ERR_NATIVE;
+        // NOLINTNEXTLINE(bugprone-unused-return-value)
         imgObj.release();
         if (!FPDFPage_GenerateContent(newPage.get())) return JPDFIUM_ERR_NATIVE;
         newPage.reset();

@@ -128,7 +128,7 @@ void scanContentStream(const std::string& data, ContentScan& out) {
         if (tt == QPDFTokenizer::tt_space || tt == QPDFTokenizer::tt_comment) continue;
 
         if (tt == QPDFTokenizer::tt_word) {
-            std::string w = t.getValue();
+            const std::string& w = t.getValue();
             if (w == "Tf") {
                 // PDF syntax: <fontname> <size> Tf.
                 curFont = lastNonNumber;
@@ -137,7 +137,7 @@ void scanContentStream(const std::string& data, ContentScan& out) {
         } else if (tt == QPDFTokenizer::tt_name) {
             // Resource dict keys are stored without the leading slash; the
             // tokenizer includes it.
-            std::string nm = t.getValue();
+            const std::string& nm = t.getValue();
             lastNonNumber = (!nm.empty() && nm[0] == '/') ? nm.substr(1) : nm;
         } else if (tt == QPDFTokenizer::tt_string) {
             // PDF places the STRING BEFORE its show operator (Tj/'/"),
@@ -146,7 +146,7 @@ void scanContentStream(const std::string& data, ContentScan& out) {
             // deliberate superset: strings outside show operators only widen
             // the used set, and keeping an entry that is still used costs
             // nothing while dropping a live mapping breaks extraction.
-            std::string s = t.getValue();
+            const std::string& s = t.getValue();
             if (!curFont.empty()) {
                 out.fontStrings[curFont].push_back(s);
             }
@@ -192,7 +192,7 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
         return static_cast<size_t>(it - lineStarts.begin()) - 1;
     };
 
-    enum class CmapSection { None, BfChar, BfRange };
+    enum class CmapSection : std::uint8_t { None, BfChar, BfRange };
     CmapSection section = CmapSection::None;
     std::vector<std::string> pendingHex;
     size_t pendingLine = 0;
@@ -261,7 +261,7 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
                 flushBfRange();
         }
         if (tt == QPDFTokenizer::tt_word) {
-            std::string w = t.getValue();
+            const std::string& w = t.getValue();
             if (w == "beginbfchar") {
                 flushBfRange();
                 section = CmapSection::BfChar;
@@ -300,9 +300,11 @@ std::string rebuildCmap(const std::vector<CmapEntry>& entries, const std::set<in
     std::vector<const CmapEntry*> kept;
     for (const auto& e : entries)
         if (used.count(e.code)) kept.push_back(&e);
+    // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
     std::sort(kept.begin(), kept.end(), [](const CmapEntry* a, const CmapEntry* b) {
         if (a->codeBytes != b->codeBytes) return a->codeBytes < b->codeBytes;
-        return a->code < b->code;
+        if (a->code != b->code) return a->code < b->code;
+        return a->utf16be < b->utf16be;
     });
     std::ostringstream os;
     os << "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
@@ -344,27 +346,30 @@ void removeActionKeys(QPDFObjectHandle obj) {
     }
 }
 
-void walkOutlines(QPDFObjectHandle outline, const std::vector<std::string>& lits,
-                  SanitizeStats& st) {
-    if (!outline.isDictionary()) return;
+void walkOutlines(const QPDFObjectHandle& outline, const std::vector<std::string>& lits,
+                  SanitizeStats& st, std::set<std::string>& visited, int depth) {
+    if (depth > 12 || !outline.isDictionary()) return;
     QPDFObjectHandle item = outline.getKey("/First");
     int guard = 0;
     while (item.isDictionary() && guard++ < 100000) {
+        std::string id = item.getObjGen().unparse();
+        if (!visited.insert(id).second) break;  // cycle in outline linked list
         blankStringValue(item, "/Title", lits, st.outlinesBlanked);
-        walkOutlines(item, lits, st);  // recurse into child item lists
+        walkOutlines(item, lits, st, visited, depth + 1);  // recurse into child item lists
         item = item.getKey("/Next");
     }
 }
 
-void walkFormFields(QPDFObjectHandle field, const std::vector<std::string>& lits,
-                    SanitizeStats& st) {
-    if (!field.isDictionary()) return;
+void walkFormFields(const QPDFObjectHandle& field, const std::vector<std::string>& lits,
+                    SanitizeStats& st, std::set<std::string>& visited, int depth) {
+    if (depth > 12 || !field.isDictionary()) return;
+    if (!visited.insert(field.getObjGen().unparse()).second) return;  // parent/kid cycle
     blankStringValue(field, "/V", lits, st.fieldsBlanked);
     blankStringValue(field, "/RV", lits, st.fieldsBlanked);
     QPDFObjectHandle kids = field.getKey("/Kids");
     if (kids.isArray()) {
         for (int i = 0; i < kids.getArrayNItems(); i++)
-            walkFormFields(kids.getArrayItem(i), lits, st);
+            walkFormFields(kids.getArrayItem(i), lits, st, visited, depth + 1);
     }
 }
 
@@ -417,13 +422,13 @@ void scrubXmpXml(std::string& xml, const std::vector<std::string>& lits) {
 // different scopes (page vs. nested forms), and a name collision only
 // widens the used set - the safe direction (keeping a mapping that is
 // still used costs nothing; dropping one that survives breaks extraction).
-void scanResourceScope(QPDFObjectHandle res, ContentScan& globalScan,
+void scanResourceScope(const QPDFObjectHandle& res, ContentScan& globalScan,
                        std::set<std::string>& visitedObjs, int depth) {
     if (depth > 12 || !res.isDictionary()) return;
     // Form XObjects in this scope.
     if (res.hasKey("/XObject") && res.getKey("/XObject").isDictionary()) {
         QPDFObjectHandle xos = res.getKey("/XObject");
-        for (auto [name, xo] : xos.ditems()) {
+        for (const auto& [name, xo] : xos.ditems()) {
             if (!xo.isStream()) continue;
             std::string id = xo.getObjGen().unparse();
             if (visitedObjs.count(id)) continue;
@@ -435,7 +440,7 @@ void scanResourceScope(QPDFObjectHandle res, ContentScan& globalScan,
                 // resources when present, else the enclosing scope's.
                 QPDFObjectHandle formRes =
                     xoDict.hasKey("/Resources") ? xoDict.getKey("/Resources") : res;
-                auto scanBuf = [&](QPDFObjectHandle s) {
+                auto scanBuf = [&](const QPDFObjectHandle& s) {
                     auto b = streamData(s);
                     if (b)
                         scanContentStream(std::string(reinterpret_cast<const char*>(b->getBuffer()),
@@ -467,12 +472,12 @@ void scanResourceScope(QPDFObjectHandle res, ContentScan& globalScan,
 // Form child text objects promoted/fissioned to page level reference fonts
 // that were originally in the Form XObject's private /Resources. Ensure the
 // page-level /Resources /Font dictionary contains all reachable form fonts.
-void propagateFormFontsToPage(QPDFObjectHandle pageRes, QPDFObjectHandle scopeRes,
+void propagateFormFontsToPage(QPDFObjectHandle pageRes, const QPDFObjectHandle& scopeRes,
                               std::set<std::string>& visited, int depth) {
     if (depth > 12 || !scopeRes.isDictionary()) return;
     if (scopeRes.hasKey("/XObject") && scopeRes.getKey("/XObject").isDictionary()) {
         QPDFObjectHandle xos = scopeRes.getKey("/XObject");
-        for (auto [name, xo] : xos.ditems()) {
+        for (const auto& [name, xo] : xos.ditems()) {
             if (!xo.isStream()) continue;
             std::string id = xo.getObjGen().unparse();
             if (visited.count(id)) continue;
@@ -486,7 +491,7 @@ void propagateFormFontsToPage(QPDFObjectHandle pageRes, QPDFObjectHandle scopeRe
                     }
                     QPDFObjectHandle pageFonts = pageRes.getKey("/Font");
                     if (pageFonts.isDictionary()) {
-                        for (auto [fontName, fontDict] : formRes.getKey("/Font").ditems()) {
+                        for (const auto& [fontName, fontDict] : formRes.getKey("/Font").ditems()) {
                             if (!pageFonts.hasKey(fontName)) {
                                 pageFonts.replaceKey(fontName, fontDict);
                             }
@@ -569,11 +574,15 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                 removeActionKeys(acro);
                 if (acro.hasKey("/Fields") && acro.getKey("/Fields").isArray()) {
                     QPDFObjectHandle fields = acro.getKey("/Fields");
+                    std::set<std::string> visitedFields;
                     for (int i = 0; i < fields.getArrayNItems(); i++)
-                        walkFormFields(fields.getArrayItem(i), lits, st);
+                        walkFormFields(fields.getArrayItem(i), lits, st, visitedFields, 0);
                 }
             }
-            if (root.hasKey("/Outlines")) walkOutlines(root.getKey("/Outlines"), lits, st);
+            if (root.hasKey("/Outlines")) {
+                std::set<std::string> visitedOutlines;
+                walkOutlines(root.getKey("/Outlines"), lits, st, visitedOutlines, 0);
+            }
         }
 
         // Pages: actions, PieceInfo, Thumbs, annotations, content scans.
@@ -581,6 +590,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
         std::vector<ContentScan> pageScans(pages.size());
 
         for (size_t pi = 0; pi < pages.size(); pi++) {
+            // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
             QPDFObjectHandle page = pages[pi];
             removeActionKeys(page);
             if (page.hasKey("/PieceInfo")) page.removeKey("/PieceInfo");
@@ -636,7 +646,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             // Content scan: page streams + form XObject streams.
             if (page.hasKey("/Contents")) {
                 QPDFObjectHandle contents = page.getKey("/Contents");
-                auto scanOne = [&](QPDFObjectHandle s) {
+                auto scanOne = [&](const QPDFObjectHandle& s) {
                     auto buf = streamData(s);
                     if (buf)
                         scanContentStream(
@@ -665,6 +675,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
         std::map<std::string, QPDFObjectHandle> fontDicts;                  // objgen -> font
         std::map<std::string, std::vector<std::string>> fontStringsByDict;  // objgen -> strings
         for (size_t pi = 0; pi < pages.size(); pi++) {
+            // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
             QPDFObjectHandle page = pages[pi];
             if (!page.hasKey("/Resources")) continue;
             QPDFObjectHandle res = page.getKey("/Resources");
@@ -773,7 +784,7 @@ void dropReplacementTextFromBranch(QPDFObjectHandle element, std::set<QPDFObjGen
     }
 }
 
-bool refersToMcid(QPDFObjectHandle kid, int mcid) {
+bool refersToMcid(const QPDFObjectHandle& kid, int mcid) {
     if (kid.isInteger()) return kid.getIntValue() == mcid;
     return kid.isDictionary() && kid.getKey("/MCID").isInteger() &&
            kid.getKey("/MCID").getIntValue() == mcid && !kid.hasKey("/Stm");
@@ -781,7 +792,7 @@ bool refersToMcid(QPDFObjectHandle kid, int mcid) {
 
 // False when a cover MCID cannot get its own ParentTree slot. The content
 // stream already carries that MCID, so the caller must refuse the save.
-bool addCoverFigures(QPDF& q, QPDFObjectHandle page, QPDFObjectHandle owners,
+bool addCoverFigures(QPDF& q, const QPDFObjectHandle& page, QPDFObjectHandle owners,
                      std::vector<RedactionCoverTag> tags) {
     std::stable_sort(
         tags.begin(), tags.end(),
@@ -953,7 +964,7 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
             changed = true;
             QPDFNumberTreeObjectHelper parentTree(treeRoot.getKey("/ParentTree"), q);
             std::set<QPDFObjGen> visited;
-            for (QPDFObjectHandle page : q.getAllPages()) {
+            for (const QPDFObjectHandle& page : q.getAllPages()) {
                 const unsigned int pageObjNum = static_cast<unsigned int>(page.getObjectID());
                 auto stripped = core.redactedMcids.find(pageObjNum);
                 auto covers = core.coverTags.find(pageObjNum);
