@@ -37,7 +37,6 @@
       "default-features": false,
       "features": [
         "aom",
-        "jpeg",
         "openjpeg"
       ]
     },
