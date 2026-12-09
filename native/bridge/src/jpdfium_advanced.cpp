@@ -71,56 +71,7 @@
 static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out);
 static std::vector<uint8_t> qpdf_write(QPDF& pdf);
 static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newBytes);
-static int32_t font_normalize_qpdf(DocWrapper* w, int32_t page_index, bool do_fix_tounicode,
-                                   bool do_repair_widths, int32_t* fonts_processed,
-                                   int32_t* tuc_fixed, int32_t* w_fixed, int32_t* type1_converted,
-                                   int32_t* resubset);
 #endif
-
-static FT_Library ft_lib = nullptr;
-
-static void ensure_freetype_init() {
-    if (!ft_lib) FT_Init_FreeType(&ft_lib);
-}
-
-static std::string json_escape_fonts(std::string const& value) {
-    std::string out;
-    out.reserve(value.size());
-    for (unsigned char c : value) {
-        switch (c) {
-            case '"':
-                out += "\\\"";
-                break;
-            case '\\':
-                out += "\\\\";
-                break;
-            case '\b':
-                out += "\\b";
-                break;
-            case '\f':
-                out += "\\f";
-                break;
-            case '\n':
-                out += "\\n";
-                break;
-            case '\r':
-                out += "\\r";
-                break;
-            case '\t':
-                out += "\\t";
-                break;
-            default:
-                if (c < 0x20) {
-                    char escaped[7];
-                    std::snprintf(escaped, sizeof escaped, "\\u%04x", c);
-                    out += escaped;
-                } else {
-                    out += static_cast<char>(c);
-                }
-        }
-    }
-    return out;
-}
 
 int32_t jpdfium_font_get_data(int64_t page, int32_t font_index, uint8_t** data, int64_t* len) {
     try {
