@@ -3137,6 +3137,44 @@ class PdfFontEmbedderTest {
         }
     }
 
+
+
+
+
+
+    private static byte[] renameTtf(byte[] ttf, String name) {
+        byte[] utf16 = name.getBytes(StandardCharsets.UTF_16BE);
+        int nameTableLen = ((6 + 2 * 12 + utf16.length) + 3) & ~3;
+        int alignedBase = (ttf.length + 3) & ~3;
+        byte[] out = new byte[alignedBase + nameTableLen];
+        System.arraycopy(ttf, 0, out, 0, ttf.length);
+
+        ByteBuffer buf = ByteBuffer.wrap(out).order(ByteOrder.BIG_ENDIAN);
+        int numTables = buf.getShort(4) & 0xFFFF;
+        for (int i = 0; i < numTables; i++) {
+            int rec = 12 + 16 * i;
+            if (buf.getInt(rec) == 0x6E616D65) { // 'name'
+                buf.putInt(rec + 8, alignedBase);
+                buf.putInt(rec + 12, 6 + 2 * 12 + utf16.length);
+                break;
+            }
+        }
+        buf.position(alignedBase);
+        buf.putShort((short) 0); // format
+        buf.putShort((short) 2); // count
+        buf.putShort((short) (6 + 2 * 12)); // stringOffset
+        for (int nameId : new int[]{4, 6}) {
+            buf.putShort((short) 3); // platformID = Windows
+            buf.putShort((short) 1); // encodingID = Unicode BMP
+            buf.putShort((short) 0x0409); // languageID = en-US
+            buf.putShort((short) nameId);
+            buf.putShort((short) utf16.length);
+            buf.putShort((short) 0);
+        }
+        buf.put(utf16);
+        return out;
+    }
+
     private record FontProgram(String baseName, byte[] data) {
         String baseNameWithoutSubset() {
             return baseName.length() > 7 && baseName.charAt(6) == '+'
