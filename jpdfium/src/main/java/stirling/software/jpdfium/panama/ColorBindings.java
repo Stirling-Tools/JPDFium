@@ -119,7 +119,7 @@ public final class ColorBindings {
     private static final int PDFX_MESSAGE_CAPACITY = 16384;
 
     // PDF/X preparation may decode JPX through PDFium, so it must participate
-    // in the same process-wide NativeGuard as every other PDFium downcall.
+    // in the same process-wide execution domain as every other PDFium downcall.
     private static final MethodHandle PDFX_PREPARE_BYTES = downcallOptional(
             "jpdfium_pdfx_prepare_bytes",
             FunctionDescriptor.of(JAVA_INT,
