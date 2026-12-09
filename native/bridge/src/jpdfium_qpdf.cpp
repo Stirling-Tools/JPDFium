@@ -3128,7 +3128,7 @@ void scanContentStream(std::string_view data, QPDFObjectHandle const& resources,
             if (resources.isDictionary()) {
                 auto xobjects = resources.getKey("/XObject");
                 if (xobjects.isDictionary()) {
-                    auto form = xobjects.getKey("/" + operands.back().text);
+                    auto form = xobjects.getKey(operands.back().text);
                     if (form.isStream() &&
                         form.getDict().getKey("/Subtype").isNameAndEquals("/Form")) {
                         ScanKey key;
