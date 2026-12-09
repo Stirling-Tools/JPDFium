@@ -679,6 +679,7 @@ public final class PdfFontEmbedder {
                 && !isKoreanFamilyKey(key)
                 && CJK_FAMILY_HINTS.stream().anyMatch(key::contains)) {
             Face cjk = index.get("notosansscregular");
+            if (cjk == null) cjk = index.get("droidsansfallbackfull");
             if (cjk != null && (!embeddableOnly || cjk.embeddable())) return cjk;
         }
         for (List<String> group : bestGroups(key)) {
