@@ -1845,16 +1845,15 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs,
     int64_t outLen = 0;
     // The glyphs API always retains GIDs; the codepoint API is the
     // renumbering path for non-symbolic fonts, mirroring the HarfBuzz flags.
-    int rc = retainGids
-                 ? jpdfium_rust_font_subset_glyphs(
-                       reinterpret_cast<const uint8_t*>(p.bytes.data()),
-                       static_cast<int64_t>(p.bytes.size()), gids.data(),
-                       static_cast<int32_t>(gids.size()), unicodes.data(),
-                       static_cast<int32_t>(unicodes.size()), &subset.ptr, &outLen)
-                 : jpdfium_rust_font_subset(
-                       reinterpret_cast<const uint8_t*>(p.bytes.data()),
-                       static_cast<int64_t>(p.bytes.size()), unicodes.data(),
-                       static_cast<int32_t>(unicodes.size()), 0, &subset.ptr, &outLen);
+    int rc = retainGids ? jpdfium_rust_font_subset_glyphs(
+                              reinterpret_cast<const uint8_t*>(p.bytes.data()),
+                              static_cast<int64_t>(p.bytes.size()), gids.data(),
+                              static_cast<int32_t>(gids.size()), unicodes.data(),
+                              static_cast<int32_t>(unicodes.size()), &subset.ptr, &outLen)
+                        : jpdfium_rust_font_subset(
+                              reinterpret_cast<const uint8_t*>(p.bytes.data()),
+                              static_cast<int64_t>(p.bytes.size()), unicodes.data(),
+                              static_cast<int32_t>(unicodes.size()), 0, &subset.ptr, &outLen);
     std::string out;
     if (rc == JPDFIUM_OK && subset.ptr && outLen > 0) {
         out.assign(reinterpret_cast<const char*>(subset.ptr), static_cast<size_t>(outLen));
