@@ -41,8 +41,8 @@
 #include "jpdfium.h"
 #include "jpdfium_font_internal.h"
 #include "jpdfium_internal.h"
-#include "jpdfium_rust.h"
 #include "jpdfium_qpdf_internal.h"
+#include "jpdfium_rust.h"
 
 // Font Inspection, Coverage & Standalone Subsetting
 
@@ -313,6 +313,7 @@ int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const cha
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
+#endif
 }
 
 int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const uint32_t* codepoints,
@@ -839,10 +840,11 @@ static int32_t docwrapper_reload_file(DocWrapper* w, const std::string& path) {
 // jpdfium_font_normalizer.cpp; delegate to the implementations above.
 namespace jpdfium::qpdf_detail {
 bool qpdfSaveFpdf(DocWrapper* w, std::vector<uint8_t>& out) {
-    return w && w->core && w->core->doc &&
-           qpdf_save_fpdf(w->core->doc, out) == JPDFIUM_OK;
+    return w && w->core && w->core->doc && qpdf_save_fpdf(w->core->doc, out) == JPDFIUM_OK;
 }
-std::vector<uint8_t> qpdfWriteBytes(QPDF& pdf) { return qpdf_write(pdf); }
+std::vector<uint8_t> qpdfWriteBytes(QPDF& pdf) {
+    return qpdf_write(pdf);
+}
 int32_t docwrapperReload(DocWrapper* w, std::vector<uint8_t> const& newBytes) {
     return docwrapper_reload(w, newBytes);
 }
