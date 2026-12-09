@@ -1742,17 +1742,16 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
             if (glyphs.contains(gid)) unicodes.push_back(static_cast<uint32_t>(u));
         }
     }
-    uint8_t* outPtr = nullptr;
+    RustBuffer subset;
     int64_t outLen = 0;
     int rc = jpdfium_rust_font_subset_glyphs(
         reinterpret_cast<const uint8_t*>(p.bytes.data()), static_cast<int64_t>(p.bytes.size()),
         gids.data(), static_cast<int32_t>(gids.size()), unicodes.data(),
-        static_cast<int32_t>(unicodes.size()), &outPtr, &outLen);
+        static_cast<int32_t>(unicodes.size()), &subset.ptr, &outLen);
     std::string out;
-    if (rc == JPDFIUM_OK && outPtr && outLen > 0) {
-        out.assign(reinterpret_cast<const char*>(outPtr), static_cast<size_t>(outLen));
+    if (rc == JPDFIUM_OK && subset.ptr && outLen > 0) {
+        out.assign(reinterpret_cast<const char*>(subset.ptr), static_cast<size_t>(outLen));
     }
-    jpdfium_rust_free(outPtr);
     // An empty result makes the caller keep the original program, which is
     // the required fallback for bare CFF/Type1 fonts skera cannot parse.
     return out;

@@ -442,6 +442,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -526,7 +539,7 @@ dependencies = [
  "fast_image_resize",
  "fax",
  "flate2",
- "harfrust",
+ "harfrust 0.16.2",
  "jbig2enc-rust",
  "jpeg-encoder",
  "libc",
@@ -1276,7 +1289,7 @@ dependencies = [
  "base64",
  "data-url",
  "fontdb",
- "harfrust",
+ "harfrust 0.15.0",
  "imagesize",
  "kurbo",
  "log",

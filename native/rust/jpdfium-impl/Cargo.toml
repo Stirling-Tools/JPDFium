@@ -41,7 +41,7 @@ jbig2enc-rust = { version = "0.6.0", default-features = false, features = ["enco
 # harfrust is already linked through usvg; skera is the fontations hb-subset
 # port and supports the RETAIN_GIDS/GLYPH_NAMES/NOTDEF_OUTLINE flags the
 # bridge uses (unlike the PDF-oriented `subsetter` crate, which renumbers).
-harfrust = "0.15.0"
+harfrust = "0.16.2"
 read-fonts = "0.47.0"
 skera = { version = "0.10.0", default-features = false }
 

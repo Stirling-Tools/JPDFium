@@ -1127,6 +1127,16 @@ fn shaping_language() -> Option<Language> {
     language_from_locale_values(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref())
 }
 
+/// Reject a shape result that failed or silently dropped glyphs because the
+/// buffer ran out of room. `harfrust::shape` returns `Ok` for the latter and
+/// only reports it through [`HarfBuffer::allocation_successful`].
+fn checked_shape(result: Result<(), harfrust::ShapeError>, buffer: &HarfBuffer) -> Result<(), i32> {
+    if result.is_err() || !buffer.allocation_successful() {
+        return Err(JPDFIUM_ERR_NATIVE);
+    }
+    Ok(())
+}
+
 /// Shape one UTF-8 run with harfrust.
 ///
 /// # Safety
@@ -1167,9 +1177,10 @@ unsafe fn shape_utf8(
     buffer.push_str(text.as_ref());
     buffer.set_language(shaping_language());
     buffer.guess_segment_properties();
-    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()).is_err() {
-        return Err(JPDFIUM_ERR_NATIVE);
-    }
+    checked_shape(
+        harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
+        &buffer,
+    )?;
     Ok(buffer)
 }
 
@@ -1334,7 +1345,12 @@ pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
     buffer.set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
     buffer.set_language(shaping_language());
     buffer.push_codepoints(cps);
-    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()).is_err() {
+    if checked_shape(
+        harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
+        &buffer,
+    )
+    .is_err()
+    {
         return JPDFIUM_ERR_NATIVE;
     }
 
@@ -1462,10 +1478,13 @@ pub unsafe extern "C" fn jpdfium_rust_shape_session_clusters(
         .buffer
         .set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
     session.buffer.push_codepoints(cps);
-    if harfrust::shape(
-        &session.shaper,
-        &mut session.buffer,
-        ShapeOptions::new().plan(Some(&session.plan)),
+    if checked_shape(
+        harfrust::shape(
+            &session.shaper,
+            &mut session.buffer,
+            ShapeOptions::new().plan(Some(&session.plan)),
+        ),
+        &session.buffer,
     )
     .is_err()
     {
@@ -1794,5 +1813,31 @@ mod language_tests {
         let language = language_from_locale_values(Some("tr_TR.UTF-8"), None, None)
             .expect("Turkish locale should be accepted");
         assert_eq!("tr-tr", language.as_str());
+    }
+}
+
+#[cfg(test)]
+mod shaping_tests {
+    use super::{checked_shape, JPDFIUM_ERR_NATIVE};
+    use harfrust::{Buffer as HarfBuffer, ShapeError};
+
+    #[test]
+    fn failed_shape_or_allocation_is_not_success() {
+        assert_eq!(checked_shape(Ok(()), &HarfBuffer::new()), Ok(()));
+        assert_eq!(
+            checked_shape(Err(ShapeError::DirectionUnset), &HarfBuffer::new()),
+            Err(JPDFIUM_ERR_NATIVE)
+        );
+
+        // Reserving past the default maximum length fails without allocating,
+        // leaving the same `allocation_successful() == false` state that a
+        // GSUB expansion overrun produces after `shape` returns `Ok`.
+        let mut buffer = HarfBuffer::new();
+        assert!(!buffer.reserve(usize::MAX));
+        assert_eq!(
+            checked_shape(Ok(()), &buffer),
+            Err(JPDFIUM_ERR_NATIVE),
+            "partial glyph output must not be published"
+        );
     }
 }
