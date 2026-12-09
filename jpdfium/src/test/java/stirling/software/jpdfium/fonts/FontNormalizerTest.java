@@ -1011,7 +1011,7 @@ class FontNormalizerTest {
      */
     private static byte[] cidTrueTypePdf(String baseFont, byte[] cidSet)
             throws IOException {
-        return cidTrueTypePdf(baseFont, withCidSet ? new byte[] {0} : null,
+        return cidTrueTypePdf(baseFont, cidSet,
                 "BT /F1 12 Tf 72 700 Td <0024> Tj ET");
     }
 
