@@ -4042,29 +4042,6 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 // glyph order is recovered after the symbolic flag is known.
                 explicitCidMapping = true;
             }
-            if (!cid && !hasProgram && mode == 1) {
-                // A substitute must cover every character the content actually
-                // draws. Installing a program with missing glyphs silently
-                // turns text into .notdef and can truncate extraction.
-                auto gateFlags =
-                    descriptor.isDictionary() ? descriptor.getKey("/Flags") : QPDFObjectHandle();
-                bool gateSymbolic = gateFlags.isInteger()
-                                        ? (gateFlags.getIntValue() & 4) != 0
-                                        : targetName == "Symbol" || targetName == "ZapfDingbats";
-                auto simpleScan = usedCidsForFont(*qpdf, font, false);
-                if (!simpleScan.complete) continue;
-                auto gateEnc = parseEncoding(target);
-                bool covered = true;
-                for (uint32_t code : simpleScan.cids) {
-                    if (code >= 256) continue;
-                    if (glyphForCode(program.face, static_cast<int>(code), gateSymbolic, gateEnc) ==
-                        0) {
-                        covered = false;
-                        break;
-                    }
-                }
-                if (!covered) continue;
-            }
             auto flags =
                 descriptor.isDictionary() ? descriptor.getKey("/Flags") : QPDFObjectHandle();
             bool hasEncoding = font.hasKey("/Encoding") || target.hasKey("/Encoding");
