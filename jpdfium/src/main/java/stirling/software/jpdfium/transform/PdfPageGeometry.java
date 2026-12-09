@@ -266,12 +266,16 @@ public final class PdfPageGeometry {
         }
     }
 
+    // trim(), not isBlank(): control-only words (U+0001-U+001B) are not
+    // Java whitespace but must keep skipping, as before, instead of newly
+    // reaching redactInRect on the strict-crop path.
+    @SuppressWarnings("PMD.InefficientEmptyStringCheck")
     private static void removeBoundaryCrossingText(PdfDocument doc, int pageIndex, Rect crop) {
         PageText text = PdfTextExtractor.extractPage(doc, pageIndex);
         try (PdfPage page = doc.page(pageIndex)) {
             try {
                 for (TextWord word : text.allWords()) {
-                    if (word.chars().isEmpty() || word.text().isBlank()
+                    if (word.chars().isEmpty() || word.text().trim().isEmpty()
                             || word.width() <= 0 || word.height() <= 0) {
                         continue;
                     }

@@ -214,7 +214,7 @@ public final class PdfFontEmbedder {
             String rawName = entry.getKey();
             String name = rawName == null ? "" : REGEX.matcher(rawName.trim()).replaceFirst("");
             byte[] data = entry.getValue();
-            if (name.isBlank() || rawName.indexOf('\0') >= 0 || data == null || data.length == 0) {
+            if (rawName == null || name.isBlank() || rawName.indexOf('\0') >= 0 || data == null || data.length == 0) {
                 throw new IllegalArgumentException("font name and data must not be empty");
             }
             byte[] previous = originals.putIfAbsent(name, data);

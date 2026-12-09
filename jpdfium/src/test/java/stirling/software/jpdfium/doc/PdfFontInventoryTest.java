@@ -117,8 +117,6 @@ class PdfFontInventoryTest {
     }
 
     @Test
-    // Page close failure must fail the test, so it is thrown from finally.
-    @SuppressWarnings("Finally")
     void inventoryUsesCurrentDocumentAfterInMemoryEdit() throws Exception {
         assumeTrue(PdfFontAuditor.inventoryAvailable(), "font inventory not in this native build");
         byte[] emptyDocBytes;
@@ -128,17 +126,29 @@ class PdfFontInventoryTest {
         try (PdfDocument doc = PdfDocument.open(emptyDocBytes)) {
             assertEquals(0, PdfFontAuditor.inventory(doc).size(), "initial document has no fonts");
             MemorySegment rawPage = PdfPageEditor.newPage(doc.rawHandle(), 0, 612, 792);
+            Throwable failure = null;
             try {
                 MemorySegment text = PdfPageEditor.createTextObject(doc.rawHandle(), "Helvetica", 12);
                 assertTrue(PdfPageEditor.setText(text, "inventory current state"));
                 PdfPageEditor.insertObject(rawPage, text);
                 assertTrue(PdfPageEditor.generateContent(rawPage));
+            } catch (Throwable t) {
+                failure = t;
             } finally {
                 try {
                     PageEditBindings.FPDF_ClosePage.invokeExact(rawPage);
                 } catch (Throwable t) {
-                    throw new AssertionError("FPDF_ClosePage failed", t);
+                    if (failure == null) {
+                        failure = new AssertionError("FPDF_ClosePage failed", t);
+                    } else {
+                        failure.addSuppressed(t);
+                    }
                 }
+            }
+            if (failure != null) {
+                if (failure instanceof Error error) throw error;
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw new AssertionError("page edit failed", failure);
             }
 
             Map<String, PdfFontAuditor.FontResource> fonts =

@@ -1,5 +1,6 @@
 package stirling.software.jpdfium;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -161,6 +162,12 @@ final class LargeOrgSimulationTest {
             // The interrupted workers may still be inside native PDFium/qpdf calls; let
             // them actually stop before the caller deletes the corpus directory.
             pool.awaitTermination(30, TimeUnit.SECONDS);
+        }
+
+        // A worker failure outside the per-operation catch must fail the
+        // simulation, not pass on the submission count alone.
+        for (Future<?> future : futures) {
+            assertDoesNotThrow(() -> future.get(), "worker task failed");
         }
 
         List<Long> sorted = new ArrayList<>(latencies);

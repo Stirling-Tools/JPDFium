@@ -100,10 +100,10 @@ public class DebugFormRead {
                     if (valNeeded > 2) {
                         try (Arena arena = Arena.ofConfined()) {
                             MemorySegment buf = arena.allocate(valNeeded);
-                            AnnotationBindings.FPDFAnnot_GetFormFieldValue.invokeExact(
+                            long valWritten = (long) AnnotationBindings.FPDFAnnot_GetFormFieldValue.invokeExact(
                                     formHandle, annot, buf, valNeeded);
                             String val = FfmHelper.fromWideString(buf, valNeeded);
-                            System.out.printf(" val=\"%s\"", val);
+                            System.out.printf(" val=\"%s\" written=%d", val, valWritten);
                         }
                     }
 
@@ -119,10 +119,10 @@ public class DebugFormRead {
                     if (expNeeded > 2) {
                         try (Arena arena = Arena.ofConfined()) {
                             MemorySegment buf = arena.allocate(expNeeded);
-                            AnnotationBindings.FPDFAnnot_GetFormFieldExportValue.invokeExact(
+                            long expWritten = (long) AnnotationBindings.FPDFAnnot_GetFormFieldExportValue.invokeExact(
                                     formHandle, annot, buf, expNeeded);
                             String exp = FfmHelper.fromWideString(buf, expNeeded);
-                            System.out.printf(" exportVal=\"%s\"", exp);
+                            System.out.printf(" exportVal=\"%s\" written=%d", exp, expWritten);
                         }
                     }
 
@@ -137,9 +137,9 @@ public class DebugFormRead {
                                 annot, keyBuf, MemorySegment.NULL, 0L);
                         if (asNeeded > 2) {
                             MemorySegment asBuf = arena.allocate(asNeeded);
-                            AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
+                            long asWritten = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
                                     annot, keyBuf, asBuf, asNeeded);
-                            System.out.printf(" AS=\"%s\"", FfmHelper.fromWideString(asBuf, asNeeded));
+                            System.out.printf(" AS=\"%s\" written=%d", FfmHelper.fromWideString(asBuf, asNeeded), asWritten);
                         } else {
                             System.out.printf(" AS=(empty,needed=%d)", asNeeded);
                         }
@@ -162,9 +162,9 @@ public class DebugFormRead {
                                 if (optNeeded > 2) {
                                     try (Arena arena2 = Arena.ofConfined()) {
                                         MemorySegment buf2 = arena2.allocate(optNeeded);
-                                        AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
+                                        long optWritten = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
                                                 formHandle, annot, o, buf2, optNeeded);
-                                        System.out.printf("%s,", FfmHelper.fromWideString(buf2, optNeeded));
+                                        System.out.printf("%s(w=%d),", FfmHelper.fromWideString(buf2, optNeeded), optWritten);
                                     }
                                 }
                             }
@@ -200,9 +200,9 @@ public class DebugFormRead {
                             if (optNeeded > 2) {
                                 try (Arena arena = Arena.ofConfined()) {
                                     MemorySegment buf = arena.allocate(optNeeded);
-                                    AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
+                                    long optWritten = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
                                             formHandle, annot, o, buf, optNeeded);
-                                    System.out.printf("%s,", FfmHelper.fromWideString(buf, optNeeded));
+                                    System.out.printf("%s(w=%d),", FfmHelper.fromWideString(buf, optNeeded), optWritten);
                                 }
                             } else {
                                 System.out.printf("(empty:%d),", optNeeded);

@@ -180,9 +180,12 @@ public final class VipsImageConverter {
     }
 
     /**
-     * Rasterize an SVG and encode it at the default quality.
+     * Rasterize an SVG and encode it at fixed quality 75. This is the
+     * JPDFium default for this overload, not the codec default: the pinned
+     * libvips HEIF saver defaults to a lower quality, so callers must not
+     * expect codec-default output from this method.
      *
-     * @return SVG rasterized and encoded with the codec's default quality
+     * @return SVG rasterized and encoded at quality 75
      */
     public static byte[] svgToBytes(byte[] svg, int width, int height, VipsFormat format) {
         return svgToBytes(svg, width, height, format, 75);

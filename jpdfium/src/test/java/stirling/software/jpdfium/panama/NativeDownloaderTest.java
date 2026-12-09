@@ -297,7 +297,7 @@ class NativeDownloaderTest {
 
     private void startServer(HttpHandler handler) {
         try {
-            server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            server = HttpServer.create(new InetSocketAddress(InetAddress.getAllByName("127.0.0.1")[0], 0), 0);
             server.createContext("/", handler);
             server.start();
         } catch (IOException e) {
