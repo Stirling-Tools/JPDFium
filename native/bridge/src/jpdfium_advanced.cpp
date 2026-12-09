@@ -2955,8 +2955,7 @@ static void process_font(QPDF& pdf, QPDFObjectHandle font, bool do_fix_tounicode
                                         FT_HAS_GLYPH_NAMES(face.get()) && !raw_name.empty() &&
                                         FT_Get_Name_Index(face.get(), raw_name.c_str()) != 0;
                                     if (!redundant_control && cur_code >= 0 && cur_code <= 255 &&
-                                        (jpdfium_font_encoding::isAdobeGlyphListMember(
-                                             raw_name) ||
+                                        (jpdfium_font_encoding::isAdobeGlyphListMember(raw_name) ||
                                          producer_glyph)) {
                                         clean_diffs.emplace_back(cur_code, gname);
                                     }
