@@ -754,11 +754,9 @@ bool pageHasAnnotations(FPDF_PAGE page) {
     return FPDFPage_GetAnnotCount(page) > 0;
 }
 
-// Fail closed on widgets whose normal appearance PDFium cannot read. The
-// qpdf verdict alone is not enough: qpdf drops unresolved references when
-// it enumerates an appearance-state dictionary, so a dangling state entry
-// (a missing /Off form) looks safe in the saved bytes while the live
-// document would crash FPDFPage_Flatten on the null object.
+#ifndef JPDFIUM_HAS_QPDF
+// Fallback fail-closed check for builds without the qpdf verdict below:
+// widgets whose normal appearance PDFium cannot read have a near-empty AP.
 bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     const int count = FPDFPage_GetAnnotCount(page);
     for (int i = 0; i < count; ++i) {
@@ -779,6 +777,7 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     }
     return false;
 }
+#endif
 
 #ifdef JPDFIUM_HAS_QPDF
 namespace {
@@ -838,6 +837,118 @@ bool pageAppearanceSafe(QPDFObjectHandle const& page) {
 
 // PDFium's FPDFPage_Flatten dereferences appearance streams without a null
 // check. One save and qpdf parse yields the safe/unsafe verdict for every page.
+// qpdf's object model drops unresolved references (getKeys/unparse), so a
+// dangling appearance-state entry (a missing object) looks safe above while
+// the live document would crash FPDFPage_Flatten on the null object. The
+// PDFium-saved bytes still carry the reference textually, so scan them:
+// collect defined indirect objects, then require every reference inside an
+// /AP dictionary to be defined. Conservative: any dangling AP reference
+// marks every page unsafe (flatten fails closed).
+bool savedBytesHaveDanglingAppearanceRefs(const std::vector<uint8_t>& bytes) {
+    const std::string text(bytes.begin(), bytes.end());
+    auto parseIntAt = [&](size_t pos, long& value, size_t& end) {
+        value = 0;
+        end = pos;
+        bool any = false;
+        while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) {
+            value = value * 10 + (text[end] - '0');
+            ++end;
+            any = true;
+        }
+        return any;
+    };
+    auto parseRefAt = [&](size_t pos, long& num, long& gen, size_t& end) {
+        if (!parseIntAt(pos, num, end)) return false;
+        size_t p = end;
+        while (p < text.size() && text[p] == ' ') ++p;
+        if (p == end || p >= text.size()) return false;
+        if (!parseIntAt(p, gen, end)) return false;
+        p = end;
+        while (p < text.size() && text[p] == ' ') ++p;
+        if (p == end || p >= text.size() || text[p] != 'R') return false;
+        if (p + 1 < text.size() && std::isalnum(static_cast<unsigned char>(text[p + 1])))
+            return false;
+        end = p + 1;
+        return true;
+    };
+
+    std::set<std::pair<long, long>> defined;
+    for (size_t i = 1; i < text.size(); ++i) {
+        if (text[i - 1] != '\n' || !std::isdigit(static_cast<unsigned char>(text[i]))) continue;
+        long num = 0;
+        long gen = 0;
+        size_t end = 0;
+        size_t p = i;
+        if (!parseIntAt(p, num, p)) continue;
+        size_t q = p;
+        while (q < text.size() && text[q] == ' ') ++q;
+        if (q == p || !parseIntAt(q, gen, end)) continue;
+        if (text.compare(end, 4, " obj") == 0) defined.insert({num, gen});
+    }
+
+    size_t search = 0;
+    while (true) {
+        const size_t ap = text.find("/AP", search);
+        if (ap == std::string::npos) return false;
+        const size_t dictStart = text.find("<<", ap + 3);
+        if (dictStart == std::string::npos) return false;
+        int depth = 0;
+        size_t dictEnd = std::string::npos;
+        bool inString = false;
+        bool escaped = false;
+        for (size_t q = dictStart; q < text.size();) {
+            const char c = text[q];
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == ')') {
+                    inString = false;
+                }
+                ++q;
+                continue;
+            }
+            if (c == '(') {
+                inString = true;
+                ++q;
+                continue;
+            }
+            if (c == '<' && q + 1 < text.size() && text[q + 1] == '<') {
+                ++depth;
+                q += 2;
+                continue;
+            }
+            if (c == '>' && q + 1 < text.size() && text[q + 1] == '>') {
+                q += 2;
+                if (--depth == 0) {
+                    dictEnd = q;
+                    break;
+                }
+                continue;
+            }
+            ++q;
+        }
+        if (dictEnd == std::string::npos) return false;
+        for (size_t q = dictStart; q < dictEnd;) {
+            if (!std::isdigit(static_cast<unsigned char>(text[q]))) {
+                ++q;
+                continue;
+            }
+            long num = 0;
+            long gen = 0;
+            size_t end = q;
+            if (parseRefAt(q, num, gen, end) && end <= dictEnd) {
+                if (!defined.count({num, gen})) return true;
+                q = end;
+            } else {
+                ++q;
+            }
+        }
+        search = dictEnd;
+    }
+}
+
 std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
     std::vector<uint8_t> bytes;
     if (!doc || !saveFpdfBytes(doc, bytes) || bytes.empty()) return std::nullopt;
@@ -850,6 +961,7 @@ std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
         std::vector<bool> safe;
         for (const QPDFObjectHandle& page : pdf.getAllPages())
             safe.push_back(pageAppearanceSafe(page));
+        if (savedBytesHaveDanglingAppearanceRefs(bytes)) std::fill(safe.begin(), safe.end(), false);
         return safe;
     } catch (...) {
         return std::nullopt;
@@ -875,7 +987,7 @@ struct AppearanceGuard {
             computed = true;
         }
         return safe && pageIndex >= 0 && size_t(pageIndex) < safe->size() &&
-               (*safe)[size_t(pageIndex)] && !widgetsHaveMalformedAppearance(page);
+               (*safe)[size_t(pageIndex)];
 #else
         (void)pageIndex;
         return !widgetsHaveMalformedAppearance(page);
