@@ -442,7 +442,7 @@ size_t safePageCount(QPDF& pdf) {
 // every build. This source owns the moved repair string directly, so a large
 // patched document is never duplicated on the truncated-update path.
 class OwnedStringInputSource final : public InputSource {
-  public:
+   public:
     explicit OwnedStringInputSource(std::string&& data)
         : data_(std::move(data)), name_("repair-trunc") {}
 
@@ -453,8 +453,12 @@ class OwnedStringInputSource final : public InputSource {
         }
         return start;
     }
-    std::string const& getName() const override { return name_; }
-    qpdf_offset_t tell() override { return static_cast<qpdf_offset_t>(pos_); }
+    std::string const& getName() const override {
+        return name_;
+    }
+    qpdf_offset_t tell() override {
+        return static_cast<qpdf_offset_t>(pos_);
+    }
     void seek(qpdf_offset_t offset, int whence) override {
         qpdf_offset_t base = 0;
         if (whence == SEEK_CUR) base = static_cast<qpdf_offset_t>(pos_);
@@ -462,7 +466,9 @@ class OwnedStringInputSource final : public InputSource {
         const qpdf_offset_t target = base + offset;
         pos_ = target < 0 ? 0 : static_cast<size_t>(target);
     }
-    void rewind() override { pos_ = 0; }
+    void rewind() override {
+        pos_ = 0;
+    }
     size_t read(char* buffer, size_t length) override {
         const size_t n = std::min(length, data_.size() - pos_);
         if (n) std::memcpy(buffer, data_.data() + pos_, n);
@@ -473,7 +479,7 @@ class OwnedStringInputSource final : public InputSource {
         if (pos_ > 0) --pos_;
     }
 
-  private:
+   private:
     std::string data_;
     size_t pos_ = 0;
     std::string name_;
