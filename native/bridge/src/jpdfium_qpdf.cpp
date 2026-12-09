@@ -3154,7 +3154,6 @@ void scanContentStream(std::string_view data, QPDFObjectHandle const& resources,
                             }
                             if (release) seenStreams.erase(key);
                         }
-                        if (form.isIndirect()) seenStreams.erase({formId, selected});
                     }
                 }
             }
