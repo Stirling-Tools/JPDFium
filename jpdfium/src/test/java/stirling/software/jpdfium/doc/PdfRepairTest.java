@@ -171,7 +171,7 @@ class PdfRepairTest {
             streamBytes = content.getBytes(StandardCharsets.US_ASCII);
             dict = "<< /Length " + streamBytes.length + " >>";
         }
-        java.io.ByteArrayOutputStream pdf = new java.io.ByteArrayOutputStream();
+        ByteArrayOutputStream pdf = new ByteArrayOutputStream();
         pdf.writeBytes("%PDF-1.4\n".getBytes(StandardCharsets.US_ASCII));
         String[] bodies = {
             "<< /Type /Catalog /Pages 2 0 R >>",
