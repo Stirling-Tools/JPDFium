@@ -20,4 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - uses: gradle/actions/wrapper-validation@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0

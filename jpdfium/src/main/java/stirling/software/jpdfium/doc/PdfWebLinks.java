@@ -90,6 +90,9 @@ public final class PdfWebLinks {
      * @param rect    rectangle where the link is placed (page coordinates)
      * @param uri     target URL (e.g. "https://example.com")
      * @return annotation index, or -1 on failure
+     * @throws IllegalArgumentException if {@code uri} is malformed or uses a script/data scheme
+     * @throws stirling.software.jpdfium.exception.JPDFiumException if annotation creation is
+     *     unavailable in a full native runtime
      */
     public static int addLink(MemorySegment rawPage, Rect rect, String uri) {
         return addLink(rawPage, rect, uri, null);
@@ -108,6 +111,9 @@ public final class PdfWebLinks {
      * @param uri             target URL
      * @param builderConsumer optional consumer to customize the link annotation
      * @return annotation index, or -1 on failure
+     * @throws IllegalArgumentException if {@code uri} is malformed or uses a script/data scheme
+     * @throws stirling.software.jpdfium.exception.JPDFiumException if annotation creation is
+     *     unavailable in a full native runtime
      */
     public static int addLink(MemorySegment rawPage, Rect rect, String uri,
             UnaryOperator<PdfAnnotationBuilder> builderConsumer) {

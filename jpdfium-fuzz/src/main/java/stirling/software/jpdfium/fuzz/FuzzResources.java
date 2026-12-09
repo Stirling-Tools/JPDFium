@@ -9,15 +9,25 @@ import stirling.software.jpdfium.panama.PdfiumRuntime;
  */
 final class FuzzResources {
 
-    private static final PdfiumRuntime.LiveResources BASELINE = PdfiumRuntime.liveResources();
+    private static PdfiumRuntime.LiveResources baseline;
 
     private FuzzResources() {}
 
+    /**
+     * Capture the baseline before the first input opens any native resource.
+     * Doing this lazily in {@link #assertNoLeak()} would record the first
+     * input's abandoned handles as the baseline and hide that leak forever.
+     */
+    static void initializeBaseline() {
+        if (baseline == null) baseline = PdfiumRuntime.liveResources();
+    }
+
     static void assertNoLeak() {
+        initializeBaseline();
         PdfiumRuntime.LiveResources live = PdfiumRuntime.liveResources();
-        if (!BASELINE.equals(live)) {
+        if (!baseline.equals(live)) {
             throw new AssertionError(
-                    "fuzz input leaked native resources: baseline=" + BASELINE + " live=" + live);
+                    "fuzz input leaked native resources: baseline=" + baseline + " live=" + live);
         }
     }
 }

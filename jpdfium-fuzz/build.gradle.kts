@@ -153,6 +153,14 @@ registerJazzerTask(
 )
 
 registerJazzerTask(
+    "fuzzPdfStructure",
+    "stirling.software.jpdfium.fuzz.PdfStructureFuzzTarget",
+    pdfCorpus,
+    pdfSeedDir,
+    pdfCorpusDir
+)
+
+registerJazzerTask(
     "fuzzImage",
     "stirling.software.jpdfium.fuzz.ImageFuzzTarget",
     imageCorpus,

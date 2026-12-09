@@ -846,6 +846,11 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
         QPDF q;
         q.processMemoryFile("redacted-structure.pdf", reinterpret_cast<const char*>(bytes.data()),
                             bytes.size());
+        // Corrupt content streams can survive qpdf's reader and then make PDFium
+        // dereference a malformed object on reopen. This stage rewrites a
+        // security-sensitive structure tree, so fail closed instead of writing
+        // bytes that the next parser cannot safely consume.
+        if (q.anyWarnings()) return false;
         QPDFObjectHandle treeRoot = q.getRoot().getKey("/StructTreeRoot");
         if (!treeRoot.isDictionary() || !treeRoot.getKey("/ParentTree").isDictionary()) return true;
         QPDFNumberTreeObjectHelper parentTree(treeRoot.getKey("/ParentTree"), q);
@@ -876,6 +881,9 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
             jpdfium_qpdf_internal::WriterLock lock{-1};
             writer.write();
         }
+        // Warnings can be raised while serializing, after the input check.
+        // Never publish a rewritten tree that qpdf itself flagged.
+        if (q.anyWarnings()) return false;
         std::shared_ptr<Buffer> out = writer.getBufferSharedPointer();
         if (!out || out->getSize() == 0) return false;
         bytes.assign(out->getBuffer(), out->getBuffer() + out->getSize());

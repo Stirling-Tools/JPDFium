@@ -1,0 +1,100 @@
+name: ClusterFuzzLite
+
+# Code-change fuzzing runs the libFuzzer targets on PRs that touch the native
+# bridge. The scheduled batch job runs longer without persisting a corpus.
+on:
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'jpdfium/src/test/resources/pdfs/**'
+      - '.clusterfuzzlite/**'
+      - '.github/workflows/cifuzz.yml'
+  schedule:
+    - cron: '0 5 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: clusterfuzzlite-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  code-change:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build fuzzers
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: c++
+          sanitizer: address
+      # Run the ClusterFuzzLite-built binaries directly. The hosted
+      # run_fuzzers container's corpus download currently fails with a GitHub
+      # API 401 even with actions:read and a fresh token; the build check above
+      # still validates the ClusterFuzzLite integration, and this step keeps
+      # the actual fuzzing deterministic.
+      - name: Run fuzzers
+        env:
+          ASAN_OPTIONS: detect_container_overflow=0
+          LSAN_OPTIONS: suppressions=native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
+        run: |
+          set -euo pipefail
+          SEED_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$SEED_ROOT"' EXIT
+          for binary in build-out/jpdfium_*_fuzz; do
+            [ -x "$binary" ] || continue
+            echo "== $binary =="
+            name="$(basename "$binary")"
+            corpus=()
+            seed_zip="build-out/${name}_seed_corpus.zip"
+            if [ -f "$seed_zip" ]; then
+              mkdir -p "$SEED_ROOT/$name"
+              unzip -q -o "$seed_zip" -d "$SEED_ROOT/$name"
+              corpus=("$SEED_ROOT/$name")
+            fi
+            "$binary" -max_total_time=30 -max_len=1048576 -timeout=180 \
+              -ignore_timeouts=1 -rss_limit_mb=4096 -print_final_stats=1 \
+              "${corpus[@]}"
+          done
+
+  batch:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build fuzzers
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: c++
+          sanitizer: address
+      - name: Run fuzzers
+        env:
+          ASAN_OPTIONS: detect_container_overflow=0
+          LSAN_OPTIONS: suppressions=native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
+        run: |
+          set -euo pipefail
+          SEED_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$SEED_ROOT"' EXIT
+          for binary in build-out/jpdfium_*_fuzz; do
+            [ -x "$binary" ] || continue
+            echo "== $binary =="
+            name="$(basename "$binary")"
+            corpus=()
+            seed_zip="build-out/${name}_seed_corpus.zip"
+            if [ -f "$seed_zip" ]; then
+              mkdir -p "$SEED_ROOT/$name"
+              unzip -q -o "$seed_zip" -d "$SEED_ROOT/$name"
+              corpus=("$SEED_ROOT/$name")
+            fi
+            "$binary" -max_total_time=120 -max_len=1048576 -timeout=180 \
+              -ignore_timeouts=1 -rss_limit_mb=4096 -print_final_stats=1 \
+              "${corpus[@]}"
+          done

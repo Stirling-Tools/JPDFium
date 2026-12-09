@@ -52,6 +52,12 @@ reviews:
         Check target-scoped flags, exported ABI, reproducibility, sanitizer
         instrumentation, dependency compatibility, and portable CPU targets. Do
         not trade semantic correctness for blanket optimization flags.
+    - path: "native/bridge/fuzz/**"
+      instructions: >-
+        Enforce bounded inputs, real-bridge coverage, deterministic framing,
+        output ownership/freeing, ASan/UBSan compatibility, and a seed corpus.
+        Every new feature that accepts PDF bytes or mutates documents must add
+        or extend a target here.
 
 knowledge_base:
   code_guidelines:

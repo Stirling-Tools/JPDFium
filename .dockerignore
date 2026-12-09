@@ -1,0 +1,13 @@
+.git
+.github
+jpdfium/build
+jpdfium/target
+native/pdfium
+native/pdfium-src
+native/rust/target
+**/build
+**/target
+*.log
+
+/build-*
+/build-fuzz/

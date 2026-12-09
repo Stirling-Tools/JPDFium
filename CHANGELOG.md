@@ -27,6 +27,10 @@ publishing workflows, not library releases, so they are not listed here.
 - `NativeLoader.loadedDirectory()`, `loadPrepared(Path, Path)` and
   `libraryFileName(String)` for loading a prepared copy of the natives.
 
+- ClusterFuzzLite code-change and batch fuzzing, with dedicated libFuzzer
+  targets for document split/merge/crop/sanitize and redaction/metadata
+  handling. New untrusted-input features must extend this suite.
+
 - The Linux bridge is compiled with `-fno-gnu-unique` under GCC, so each
   loaded copy keeps its own template statics.
 
@@ -233,6 +237,40 @@ publishing workflows, not library releases, so they are not listed here.
 - QPDF rewrites now write an end-of-line marker before every `endstream`, as
   ISO 19005 (PDF/A) 6.1.7.1-2 requires. Recompressed content and regenerated
   font streams no longer make a conformant PDF/A document fail validation.
+- On the full native bridge (pugixml, QPDF, PCRE2), XMP and `/Info` pattern
+  redaction now actually rewrites the document when words or PII patterns are
+  configured; configured metadata keys are stripped from `/Info` separately.
+  Stub builds still return success with zero fields. The native `jpdfium_xmp_redact_patterns` entry point
+  was an empty stub that returned success with zero redacted fields, so
+  `redactMetadata(true)` alone silently left author, title, subject and XMP
+  values in place. The implementation now
+  compiles the requested patterns with PCRE2, blanks matching XML attributes and
+  text nodes plus matching `/Info` strings, reloads the document, and refreshes
+  the Java handle. A regression test checks the saved bytes and the `/Info`
+  lookup. Metadata redaction rewrites the document, so existing PDF signatures
+  are invalidated; signatures are not preserved.
+
+- `PdfAnnotationBuilder` no longer returns annotation index `0` when
+  `FPDFPage_CreateAnnot` is unavailable in a full native runtime; it throws
+  instead of silently dropping the annotation. Stub builds keep returning `0`.
+  Link targets allow only `http`, `https`, `mailto`, `tel`, and scheme-less
+  relative links; `javascript:`, `vbscript:`, `data:`, `file:`, `jar:`, and
+  custom schemes are rejected.
+
+- Prebuilt PDFium tarballs are verified against a checked-in
+  `native/pdfium-checksums.txt` manifest before extraction. The prebuild
+  workflow now generates and uploads `SHA256SUMS`, and pin bumps update the
+  manifest. Experimental V8/XFA archives fall back to the release
+  `SHA256SUMS` when absent from the checked-in manifest, but only after
+  successful `gh attestation verify`; without `gh` they are rejected
+  regardless of `JPDFIUM_REQUIRE_ATTESTATION`. Build provenance is verified
+  when `gh` is available; without it, verification is skipped only for
+  archives already covered by the committed checksum manifest, unless
+  `JPDFIUM_REQUIRE_ATTESTATION=1`, which makes the download fail instead.
+
+- The C/C++ CodeQL job in `codeql.yml` now builds the real bridge instead of
+  the stub, and the PR corpus workflow runs the security-critical redaction and
+  annotation integration tests against the real bridge.
 
 - The bundled `JPDFiumCompactCmyk.icc` fallback is now generated only from the
   CC0 `CGATS001Compat-v2-micro.icc` measurements. Its B2A table inverts the same

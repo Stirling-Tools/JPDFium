@@ -27,6 +27,7 @@ public final class PdfRenderFuzzTarget {
     private PdfRenderFuzzTarget() {}
 
     public static void fuzzerTestOneInput(byte[] data) {
+        FuzzResources.initializeBaseline();
         if (data.length < 8) {
             return;
         }

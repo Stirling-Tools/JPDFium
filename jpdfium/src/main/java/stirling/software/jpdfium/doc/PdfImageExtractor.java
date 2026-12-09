@@ -64,6 +64,7 @@ public final class PdfImageExtractor {
 
     /** @deprecated the document handle is unused; use {@link #stats(MemorySegment)}. */
     @Deprecated(since = "1.3.3", forRemoval = true)
+    @SuppressWarnings("unused")
     public static ImageStats stats(MemorySegment rawDoc, MemorySegment rawPage) {
         return stats(rawPage);
     }

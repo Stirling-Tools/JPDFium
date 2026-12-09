@@ -1272,7 +1272,13 @@ int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, flo
     FPDFPage_CloseAnnot(annot);
 
     // Saving with uncommitted marks would ship intact text under red marks.
-    if (pw->core) pw->core->unappliedRedactMarksCount++;
+    if (pw->core) {
+        pw->core->unappliedRedactMarksCount++;
+        // An XMP snapshot taken before this mark must not be committed over
+        // the page edit. The metadata revision doubles as a document-wide
+        // mutation token for the snapshot/commit pair.
+        ++pw->core->metadataRevision;
+    }
     return JPDFIUM_OK;
 }
 

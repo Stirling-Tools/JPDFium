@@ -45,6 +45,7 @@ public final class PdfSplit {
     private PdfSplit() {}
 
     /** Operation counters for split source reuse (reset per test/benchmark). */
+    @SuppressWarnings("deprecation")
     public static final SplitCounters COUNTERS = new SplitCounters();
 
     /** Mutable counters; reset via {@link #resetCounters}. */
@@ -141,6 +142,7 @@ public final class PdfSplit {
                 for (int[] range : ranges) {
                     fallback.add(extractPageRange(doc, range[0], range[1], options));
                 }
+                requireCompleteSplit(fallback, ranges);
                 return fallback;
             }
             List<PdfDocument> results = new ArrayList<>(ranges.size());
@@ -183,6 +185,7 @@ public final class PdfSplit {
                     }
                     results.add(extractPageRange(doc, range[0], range[1], options));
                 }
+                requireCompleteSplit(results, ranges);
                 return results;
             } catch (RuntimeException e) {
                 closeAll(results);
@@ -195,7 +198,26 @@ public final class PdfSplit {
         for (int[] range : ranges) {
             results.add(extractPageRange(doc, range[0], range[1], options));
         }
+        requireCompleteSplit(results, ranges);
         return results;
+    }
+
+    /** Reject a split that silently dropped pages (malformed page trees, qpdf skip). */
+    private static void requireCompleteSplit(List<PdfDocument> parts, List<int[]> ranges) {
+        int expected = 0;
+        for (int[] range : ranges) expected += range[1] - range[0] + 1;
+        int actual = 0;
+        try {
+            for (PdfDocument part : parts) actual += part.pageCount();
+        } catch (RuntimeException e) {
+            closeAll(parts);
+            throw e;
+        }
+        if (actual != expected) {
+            closeAll(parts);
+            throw new JPDFiumException(
+                    "split produced " + actual + " pages, expected " + expected);
+        }
     }
 
     /**
