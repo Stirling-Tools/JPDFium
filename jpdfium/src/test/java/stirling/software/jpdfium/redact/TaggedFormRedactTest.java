@@ -30,6 +30,8 @@ import org.apache.pdfbox.pdmodel.documentinterchange.markedcontent.PDPropertyLis
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
@@ -63,6 +65,17 @@ class TaggedFormRedactTest {
         assertNoStreamHoldsSecret(Files.readAllBytes(target));
     }
 
+    @Test
+    void outlineLinkIntoTheTreeDoesNotKeepTheFormAlive() throws Exception {
+        byte[] out;
+        try (RedactionSession session = RedactionSession.open(formTaggedPdf(true))) {
+            session.markRegion(0, Rect.of(60f, 662f, 300f, 24f), 0xFF000000);
+            session.commitAll();
+            out = session.saveBytes();
+        }
+        assertNoStreamHoldsSecret(out);
+    }
+
     private static void assertNoStreamHoldsSecret(byte[] out) throws IOException {
         try (PDDocument doc = Loader.loadPDF(out)) {
             for (COSObjectKey key : new ArrayList<>(doc.getDocument().getXrefTable().keySet())) {
@@ -77,6 +90,10 @@ class TaggedFormRedactTest {
     }
 
     private static byte[] formTaggedPdf() throws IOException {
+        return formTaggedPdf(false);
+    }
+
+    private static byte[] formTaggedPdf(boolean outlineToElement) throws IOException {
         try (PDDocument doc = new PDDocument()) {
             PDPage page = new PDPage(PDRectangle.LETTER);
             doc.addPage(page);
@@ -125,6 +142,14 @@ class TaggedFormRedactTest {
             parentTree.getCOSObject().setItem(COSName.NUMS, nums);
             root.setParentTree(parentTree);
             root.getCOSObject().setInt(COSName.getPDFName("ParentTreeNextKey"), 2);
+            if (outlineToElement) {
+                PDDocumentOutline outline = new PDDocumentOutline();
+                PDOutlineItem item = new PDOutlineItem();
+                item.setTitle("Paragraph");
+                item.getCOSObject().setItem(COSName.getPDFName("SE"), p);
+                outline.addLast(item);
+                doc.getDocumentCatalog().setDocumentOutline(outline);
+            }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             doc.save(out);
             return out.toByteArray();

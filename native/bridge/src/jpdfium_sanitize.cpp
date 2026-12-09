@@ -897,12 +897,31 @@ bool dropUnusedFormKids(QPDFObjectHandle treeRoot, const std::set<QPDFObjGen>& u
     return changed;
 }
 
+// Marks the tree root and its elements so outside links into the tree (an
+// outline /SE, say) stop there instead of making every /Stm look used.
+void markStructureNodes(QPDFObjectHandle treeRoot, std::set<QPDFObjGen>& reached) {
+    std::vector<QPDFObjectHandle> pending{std::move(treeRoot)};
+    while (!pending.empty()) {
+        QPDFObjectHandle node = std::move(pending.back());
+        pending.pop_back();
+        if (!node.isDictionary()) continue;
+        if (node.isIndirect() && !reached.insert(node.getObjGen()).second) continue;
+        QPDFObjectHandle kids = node.getKey("/K");
+        std::vector<QPDFObjectHandle> items =
+            kids.isArray() ? kids.getArrayAsVector() : std::vector<QPDFObjectHandle>{kids};
+        for (const QPDFObjectHandle& kid : items) {
+            if (kid.isDictionary() && kid.hasKey("/S")) pending.push_back(kid);
+        }
+    }
+}
+
 bool dropUnusedStructureForms(QPDF& q) {
     QPDFObjectHandle root = q.getRoot();
     QPDFObjectHandle treeRoot = root.getKey("/StructTreeRoot");
     if (!treeRoot.isDictionary()) return false;
     std::set<QPDFObjGen> used;
     used.insert(root.getObjGen());
+    markStructureNodes(treeRoot, used);
     for (const std::string& key : root.getKeys()) {
         if (key != "/StructTreeRoot") markReachable(root.getKey(key), used);
     }
@@ -922,10 +941,11 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
         QPDF q;
         q.processMemoryFile("redacted-structure.pdf", reinterpret_cast<const char*>(bytes.data()),
                             bytes.size());
-        if (!core.redactedMcids.empty() || !core.coverTags.empty()) {
-            QPDFObjectHandle treeRoot = q.getRoot().getKey("/StructTreeRoot");
-            if (!treeRoot.isDictionary() || !treeRoot.getKey("/ParentTree").isDictionary())
-                return true;
+        bool changed = false;
+        QPDFObjectHandle treeRoot = q.getRoot().getKey("/StructTreeRoot");
+        if ((!core.redactedMcids.empty() || !core.coverTags.empty()) && treeRoot.isDictionary() &&
+            treeRoot.getKey("/ParentTree").isDictionary()) {
+            changed = true;
             QPDFNumberTreeObjectHelper parentTree(treeRoot.getKey("/ParentTree"), q);
             std::set<QPDFObjGen> visited;
             for (QPDFObjectHandle page : q.getAllPages()) {
@@ -951,7 +971,8 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
                 }
             }
         }
-        if (core.formContentRedacted) dropUnusedStructureForms(q);
+        if (core.formContentRedacted && dropUnusedStructureForms(q)) changed = true;
+        if (!changed) return true;  // nothing to rewrite; keep PDFium's bytes
         QPDFWriter writer(q);
         writer.setOutputMemory();
         {
