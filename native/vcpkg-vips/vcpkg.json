@@ -38,8 +38,7 @@
       "features": [
         "aom",
         "jpeg",
-        "openjpeg",
-        "header-compression"
+        "openjpeg"
       ]
     },
     "libjxl",
