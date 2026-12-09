@@ -453,6 +453,12 @@ JPDFIUM_EXPORT int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len
 JPDFIUM_EXPORT int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len,
                                           const char* utf8_text, float font_size, char** json);
 
+// Packed shaping output for the Rust HarfBuzz backend. Only defined when the
+// bridge is built with JPDFIUM_HAS_RUST_HARFBUZZ.
+JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64_t font_len,
+                                                 const char* utf8_text, float font_size, void** out,
+                                                 int32_t* count);
+
 // Fix /ToUnicode CMap for all fonts on a page using the font's internal cmap table.
 // This is the most critical step for reliable auto-redact: wrong ToUnicode -> wrong text
 // extraction -> patterns miss -> redact silently fails.

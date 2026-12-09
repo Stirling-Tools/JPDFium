@@ -59,12 +59,15 @@
 #include <qpdf/QUtil.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
+#include "jpdfium_rust.h"
 #include FT_FREETYPE_H
 #include FT_ADVANCES_H
 #include FT_FONT_FORMATS_H
 #include FT_TRUETYPE_TABLES_H
+#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
 #include <hb-subset.h>
 #include <hb.h>
+#endif
 
 namespace {
 
@@ -1727,6 +1730,32 @@ bool loadProgram(FT_Library lib, std::span<const uint8_t> data, FontProgram& p) 
 }
 
 std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs) {
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    std::vector<uint32_t> gids;
+    gids.reserve(glyphs.size());
+    for (FT_UInt g : glyphs) gids.push_back(static_cast<uint32_t>(g));
+    std::vector<uint32_t> unicodes;
+    FT_UInt gid = 0;
+    if (!FT_Select_Charmap(p.face, FT_ENCODING_UNICODE)) {
+        for (FT_ULong u = FT_Get_First_Char(p.face, &gid); gid;
+             u = FT_Get_Next_Char(p.face, u, &gid)) {
+            if (glyphs.contains(gid)) unicodes.push_back(static_cast<uint32_t>(u));
+        }
+    }
+    RustBuffer subset;
+    int64_t outLen = 0;
+    int rc = jpdfium_rust_font_subset_glyphs(
+        reinterpret_cast<const uint8_t*>(p.bytes.data()), static_cast<int64_t>(p.bytes.size()),
+        gids.data(), static_cast<int32_t>(gids.size()), unicodes.data(),
+        static_cast<int32_t>(unicodes.size()), &subset.ptr, &outLen);
+    std::string out;
+    if (rc == JPDFIUM_OK && subset.ptr && outLen > 0) {
+        out.assign(reinterpret_cast<const char*>(subset.ptr), static_cast<size_t>(outLen));
+    }
+    // An empty result makes the caller keep the original program, which is
+    // the required fallback for bare CFF/Type1 fonts skera cannot parse.
+    return out;
+#else
     if (p.bytes.size() > std::numeric_limits<unsigned int>::max()) return {};
     hb_blob_t* blob = hb_blob_create(p.bytes.data(), static_cast<unsigned int>(p.bytes.size()),
                                      HB_MEMORY_MODE_READONLY, nullptr, nullptr);
@@ -1755,6 +1784,7 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
     }
     hb_face_destroy(face);
     return out;
+#endif
 }
 
 QPDFObjectHandle makeProgramStream(QPDF& qpdf, FontProgram const& p, ProgramKind kind, bool cid,

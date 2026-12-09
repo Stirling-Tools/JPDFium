@@ -35,6 +35,7 @@
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_rust.h"
 
 // PCRE2 JIT Pattern Engine
 
@@ -386,8 +387,10 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
 
 #include <fpdf_edit.h>
 #include <fpdf_text.h>
+#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
 #include <hb-subset.h>
 #include <hb.h>
+#endif
 
 #include <set>
 
@@ -537,8 +540,27 @@ int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len, const int32_t
     }
 }
 
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+// Backend-specific packed entry point. Only exported when the Rust shaping
+// backend is selected, so Java falls back to the system HarfBuzz JSON path in
+// a system build even though the Rust static library is linked.
+JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64_t font_len,
+                                                 const char* utf8_text, float font_size, void** out,
+                                                 int32_t* count) {
+    return jpdfium_rust_text_shape_packed(font_data, font_len, utf8_text, font_size,
+                                          reinterpret_cast<jpdfium_shaped_glyph**>(out), count);
+}
+#endif
+
 int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const char* utf8_text,
                            float font_size, char** json) {
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    if (!json) return JPDFIUM_ERR_INVALID;
+    char* out = jpdfium_rust_text_shape(font_data, font_len, utf8_text, font_size);
+    if (!out) return JPDFIUM_ERR_INVALID;
+    *json = out;
+    return JPDFIUM_OK;
+#else
     try {
         // 26.6 scale: reject sizes whose scaled value overflows the int cast.
         if (!font_data || font_len <= 0 || !utf8_text || !json || !std::isfinite(font_size) ||
@@ -589,6 +611,7 @@ int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const cha
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
+#endif
 }
 
 int32_t jpdfium_font_fix_tounicode(int64_t doc, int32_t page_index, int32_t* fonts_fixed) {
@@ -653,6 +676,10 @@ int32_t jpdfium_font_normalize_page(int64_t doc, int32_t page_index, char** json
 int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const uint32_t* codepoints,
                             int32_t num_codepoints, int32_t retain_gids, uint8_t** out_data,
                             int64_t* out_len) {
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    return jpdfium_rust_font_subset(font_data, font_len, codepoints, num_codepoints, retain_gids,
+                                    out_data, out_len);
+#else
     try {
         if (!font_data || font_len <= 0 || !codepoints || num_codepoints <= 0 || !out_data ||
             !out_len) {
@@ -719,6 +746,7 @@ int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const ui
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
+#endif
 }
 
 #else  // !FREETYPE || !HARFBUZZ
@@ -764,9 +792,11 @@ int32_t jpdfium_font_subset(const uint8_t*, int64_t, const uint32_t*, int32_t, i
 
 #if defined(JPDFIUM_HAS_HARFBUZZ) && defined(JPDFIUM_HAS_ICU)
 
+#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
 #include <hb.h>
 #include <unicode/ubidi.h>
 #include <unicode/unistr.h>
+#endif
 
 int32_t jpdfium_redact_glyph_aware(int64_t page, const char** words, int32_t word_count,
                                    uint32_t argb, float padding, uint32_t flags,

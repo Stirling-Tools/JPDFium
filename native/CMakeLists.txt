@@ -485,6 +485,11 @@ if(JPDFIUM_USE_PDFIUM)
             target_link_libraries(jpdfium PRIVATE synchronization)
         endif()
     endif()
+    # The Rust archive is linked via -force_load/--whole-archive or
+    # /WHOLEARCHIVE, which CMake does not treat as a file dependency. Without
+    # this, changing the Rust code can leave a stale libjpdfium that still has
+    # the previous staticlib baked in.
+    set_property(TARGET jpdfium APPEND PROPERTY LINK_DEPENDS "${RUST_LIB}")
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_RUST)
     message(STATUS "Rust integration: lopdf + zopfli + oxipng + fast_image_resize")
     message(STATUS "  Rust lib: ${RUST_LIB}")
@@ -528,15 +533,25 @@ if(JPDFIUM_USE_PDFIUM)
     endif()
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_FREETYPE)
 
-    # HarfBuzz - text shaping + hb-subset for font subsetting
-    if(JPDFIUM_SINGLE_LIBRARY)
+    # HarfBuzz - text shaping + hb-subset for font subsetting.
+    # `rust` swaps those calls for harfrust (shaping) and skera (subsetting),
+    # both pure Rust, dropping the static libharfbuzz/libharfbuzz-subset link
+    # on macOS/Linux and the two DLLs on Windows. Kept selectable for A/B.
+    set(JPDFIUM_HARFBUZZ_BACKEND "system" CACHE STRING
+        "HarfBuzz backend: system (libharfbuzz) or rust (harfrust + skera)")
+    set_property(CACHE JPDFIUM_HARFBUZZ_BACKEND PROPERTY STRINGS system rust)
+    if(JPDFIUM_HARFBUZZ_BACKEND STREQUAL "rust")
+        target_compile_definitions(jpdfium PRIVATE
+            JPDFIUM_HAS_HARFBUZZ JPDFIUM_HAS_RUST_HARFBUZZ)
+    elseif(JPDFIUM_SINGLE_LIBRARY)
         pkg_check_modules(HARFBUZZ REQUIRED harfbuzz harfbuzz-subset)
         target_include_directories(jpdfium PRIVATE ${HARFBUZZ_INCLUDE_DIRS})
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
     else()
         pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz harfbuzz-subset)
         target_link_libraries(jpdfium PRIVATE PkgConfig::HARFBUZZ)
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
     endif()
-    target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
 
     # ICU4C - Unicode normalization, BiDi, sentence segmentation. All of those
     # live in libicuuc: the bridge references u_init, u_setDataDirectory and the

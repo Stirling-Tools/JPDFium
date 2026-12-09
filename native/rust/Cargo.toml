@@ -30,3 +30,12 @@ opt-level = 3
 [profile.release.package.zopfli]
 opt-level = 3
 
+# Shaping and subsetting are latency-sensitive in redaction and font
+# embedding. harfrust at 3 restores the shaping loop speed; skera at 2 gets
+# nearly all of its serialization speed for ~17 KB less compressed code.
+[profile.release.package.harfrust]
+opt-level = 3
+
+[profile.release.package.skera]
+opt-level = 2
+
