@@ -42,6 +42,9 @@ jobs:
       # though the harness closed every page and document. Suppress PDFium's own
       # frames; a leak in jpdfium_* still has jpdfium frames and is reported.
       LSAN_OPTIONS: suppressions=native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
+      # UBSan defaults to recover; make every sanitizer report fail the job,
+      # including the feature-target loops.
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     defaults:
       run:
         shell: bash
@@ -60,6 +63,11 @@ jobs:
           # -fsanitize=fuzzer can't link and the "fuzzing" would be a lie.
           clang --version
 
+      - name: Build qpdf 12 for the bridge
+        run: |
+          sudo apt-get install -y libjpeg-dev zlib1g-dev
+          bash native/build-qpdf-native-crypto.sh
+
       - name: Fetch prebuilt PDFium
         run: bash native/fetch-prebuilt-pdfium.sh linux-x64
 
@@ -73,9 +81,10 @@ jobs:
             -DJPDFIUM_USE_PDFIUM=ON \
             -DPDFIUM_DIR="$GITHUB_WORKSPACE/native/pdfium" \
             -DJPDFIUM_BUILD_FUZZERS=ON \
+            -DJPDFIUM_BUILD_TESTS=OFF \
             -DJPDFIUM_SANITIZE=address,undefined \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build native/build-fuzz --parallel --target jpdfium_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz
+          cmake --build native/build-fuzz --parallel --target jpdfium_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz
           test -x native/build-fuzz/jpdfium_fuzz || {
             echo "ERROR: jpdfium_fuzz binary was not produced"
             exit 1
@@ -100,6 +109,14 @@ jobs:
             echo "ERROR: jpdfium_filter_fuzz binary was not produced"
             exit 1
           }
+          test -x native/build-fuzz/jpdfium_document_ops_fuzz || {
+            echo "ERROR: jpdfium_document_ops_fuzz binary was not produced"
+            exit 1
+          }
+          test -x native/build-fuzz/jpdfium_redact_fuzz || {
+            echo "ERROR: jpdfium_redact_fuzz binary was not produced"
+            exit 1
+          }
 
       - name: Restore libFuzzer corpus
         uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
@@ -111,6 +128,8 @@ jobs:
             native/build-fuzz/font-corpus
             native/build-fuzz/stream-corpus
             native/build-fuzz/filter-corpus
+            native/build-fuzz/document-ops-corpus
+            native/build-fuzz/redact-corpus
           key: libfuzzer-${{ runner.os }}-${{ hashFiles('native/bridge/fuzz/**', 'native/pdfium.version') }}-${{ github.run_id }}
           restore-keys: |
             libfuzzer-${{ runner.os }}-${{ hashFiles('native/bridge/fuzz/**', 'native/pdfium.version') }}-
@@ -121,6 +140,7 @@ jobs:
           mkdir -p native/build-fuzz/lifecycle-corpus native/build-fuzz/codec-corpus
           mkdir -p native/build-fuzz/font-corpus native/build-fuzz/stream-corpus
           mkdir -p native/build-fuzz/filter-corpus
+          mkdir -p native/build-fuzz/document-ops-corpus native/build-fuzz/redact-corpus
           # One valid seed per simple filter: A85, ASCIIHex, RunLength, Flate.
           printf '\00087cURD]~>' > native/build-fuzz/filter-corpus/ascii85.seed
           printf '\0064142>' > native/build-fuzz/filter-corpus/asciihex.seed
@@ -141,12 +161,17 @@ jobs:
           find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 \
             | sort -z \
             | xargs -0 -I{} cp {} native/build-fuzz/corpus/
+          cp native/bridge/fuzz/regressions/*.pdf native/build-fuzz/corpus/ 2>/dev/null || true
           COUNT="$(find native/build-fuzz/corpus -maxdepth 1 -type f | wc -l | tr -d ' ')"
           echo "seeded $COUNT PDFs"
           [ "$COUNT" -gt 0 ] || {
             echo "ERROR: no seed PDFs found - fuzzing from an empty corpus is a no-op"
             exit 1
           }
+          # Feature targets consume the same real PDF seeds; separate corpus
+          # directories keep their coverage and crash artifacts independent.
+          cp -a native/build-fuzz/corpus/. native/build-fuzz/document-ops-corpus/
+          cp -a native/build-fuzz/corpus/. native/build-fuzz/redact-corpus/
 
           # The lifecycle harness needs JPLF-framed seeds
           # (magic "JPLF" + u32LE pdf length + pdf bytes + opcode tail), not bare
@@ -265,6 +290,21 @@ jobs:
             exit 1
           fi
           tail -n 5 /tmp/filter-smoke.log
+          for feature in document-ops redact; do
+            case "$feature" in
+              document-ops) target=jpdfium_document_ops_fuzz ;;
+              redact) target=jpdfium_redact_fuzz ;;
+            esac
+            corpus="native/build-fuzz/${feature}-corpus"
+            if ! "native/build-fuzz/$target" -runs=1 -print_final_stats=1 \
+                  "$corpus" > "/tmp/${feature}-smoke.log" 2>&1; then
+              echo "::error::$feature fuzzer failed (see log below)"
+              tail -n 40 "/tmp/${feature}-smoke.log"
+              echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+              exit 1
+            fi
+            tail -n 5 "/tmp/${feature}-smoke.log"
+          done
 
       - name: Run fuzzer
         env:
@@ -342,6 +382,24 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/filter-corpus
+          for feature in document-ops redact; do
+            case "$feature" in
+              document-ops) target=jpdfium_document_ops_fuzz ;;
+              redact) target=jpdfium_redact_fuzz ;;
+            esac
+            corpus="native/build-fuzz/${feature}-corpus"
+            "native/build-fuzz/$target" \
+              -max_total_time="$DURATION" \
+              -max_len=4194304 \
+              -timeout=90 \
+              -ignore_timeouts=$IGNORE_TIMEOUTS \
+              -use_value_profile=1 \
+              -dict=native/bridge/fuzz/pdf.dict \
+              -rss_limit_mb=4096 \
+              -print_final_stats=1 \
+              -artifact_prefix=native/build-fuzz/artifacts/ \
+              "$corpus"
+          done
 
       - name: Upload crash artifacts
         if: failure()
@@ -351,6 +409,8 @@ jobs:
           path: |
             native/build-fuzz/artifacts/
             native/build-fuzz/corpus/
+            native/build-fuzz/document-ops-corpus/
+            native/build-fuzz/redact-corpus/
           if-no-files-found: warn
 
   # Jazzer coverage for the Java surface: PDF open/render/metadata and the
@@ -396,7 +456,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build pkg-config clang lld \
             libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev \
-            libqpdf-dev libpugixml-dev libunibreak-dev
+            libqpdf-dev libpugixml-dev libunibreak-dev libjpeg-dev zlib1g-dev
+
+      - name: Build qpdf 12 for the bridge
+        run: bash native/build-qpdf-native-crypto.sh
 
       - name: Fetch prebuilt PDFium
         run: bash native/fetch-prebuilt-pdfium.sh linux-x64
@@ -417,6 +480,7 @@ jobs:
           fi
           ./gradlew :jpdfium-fuzz:fuzzPdf :jpdfium-fuzz:fuzzPdfText \
             :jpdfium-fuzz:fuzzPdfRender :jpdfium-fuzz:fuzzPdfEdit \
+            :jpdfium-fuzz:fuzzPdfStructure \
             :jpdfium-fuzz:fuzzImage :jpdfium-fuzz:fuzzImageEncode \
             :jpdfium-fuzz:fuzzImageFrames \
             -Pjpdfium.testNatives=linux-x64 \

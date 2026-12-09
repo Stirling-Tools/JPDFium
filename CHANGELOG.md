@@ -27,6 +27,10 @@ publishing workflows, not library releases, so they are not listed here.
 - `NativeLoader.loadedDirectory()`, `loadPrepared(Path, Path)` and
   `libraryFileName(String)` for loading a prepared copy of the natives.
 
+- ClusterFuzzLite code-change and batch fuzzing, with dedicated libFuzzer
+  targets for document split/merge/crop/sanitize and redaction/metadata
+  handling. New untrusted-input features must extend this suite.
+
 - The Linux bridge is compiled with `-fno-gnu-unique` under GCC, so each
   loaded copy keeps its own template statics.
 
@@ -243,13 +247,15 @@ publishing workflows, not library releases, so they are not listed here.
   compiles the requested patterns with PCRE2, blanks matching XML attributes and
   text nodes plus matching `/Info` strings, reloads the document, and refreshes
   the Java handle. A regression test checks the saved bytes and the `/Info`
-  lookup.
+  lookup. Metadata redaction rewrites the document, so existing PDF signatures
+  are invalidated; signatures are not preserved.
 
 - `PdfAnnotationBuilder` no longer returns annotation index `0` when
   `FPDFPage_CreateAnnot` is unavailable in a full native runtime; it throws
-  instead of silently dropping the annotation. Stub builds keep returning `0`. Link targets with `javascript:`, `vbscript:` or `data:`
-  schemes are rejected. `uri(...)` rejects `javascript:`, `vbscript:` and `data:`
-  targets while retaining normal links.
+  instead of silently dropping the annotation. Stub builds keep returning `0`.
+  Link targets allow only `http`, `https`, `mailto`, `tel`, and scheme-less
+  relative links; `javascript:`, `vbscript:`, `data:`, `file:`, `jar:`, and
+  custom schemes are rejected.
 
 - Prebuilt PDFium tarballs are verified against a checked-in
   `native/pdfium-checksums.txt` manifest before extraction. The prebuild

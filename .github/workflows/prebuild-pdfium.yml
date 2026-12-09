@@ -380,11 +380,21 @@ jobs:
             # checksum-verified consumers.
             mkdir -p existing
             gh release download "$TAG" --pattern 'pdfium-*.tar.gz' --dir existing --clobber
+            # A forced rerun must not promote a release that is missing a
+            # required platform archive: the manifest would become incomplete
+            # and downstream Windows/static consumers would fail later.
+            for p in linux-x64 linux-arm64 darwin-x64 darwin-arm64 windows-x64 windows-arm64; do
+              test -f "existing/pdfium-$p.tar.gz" \
+                || { echo "::error::existing release $TAG is missing pdfium-$p.tar.gz"; exit 1; }
+              test -f "existing/pdfium-$p-static.tar.gz" \
+                || { echo "::error::existing release $TAG is missing pdfium-$p-static.tar.gz"; exit 1; }
+            done
             # Verify the published bytes against GitHub's attestation store,
             # not against rebuilt archives. This also recovers a run that was
             # interrupted before provenance.intoto.jsonl was attached.
             for archive in existing/pdfium-*.tar.gz; do
-              if ! gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+              if ! gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+                  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/prebuild-pdfium.yml" >/dev/null; then
                 echo "::error::existing release $TAG has no verifiable provenance for $archive; publish a new tag"
                 exit 1
               fi

@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.redact;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -34,6 +36,7 @@ import stirling.software.jpdfium.redact.pii.XmpRedactor;
 class StreamMetadataRedactionTest {
 
     private static final String SECRET = "John Smith";
+    private static final String KEEP = "Retained metadata";
 
     private static byte[] xmp() {
         String xml = "<?xpacket begin=\"\uFEFF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
@@ -42,7 +45,15 @@ class StreamMetadataRedactionTest {
                 + "<rdf:Description rdf:about=\"\" "
                 + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
                 + "<dc:creator><rdf:Seq><rdf:li>" + SECRET + "</rdf:li></rdf:Seq></dc:creator>"
+                + "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" + KEEP
+                + "</rdf:li></rdf:Alt></dc:title>"
+                + "<rdf:Description rdf:about=\"https://example.test/keep\">"
+                + "<rdf:Description xmlns:evil=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\""
+                + " evil:about=\"Structural value\">"
+                + "<rdf:Description xmlns:evil=\"urn:not-rdf\" evil:about=\"" + SECRET + "\"/>"
+                + "</rdf:Description></rdf:Description>"
                 + "</rdf:Description></rdf:RDF></x:xmpmeta>"
+                + "<!-- " + SECRET + " in an XML comment -->"
                 + "<?xpacket end=\"w\"?>";
         return xml.getBytes(StandardCharsets.UTF_8);
     }
@@ -92,20 +103,77 @@ class StreamMetadataRedactionTest {
         }
     }
 
+    private static String metadataText(COSDictionary owner, COSName key, String label)
+            throws Exception {
+        var raw = owner.getDictionaryObject(key);
+        assertTrue(raw instanceof COSStream, label + " must remain a metadata stream");
+        try (var in = ((COSStream) raw).createInputStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static void assertCleanMetadata(COSDictionary owner, COSName key, String label)
+            throws Exception {
+        String text = metadataText(owner, key, label);
+        assertFalse(text.contains(SECRET), label + " still carries the secret");
+        assertTrue(text.contains(KEEP), label + " lost the non-matching metadata value");
+        assertTrue(text.contains("https://example.test/keep"),
+                label + " lost the RDF structural rdf:about attribute");
+        assertTrue(text.contains("Structural value"),
+                label + " lost the scoped RDF structural attribute");
+    }
+
     private static void assertNoSecret(PDDocument doc) throws Exception {
         PDResources resources = doc.getPage(0).getResources();
-        for (COSName name : resources.getXObjectNames()) {
-            var xobject = resources.getXObject(name);
-            for (COSName key : new COSName[] {COSName.METADATA, COSName.getPDFName("PrivateXmpCopy")}) {
-                var raw = xobject.getCOSObject().getDictionaryObject(key);
-                if (!(raw instanceof COSStream stream)) continue;
-                byte[] bytes;
-                try (var in = stream.createInputStream()) {
-                    bytes = in.readAllBytes();
-                }
-                assertFalse(new String(bytes, StandardCharsets.UTF_8).contains(SECRET),
-                        key.getName() + " on " + name.getName() + " still carries the secret");
-            }
+
+        // The image originally carried /Metadata and a second alias to the same
+        // stream. Both keys must exist and both must be clean; a deleted key
+        // used to make this helper skip the assertion entirely.
+        var imageObject = resources.getXObject(COSName.getPDFName("Im1"));
+        assertTrue(imageObject instanceof PDImageXObject, "image XObject Im1 must survive");
+        COSDictionary image = imageObject.getCOSObject();
+        assertTrue(image.containsKey(COSName.getPDFName("PrivateXmpCopy")),
+                "image alias /PrivateXmpCopy must survive");
+        assertCleanMetadata(image, COSName.METADATA, "Im1 /Metadata");
+        assertCleanMetadata(image, COSName.getPDFName("PrivateXmpCopy"),
+                "Im1 /PrivateXmpCopy");
+
+        var formObject = resources.getXObject(COSName.getPDFName("Fm1"));
+        assertTrue(formObject instanceof PDFormXObject, "form XObject Fm1 must survive");
+        assertCleanMetadata(formObject.getCOSObject(), COSName.METADATA, "Fm1 /Metadata");
+    }
+
+    @Test
+    void metadataWordsHonorCaseSetting() throws Exception {
+        byte[] input = pdfWithStreamMetadata();
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            assertTrue(XmpRedactor.redactWords(doc, List.of("john smith"), false) > 0,
+                    "case-insensitive metadata word must redact Author");
+        }
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            assertEquals(0, XmpRedactor.redactWords(doc, List.of("john smith"), true),
+                    "case-sensitive metadata word must not match John Smith");
+        }
+    }
+
+    @Test
+    void structuralRdfAttributesRemainWhenMatching() throws Exception {
+        byte[] input = pdfWithStreamMetadata();
+        byte[] output;
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            assertEquals(0, XmpRedactor.redactPatterns(
+                            doc, true, "Structural value", "https://example\\.test/keep"),
+                    "RDF structural attributes must not be treated as metadata values");
+            output = doc.saveBytes();
+        }
+        try (PDDocument doc = Loader.loadPDF(output)) {
+            var image = doc.getPage(0).getResources().getXObject(COSName.getPDFName("Im1"));
+            COSDictionary dictionary = image.getCOSObject();
+            String text = metadataText(dictionary, COSName.METADATA, "Im1 /Metadata");
+            assertTrue(text.contains("Structural value"),
+                    "scoped RDF structural value was removed");
+            assertTrue(text.contains("https://example.test/keep"),
+                    "RDF structural rdf:about was removed");
         }
     }
 
@@ -117,6 +185,24 @@ class StreamMetadataRedactionTest {
             int redacted = XmpRedactor.redactWords(doc, List.of(SECRET));
             assertTrue(redacted > 0, "expected stream metadata to be redacted");
             output = doc.saveBytes();
+        }
+        try (PDDocument doc = Loader.loadPDF(output)) {
+            assertNoSecret(doc);
+        }
+    }
+
+    @Test
+    void regexMetadataHonorsCaseMode() throws Exception {
+        byte[] input = pdfWithStreamMetadata();
+        byte[] output;
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            int redacted = XmpRedactor.redactPatterns(doc, false, "john sm.th");
+            assertTrue(redacted > 0, "case-insensitive regex must match metadata");
+            output = doc.saveBytes();
+        }
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            assertEquals(0, XmpRedactor.redactPatterns(doc, true, "john sm.th"),
+                    "case-sensitive regex must not match John Smith");
         }
         try (PDDocument doc = Loader.loadPDF(output)) {
             assertNoSecret(doc);

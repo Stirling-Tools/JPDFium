@@ -15,8 +15,8 @@ RUST_DIR="${SCRIPT_DIR}/rust"
 OUTPUT="${RUST_DIR}/target/release/libjpdfium_rust.a"
 
 # ── Check / install Rust ────────────────────────────────────────────────────
-if ! command -v cargo &>/dev/null; then
-    echo "cargo not found - installing Rust via rustup..."
+if ! command -v cargo &>/dev/null || ! cargo --version &>/dev/null; then
+    echo "usable cargo not found - installing Rust via rustup..."
     # Pin rustup-init to a specific release (RUSTUP_VERSION) and a pinned default
     # toolchain instead of piping an unpinned installer straight into sh.
     # The installer binary is downloaded, checksum-verified, then executed.
@@ -58,8 +58,19 @@ if ! command -v cargo &>/dev/null; then
     chmod +x "${RUSTUP_TMP}"
     "${RUSTUP_TMP}" -y --default-toolchain "${RUST_TOOLCHAIN}" --profile minimal
     rm -f "${RUSTUP_TMP}"
+    # rustup may honor CARGO_HOME/RUSTUP_HOME from the build image (OSS-Fuzz
+    # ships a broken /usr/local/bin/cargo shim). Source the standard env when
+    # present, then put every plausible cargo bin directory ahead of it.
     # shellcheck disable=SC1090
-    source "${HOME}/.cargo/env"
+    [ -f "${HOME}/.cargo/env" ] && source "${HOME}/.cargo/env"
+    for cargo_bin in "${CARGO_HOME:-}" "${HOME}/.cargo" /rust; do
+        [ -x "${cargo_bin}/bin/cargo" ] && export PATH="${cargo_bin}/bin:${PATH}"
+    done
+    hash -r
+    if ! cargo --version >/dev/null 2>&1; then
+        echo "ERROR: Rust installed but cargo is still unusable" >&2
+        exit 1
+    fi
 fi
 
 CARGO_VERSION=$(cargo --version)

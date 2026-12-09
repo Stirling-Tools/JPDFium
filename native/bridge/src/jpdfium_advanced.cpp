@@ -3,6 +3,7 @@
 #include <epdf_view.h>
 #include <fpdf_save.h>
 
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -11,6 +12,8 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <optional>
+#include <random>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -19,9 +22,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 #endif
+#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -893,10 +898,18 @@ static std::string temp_pdf_path(const char* tag) {
     std::error_code ec;
     std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
     if (ec) dir = ".";
-    static uint64_t sequence = 0;
+    // A process-local atomic counter prevents two threads from choosing the
+    // same name. A per-process random nonce prevents collisions with stale
+    // files left by a previous process or another process in the same /tmp.
+    static std::atomic<uint64_t> sequence{0};
+    static const uint64_t nonce = [] {
+        std::random_device random;
+        return (static_cast<uint64_t>(random()) << 32) ^ static_cast<uint64_t>(random());
+    }();
     for (int attempt = 0; attempt < 100; ++attempt) {
+        const uint64_t id = nonce ^ sequence.fetch_add(1, std::memory_order_relaxed);
         std::filesystem::path candidate =
-            dir / (std::string("jpdfium-") + tag + "-" + std::to_string(++sequence) + ".pdf");
+            dir / (std::string("jpdfium-") + tag + "-" + std::to_string(id) + ".pdf");
         if (!std::filesystem::exists(candidate, ec)) return path_to_utf8(candidate);
     }
     return {};
@@ -909,13 +922,21 @@ static FILE* open_temp_pdf(const std::string& path) {
         _wopen(wide.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
     if (fd < 0) return nullptr;
     FILE* f = _fdopen(fd, "wb");
-    if (!f) _close(fd);
+    if (!f) {
+        _close(fd);
+        std::error_code ec;
+        std::filesystem::remove(utf8_to_path(path), ec);
+    }
     return f;
 #else
     const int fd = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
     if (fd < 0) return nullptr;
     FILE* f = fdopen(fd, "wb");
-    if (!f) ::close(fd);
+    if (!f) {
+        ::close(fd);
+        std::error_code ec;
+        std::filesystem::remove(utf8_to_path(path), ec);
+    }
     return f;
 #endif
 }
@@ -959,12 +980,27 @@ static bool qpdf_write_to_file(QPDF& pdf, const std::string& path) {
         // setOutputFilename uses fopen with the process umask (typically 0644).
         // Hand qpdf the descriptor opened 0600 instead so a document being
         // redacted is never world-readable, even before the rewrite completes.
-        writer.setOutputFile("jpdfium-xmp-out", file.release(), true);
+        FILE* raw = file.get();
+        // QPDFWriter ignores Pl_StdioFile::finish()/fclose() errors, so keep
+        // ownership here and check the flush and close explicitly before the
+        // candidate can replace the live document.
+        writer.setOutputFile("jpdfium-xmp-out", raw, false);
         writer.setLinearization(false);
         writer.setCompressStreams(true);
         writer.setNewlineBeforeEndstream(true);
         jpdfium_qpdf_internal::WriterLock lock{-1};
         writer.write();
+        if (std::fflush(raw) != 0 || std::ferror(raw) != 0) {
+            std::fclose(file.release());
+            std::error_code ec;
+            std::filesystem::remove(utf8_to_path(path), ec);
+            return false;
+        }
+        if (std::fclose(file.release()) != 0) {
+            std::error_code ec;
+            std::filesystem::remove(utf8_to_path(path), ec);
+            return false;
+        }
         return true;
     } catch (...) {
         std::error_code ec;
@@ -976,6 +1012,18 @@ static bool qpdf_write_to_file(QPDF& pdf, const std::string& path) {
 // Retire native state tied to the old document before committing a
 // replacement. Redaction audit state is preserved across the round trip.
 static void retire_document_state(DocWrapper* w) {
+    // Page wrappers keep FPDF_PAGE handles into the document being replaced.
+    // Close the ones belonging to this document before freeing it; their
+    // destructors run later and see page == nullptr.
+    std::vector<const void*> livePages;
+    PageHandleRegistry::instance().snapshot(livePages);
+    for (const void* raw : livePages) {
+        auto* pw = const_cast<PageWrapper*>(static_cast<const PageWrapper*>(raw));
+        if (pw && pw->core.get() == w->core.get() && pw->page && !pw->stale()) {
+            FPDF_ClosePage(pw->page);
+            pw->page = nullptr;
+        }
+    }
     for (FPDF_FONT f : w->core->loadedFonts) FPDFFont_Close(f);
     w->core->loadedFonts.clear();
     w->core->clearRedactPatternCache();
@@ -994,30 +1042,44 @@ static std::vector<unsigned int> page_object_numbers(FPDF_DOCUMENT doc) {
     return result;
 }
 
-static void remap_page_state(DocWrapper* w, const std::vector<unsigned int>& oldObjects) {
-    if (!w || !w->core || oldObjects.empty()) return;
-    const std::vector<unsigned int> freshObjects = page_object_numbers(w->core->doc);
-    if (freshObjects.size() != oldObjects.size()) return;
+struct PageState {
+    std::map<unsigned int, std::set<int>> redactedMcids;
+    std::map<unsigned int, std::vector<RedactionCoverTag>> coverTags;
+    std::map<unsigned int, int> nextCoverMcid;
+};
+
+// Prepare every allocation needed by the page-state remap before the old
+// document is retired. A null result leaves the live document untouched.
+static std::optional<PageState> prepare_page_state(DocCore& core, FPDF_DOCUMENT candidate,
+                                                   const std::vector<unsigned int>& oldObjects) {
+    const std::vector<unsigned int> freshObjects = page_object_numbers(candidate);
+    if (freshObjects.size() != oldObjects.size()) return std::nullopt;
     std::map<unsigned int, unsigned int> remap;
     for (size_t i = 0; i < oldObjects.size(); ++i) {
         if (oldObjects[i] && freshObjects[i]) remap[oldObjects[i]] = freshObjects[i];
     }
-    if (remap.empty()) return;
-    auto remapKeys = [&](auto& values) {
-        if (values.empty()) return;
-        std::remove_reference_t<decltype(values)> remapped;
-        for (auto& entry : values) {
+    auto remapKeys = [&](const auto& values) {
+        using Map = std::remove_cvref_t<decltype(values)>;
+        Map remapped;
+        for (const auto& entry : values) {
             auto target = remap.find(entry.first);
-            if (target != remap.end())
-                remapped.emplace(target->second, std::move(entry.second));
-            else
-                remapped.emplace(entry.first, std::move(entry.second));
+            // Stale keys belong to pages that no longer exist. Keeping them
+            // lets a remapped fresh page collide with an old value.
+            if (target != remap.end()) remapped.emplace(target->second, entry.second);
         }
-        values = std::move(remapped);
+        return remapped;
     };
-    remapKeys(w->core->redactedMcids);
-    remapKeys(w->core->coverTags);
-    remapKeys(w->core->nextCoverMcid);
+    PageState state;
+    state.redactedMcids = remapKeys(core.redactedMcids);
+    state.coverTags = remapKeys(core.coverTags);
+    state.nextCoverMcid = remapKeys(core.nextCoverMcid);
+    return state;
+}
+
+static void commit_page_state(DocCore& core, PageState&& state) noexcept {
+    core.redactedMcids.swap(state.redactedMcids);
+    core.coverTags.swap(state.coverTags);
+    core.nextCoverMcid.swap(state.nextCoverMcid);
 }
 
 // Replace the FPDF_DOCUMENT inside a DocWrapper with a document loaded from new
@@ -1033,7 +1095,7 @@ static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newB
     if (newBytes.empty() || newBytes.size() > static_cast<size_t>(INT32_MAX))
         return JPDFIUM_ERR_INVALID;
 
-    size_t sz = newBytes.size();
+    const size_t sz = newBytes.size();
     auto* copy = static_cast<uint8_t*>(malloc(sz));
     if (!copy) return JPDFIUM_ERR_NATIVE;
     memcpy(copy, newBytes.data(), sz);
@@ -1044,24 +1106,47 @@ static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newB
         return JPDFIUM_ERR_NATIVE;
     }
 
-    const std::vector<unsigned int> oldPageObjects = page_object_numbers(w->core->doc);
-    std::string oldOwned = w->core->ownedPath;
-    retire_document_state(w);
-    FPDF_CloseDocument(w->core->doc);
-    free(w->core->buf);  // free() ignores NULL
-    if (!oldOwned.empty()) {
-        std::error_code ec;
-        std::filesystem::remove(utf8_to_path(oldOwned), ec);
+    try {
+        const std::vector<unsigned int> oldPageObjects = page_object_numbers(w->core->doc);
+        const std::string oldOwned = w->core->ownedPath;
+        const std::filesystem::path oldOwnedPath =
+            oldOwned.empty() ? std::filesystem::path{} : utf8_to_path(oldOwned);
+        std::optional<PageState> state = prepare_page_state(*w->core, candidate, oldPageObjects);
+        if (!state) {
+            FPDF_CloseDocument(candidate);
+            free(copy);
+            return JPDFIUM_ERR_NATIVE;
+        }
+
+        // Everything that can allocate is prepared. From here through the
+        // generation bump the commit is non-throwing, so a failure cannot
+        // leave Java handles pointing at a retired document.
+        retire_document_state(w);
+        FPDF_CloseDocument(w->core->doc);
+        w->core->doc = nullptr;
+        free(w->core->buf);
+        w->core->buf = nullptr;
+        if (!oldOwnedPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(oldOwnedPath, ec);
+        }
+
+        w->core->doc = candidate;
+        candidate = nullptr;
+        w->core->buf = copy;
+        copy = nullptr;
+        w->core->blen = static_cast<int64_t>(sz);
+        w->core->ownedPath.clear();
+        commit_page_state(*w->core, std::move(*state));
+        // Replacement committed: previously opened pages now point into the
+        // freed document. Their wrappers detect the mismatch and refuse use.
+        ++w->core->generation;
+        return JPDFIUM_OK;
+    } catch (...) {
+        if (candidate) FPDF_CloseDocument(candidate);
+        free(copy);
+        return JPDFIUM_ERR_NATIVE;
     }
-    w->core->doc = candidate;
-    w->core->buf = copy;
-    w->core->blen = static_cast<int64_t>(sz);
-    w->core->ownedPath.clear();
-    remap_page_state(w, oldPageObjects);
-    // Replacement committed: previously opened pages now point into the freed
-    // document. Their wrappers detect the mismatch and refuse use and release.
-    ++w->core->generation;
-    return JPDFIUM_OK;
 }
 
 // File-backed reload for large documents. The output temp file stays alive
@@ -1070,22 +1155,43 @@ static int32_t docwrapper_reload_file(DocWrapper* w, const std::string& path) {
     if (!w || !w->core || !w->core->doc || path.empty()) return JPDFIUM_ERR_INVALID;
     FPDF_DOCUMENT candidate = FPDF_LoadDocument(path.c_str(), nullptr);
     if (!candidate) return JPDFIUM_ERR_NATIVE;
-    const std::vector<unsigned int> oldPageObjects = page_object_numbers(w->core->doc);
-    std::string oldOwned = w->core->ownedPath;
-    retire_document_state(w);
-    FPDF_CloseDocument(w->core->doc);
-    free(w->core->buf);
-    if (!oldOwned.empty()) {
-        std::error_code ec;
-        std::filesystem::remove(utf8_to_path(oldOwned), ec);
+
+    try {
+        const std::vector<unsigned int> oldPageObjects = page_object_numbers(w->core->doc);
+        const std::string oldOwned = w->core->ownedPath;
+        const std::filesystem::path oldOwnedPath =
+            oldOwned.empty() ? std::filesystem::path{} : utf8_to_path(oldOwned);
+        std::string newOwned = path;
+        std::optional<PageState> state = prepare_page_state(*w->core, candidate, oldPageObjects);
+        if (!state) {
+            FPDF_CloseDocument(candidate);
+            return JPDFIUM_ERR_NATIVE;
+        }
+
+        retire_document_state(w);
+        FPDF_CloseDocument(w->core->doc);
+        w->core->doc = nullptr;
+        free(w->core->buf);
+        w->core->buf = nullptr;
+        if (!oldOwnedPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(oldOwnedPath, ec);
+        }
+
+        w->core->doc = candidate;
+        candidate = nullptr;
+        // File-backed reload owns no in-memory PDF bytes. The only remaining
+        // readers of buf/blen are the memory-open path and save writers; both
+        // handle a null buffer as a file-backed document.
+        w->core->blen = 0;
+        w->core->ownedPath.swap(newOwned);
+        commit_page_state(*w->core, std::move(*state));
+        ++w->core->generation;
+        return JPDFIUM_OK;
+    } catch (...) {
+        if (candidate) FPDF_CloseDocument(candidate);
+        return JPDFIUM_ERR_NATIVE;
     }
-    w->core->buf = nullptr;
-    w->core->blen = 0;
-    w->core->doc = candidate;
-    w->core->ownedPath = path;
-    remap_page_state(w, oldPageObjects);
-    ++w->core->generation;
-    return JPDFIUM_OK;
 }
 
 int32_t jpdfium_metadata_strip(int64_t doc, const char** keys, int32_t key_count) {
@@ -1113,7 +1219,9 @@ int32_t jpdfium_metadata_strip(int64_t doc, const char** keys, int32_t key_count
             }
         }
 
-        return docwrapper_reload(w, qpdf_write(pdf));
+        const int32_t rc = docwrapper_reload(w, qpdf_write(pdf));
+        if (rc == JPDFIUM_OK) ++w->core->metadataRevision;
+        return rc;
     } catch (std::exception&) {
         return JPDFIUM_ERR_NATIVE;
     }
@@ -1140,7 +1248,9 @@ int32_t jpdfium_metadata_strip_all(int64_t doc) {
         if (root.hasKey("/Metadata")) root.removeKey("/Metadata");
         if (root.hasKey("/MarkInfo")) root.removeKey("/MarkInfo");
 
-        return docwrapper_reload(w, qpdf_write(pdf));
+        const int32_t rc = docwrapper_reload(w, qpdf_write(pdf));
+        if (rc == JPDFIUM_OK) ++w->core->metadataRevision;
+        return rc;
     } catch (std::exception&) {
         return JPDFIUM_ERR_NATIVE;
     }
@@ -1216,6 +1326,9 @@ int32_t jpdfium_strip_fonts(int64_t, int32_t* fonts_removed) {
 namespace {
 
 constexpr size_t kMaxXmpRedactBytes = 8 * 1024 * 1024;
+// replaceStreamData retains every replacement until qpdf writes the final
+// output. Bound the sum across all metadata streams, not just one packet.
+constexpr size_t kMaxXmpReplacementBytes = 64 * 1024 * 1024;
 constexpr int kMaxXmpRedactDepth = 256;
 
 // Bound decoded metadata while qpdf streams it. getStreamData(qpdf_dl_all)
@@ -1231,7 +1344,11 @@ class LimitedXmpPipeline final : public Pipeline {
         if (len > limit_ - out_.size()) {
             overflow_ = true;
             out_.clear();
-            return;
+            // Pipeline::write has no error return. QPDF propagates this
+            // exception out of pipeStreamData, so decompression stops at the
+            // first over-limit packet instead of inflating the rest while the
+            // PDFium execution domain is held.
+            throw std::length_error("XMP metadata exceeds limit");
         }
         out_.append(reinterpret_cast<char const*>(data), len);
     }
@@ -1270,11 +1387,12 @@ struct CompiledPattern {
 // 1 = match, 0 = no match, -1 = pattern evaluation error. Only
 // PCRE2_ERROR_NOMATCH is a non-match; match/depth/UTF errors must fail the
 // redaction rather than leave metadata in place with a success report.
-int XmpPatternMatches(const std::string& value, const std::vector<CompiledPattern>& patterns) {
+int XmpPatternMatches(const std::string& value, const std::vector<CompiledPattern>& patterns,
+                      pcre2_match_context* matchContext) {
     if (value.empty()) return 0;
     for (const CompiledPattern& pattern : patterns) {
         const int rc = pcre2_match(pattern.code, reinterpret_cast<PCRE2_SPTR>(value.data()),
-                                   value.size(), 0, 0, pattern.match_data, nullptr);
+                                   value.size(), 0, 0, pattern.match_data, matchContext);
         if (rc >= 0) return 1;
         if (rc != PCRE2_ERROR_NOMATCH) return -1;
     }
@@ -1283,49 +1401,81 @@ int XmpPatternMatches(const std::string& value, const std::vector<CompiledPatter
 
 constexpr char kRdfNamespace[] = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
-bool CollectRdfPrefixes(pugi::xml_node node, std::set<std::string>& prefixes, int depth = 0) {
-    if (depth > kMaxXmpRedactDepth) return false;
-    for (pugi::xml_attribute attr = node.first_attribute(); attr; attr = attr.next_attribute()) {
-        const std::string name = attr.name();
-        if (name.rfind("xmlns:", 0) == 0 && std::string(attr.value()) == kRdfNamespace) {
-            prefixes.insert(name.substr(6));
-        }
-    }
-    for (pugi::xml_node child = node.first_child(); child; child = child.next_sibling()) {
-        if (child.type() == pugi::node_element && !CollectRdfPrefixes(child, prefixes, depth + 1))
-            return false;
-    }
-    return true;
-}
+using NamespaceMap = std::map<std::string, std::string>;
 
-bool IsStructuralRdfAttribute(const std::string& name, const std::set<std::string>& rdfPrefixes) {
-    // Namespace declarations are never metadata values. Exclude only the exact
-    // xmlns name and xmlns:prefix declarations, not a property whose name merely
-    // starts with "xmlns".
+bool IsStructuralRdfAttribute(pugi::xml_attribute attr, const NamespaceMap& namespaces) {
+    const std::string name = attr.name();
+    // Namespace declarations are never metadata values. Exclude only exact
+    // xmlns/xml names, not a property whose name merely starts with "xmlns".
     if (name == "xmlns" || name.rfind("xmlns:", 0) == 0 || name.rfind("xml:", 0) == 0) return true;
     const auto colon = name.find(':');
-    const std::string prefix = colon == std::string::npos ? "" : name.substr(0, colon);
-    const std::string local = colon == std::string::npos ? name : name.substr(colon + 1);
-    const bool rdfPrefix = prefix.empty() || rdfPrefixes.contains(prefix);
-    if (!rdfPrefix) return false;
+    if (colon == std::string::npos) {
+        // The default namespace does not apply to attributes. An unprefixed
+        // attribute named "ID" is ordinary metadata, not rdf:ID.
+        return false;
+    }
+    const std::string prefix = name.substr(0, colon);
+    auto binding = namespaces.find(prefix);
+    if (binding == namespaces.end() || binding->second != kRdfNamespace) return false;
+    const std::string local = name.substr(colon + 1);
     // rdf:resource carries the value of a URI-valued property, so it must be
     // redactable. The remaining RDF/XML attributes describe the graph.
     return local == "about" || local == "parseType" || local == "ID" || local == "nodeID" ||
            local == "datatype";
 }
 
+// Applies only the declarations made on one element and restores the prior
+// bindings on exit. Copying the full inherited map for every child turns a
+// shallow wide XML packet into quadratic work.
+class NamespaceScope {
+   public:
+    explicit NamespaceScope(NamespaceMap& bindings) : bindings_(bindings) {}
+    ~NamespaceScope() {
+        for (auto it = saved_.rbegin(); it != saved_.rend(); ++it) {
+            if (it->hadPrevious)
+                bindings_[it->prefix] = it->previous;
+            else
+                bindings_.erase(it->prefix);
+        }
+    }
+    void declare(const std::string& prefix, const std::string& uri) {
+        const auto found = bindings_.find(prefix);
+        saved_.push_back({prefix, found != bindings_.end(),
+                          found == bindings_.end() ? std::string{} : found->second});
+        bindings_[prefix] = uri;
+    }
+
+   private:
+    struct Saved {
+        std::string prefix;
+        bool hadPrevious;
+        std::string previous;
+    };
+    NamespaceMap& bindings_;
+    std::vector<Saved> saved_;
+};
+
 int RedactXmpNode(pugi::xml_node node, const std::vector<CompiledPattern>& patterns,
-                  const std::set<std::string>& rdfPrefixes, int depth = 0) {
+                  pcre2_match_context* matchContext, NamespaceMap& namespaces, int depth = 0) {
     if (depth > kMaxXmpRedactDepth) return -1;
     int redacted = 0;
-    // XML declarations are not element attributes: blanking version="1.0"
-    // produces invalid XML without removing any metadata.
+    NamespaceScope scope(namespaces);
     if (node.type() == pugi::node_element) {
+        // Index the element's namespace declarations once. Resolving every
+        // prefixed attribute with attribute("xmlns:...") rescans the whole
+        // attribute list and turns a wide element into quadratic work.
         for (pugi::xml_attribute attr = node.first_attribute(); attr;
              attr = attr.next_attribute()) {
-            const int match = IsStructuralRdfAttribute(attr.name(), rdfPrefixes)
+            const std::string name = attr.name();
+            constexpr char kXmlnsPrefix[] = "xmlns:";
+            if (name.rfind(kXmlnsPrefix, 0) == 0)
+                scope.declare(name.substr(sizeof(kXmlnsPrefix) - 1), attr.value());
+        }
+        for (pugi::xml_attribute attr = node.first_attribute(); attr;
+             attr = attr.next_attribute()) {
+            const int match = IsStructuralRdfAttribute(attr, namespaces)
                                   ? 0
-                                  : XmpPatternMatches(attr.value(), patterns);
+                                  : XmpPatternMatches(attr.value(), patterns, matchContext);
             if (match < 0) return -1;
             if (match > 0) {
                 attr.set_value("");
@@ -1342,17 +1492,38 @@ int RedactXmpNode(pugi::xml_node node, const std::vector<CompiledPattern>& patte
             }
         }
         if (!logical.empty()) {
-            const int match = XmpPatternMatches(logical, patterns);
+            const int match = XmpPatternMatches(logical, patterns, matchContext);
             if (match < 0) return -1;
             if (match > 0) {
                 for (pugi::xml_node& text : textNodes) text.set_value("");
                 ++redacted;
             }
         }
+    } else if (node.type() == pugi::node_pi) {
+        // xpacket processing instructions are framing, not metadata. Other
+        // PIs can carry a secret and are redacted like text.
+        if (std::string(node.name()) != "xpacket") {
+            const int match = XmpPatternMatches(node.value(), patterns, matchContext);
+            if (match < 0) return -1;
+            if (match > 0) {
+                node.set_value("");
+                ++redacted;
+            }
+        }
+    } else if (node.type() == pugi::node_comment) {
+        // Comments are normally omitted by the parser; handle them anyway so
+        // a future parser flag change cannot leave a secret in a comment.
+        const int match = XmpPatternMatches(node.value(), patterns, matchContext);
+        if (match < 0) return -1;
+        if (match > 0) {
+            node.set_value("");
+            ++redacted;
+        }
     }
     for (pugi::xml_node child = node.first_child(); child; child = child.next_sibling()) {
         if (child.type() == pugi::node_pcdata || child.type() == pugi::node_cdata) continue;
-        const int childRedacted = RedactXmpNode(child, patterns, rdfPrefixes, depth + 1);
+        const int childRedacted =
+            RedactXmpNode(child, patterns, matchContext, namespaces, depth + 1);
         if (childRedacted < 0) return -1;
         redacted += childRedacted;
     }
@@ -1361,13 +1532,17 @@ int RedactXmpNode(pugi::xml_node node, const std::vector<CompiledPattern>& patte
 
 }  // namespace
 
-int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t pattern_count,
+static bool IsInfoMetadataKey(const std::string& key) {
+    return key == "/Author" || key == "/Creator" || key == "/Producer" || key == "/Subject" ||
+           key == "/Title" || key == "/Keywords";
+}
+
+static int32_t xmp_redact_file_impl(const std::string& inputPath, const char** patterns,
+                                    int32_t pattern_count, std::string& outputPath,
                                     int32_t* fields_redacted) {
+    outputPath.clear();
     if (fields_redacted) *fields_redacted = 0;
     if (!fields_redacted || !patterns || pattern_count <= 0) return JPDFIUM_ERR_INVALID;
-
-    DocWrapper* w = decodeDoc(doc);
-    if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
 
     try {
         std::vector<CompiledPattern> compiled;
@@ -1386,18 +1561,28 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
             compiled.push_back(std::move(pattern));
         }
 
-        TempPdfFile input;
-        input.path = temp_pdf_path("xmp-in");
-        if (input.path.empty() || !save_fpdf_to_file(w->core->doc, input.path))
-            return JPDFIUM_ERR_IO;
-        input.owns = true;
+        struct MatchContextDeleter {
+            void operator()(pcre2_match_context* context) const {
+                if (context) pcre2_match_context_free(context);
+            }
+        };
+        std::unique_ptr<pcre2_match_context, MatchContextDeleter> matchContext(
+            pcre2_match_context_create(nullptr));
+        if (!matchContext) return JPDFIUM_ERR_ALLOC;
+        if (pcre2_set_match_limit(matchContext.get(), 1'000'000) != 0 ||
+            pcre2_set_depth_limit(matchContext.get(), 1'000) != 0)
+            return JPDFIUM_ERR_NATIVE;
 
+        if (inputPath.empty()) return JPDFIUM_ERR_IO;
+        // Keep the input FILE owned until after QPDF is destroyed; QPDF may
+        // read lazily during teardown, and close_file=true cannot clean up if
+        // FileInputSource construction fails.
+        std::unique_ptr<FILE, int (*)(FILE*)> inputFile(open_path_read(inputPath), &std::fclose);
+        if (!inputFile) return JPDFIUM_ERR_IO;
         QPDF pdf;
         pdf.setSuppressWarnings(true);
         pdf.setAttemptRecovery(true);
-        FILE* inputFile = open_path_read(input.path);
-        if (!inputFile) return JPDFIUM_ERR_IO;
-        pdf.processFile("xmp-in", inputFile, true);
+        pdf.processFile("xmp-in", inputFile.get(), false);
 
         int redacted = 0;
         QPDFObjectHandle root = pdf.getRoot();
@@ -1405,7 +1590,6 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
         // Catalog and page dictionaries may each carry /Metadata; a shared
         // stream must be rewritten once and every referencing key updated.
         std::map<QPDFObjGen, std::vector<QPDFObjectHandle>> metadataOwners;
-        int directSequence = 1;
         auto collectMetadata = [&](QPDFObjectHandle owner) {
             // QPDFObjectHandle::isDictionary() is false for streams even though
             // a stream carries a dictionary. Inspect the dictionary view so
@@ -1415,11 +1599,13 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
             if (!dict.isDictionary() || !dict.hasKey("/Metadata")) return;
             QPDFObjectHandle metadata = dict.getKey("/Metadata");
             if (!metadata.isStream()) return;
-            QPDFObjGen key =
-                metadata.isIndirect() ? metadata.getObjGen() : QPDFObjGen(0, directSequence++);
-            metadataOwners[key].push_back(owner);
+            if (!metadata.isIndirect()) return;
+            metadataOwners[metadata.getObjGen()].push_back(owner);
         };
         collectMetadata(root);
+        // The trailer is not part of getAllObjects/pages and may be the only
+        // owner of a /Metadata stream.
+        collectMetadata(pdf.getTrailer());
         std::set<QPDFObjGen> seenForms;
         std::function<void(QPDFObjectHandle, int)> collectFormMetadata =
             [&](QPDFObjectHandle resources, int depth) {
@@ -1450,6 +1636,7 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
         auto ownerDict = [](QPDFObjectHandle owner) {
             return owner.isStream() ? owner.getDict() : owner;
         };
+        size_t retainedReplacements = 0;
         for (auto& [objgen, owners] : metadataOwners) {
             (void)objgen;
             QPDFObjectHandle metadata = ownerDict(owners.front()).getKey("/Metadata");
@@ -1462,13 +1649,14 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
             if (xml.empty()) continue;
             pugi::xml_document document;
             const pugi::xml_parse_result parsed = document.load_buffer(
-                xml.data(), xml.size(), pugi::parse_default | pugi::parse_pi | pugi::parse_comments,
+                xml.data(), xml.size(),
+                pugi::parse_default | pugi::parse_pi | pugi::parse_comments | pugi::parse_ws_pcdata,
                 pugi::encoding_auto);
             if (!parsed) return JPDFIUM_ERR_NATIVE;
 
-            std::set<std::string> rdfPrefixes;
-            if (!CollectRdfPrefixes(document, rdfPrefixes)) return JPDFIUM_ERR_NATIVE;
-            const int xmp_redacted = RedactXmpNode(document, compiled, rdfPrefixes);
+            NamespaceMap namespaces;
+            const int xmp_redacted =
+                RedactXmpNode(document, compiled, matchContext.get(), namespaces);
             if (xmp_redacted < 0) return JPDFIUM_ERR_NATIVE;
             if (xmp_redacted == 0) continue;
 
@@ -1478,7 +1666,11 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
             // Rewrite the referenced stream in place. If another key (for
             // example /PrivateXmpCopy) points at the same stream, replacing
             // only the /Metadata keys would leave the original secret behind.
-            metadata.replaceStreamData(serialized.str(), QPDFObjectHandle::newNull(),
+            const std::string replacement = serialized.str();
+            if (replacement.size() > kMaxXmpReplacementBytes - retainedReplacements)
+                return JPDFIUM_ERR_NATIVE;
+            retainedReplacements += replacement.size();
+            metadata.replaceStreamData(replacement, QPDFObjectHandle::newNull(),
                                        QPDFObjectHandle::newNull());
             redacted += xmp_redacted;
         }
@@ -1489,7 +1681,7 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
                 QPDFObjectHandle value = info.getKey(key);
                 if (!value.isString()) continue;
                 std::string text = value.getUTF8Value();
-                const int match = XmpPatternMatches(text, compiled);
+                const int match = XmpPatternMatches(text, compiled, matchContext.get());
                 if (match < 0) return JPDFIUM_ERR_NATIVE;
                 if (match > 0) {
                     info.replaceKey(key, QPDFObjectHandle::newUnicodeString(""));
@@ -1498,6 +1690,25 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
             }
             pdf.getTrailer().replaceKey("/Info", info);
         }
+        // A matched string may be indirect and referenced from other
+        // dictionaries. Blank every matching string value, not just the
+        // /Info key that happened to be visited first.
+        for (QPDFObjectHandle object : pdf.getAllObjects()) {
+            QPDFObjectHandle dict = object.isStream() ? object.getDict() : object;
+            if (!dict.isDictionary()) continue;
+            for (const std::string& key : dict.getKeys()) {
+                if (!IsInfoMetadataKey(key)) continue;
+                QPDFObjectHandle value = dict.getKey(key);
+                if (!value.isString()) continue;
+                const std::string text = value.getUTF8Value();
+                const int match = XmpPatternMatches(text, compiled, matchContext.get());
+                if (match < 0) return JPDFIUM_ERR_NATIVE;
+                if (match > 0) {
+                    dict.replaceKey(key, QPDFObjectHandle::newUnicodeString(""));
+                    ++redacted;
+                }
+            }
+        }
 
         if (redacted == 0) return JPDFIUM_OK;
 
@@ -1505,12 +1716,8 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
         output.path = temp_pdf_path("xmp-out");
         if (output.path.empty() || !qpdf_write_to_file(pdf, output.path)) return JPDFIUM_ERR_NATIVE;
         output.owns = true;
-        const int32_t reload = docwrapper_reload_file(w, output.path);
-        if (reload != JPDFIUM_OK) return reload;
+        outputPath = output.path;
         output.keep = true;
-        // A metadata-only redaction still appends a recoverable revision when
-        // saved incrementally, so treat it as content redaction for save gating.
-        w->core->contentRedacted = true;
         *fields_redacted = redacted;
         return JPDFIUM_OK;
     } catch (QPDFExc const& e) {
@@ -1518,6 +1725,100 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
+}
+
+// Snapshot the live document under PDFium admission. The returned path is
+// owned by the caller and must be freed with jpdfium_free_string.
+int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char** path, int64_t* mutation_revision) {
+    if (!path || !mutation_revision) return JPDFIUM_ERR_INVALID;
+    *path = nullptr;
+    *mutation_revision = 0;
+    try {
+        DocWrapper* w = decodeDoc(doc);
+        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        TempPdfFile snapshot;
+        snapshot.path = temp_pdf_path("xmp-in");
+        if (snapshot.path.empty() || !save_fpdf_to_file(w->core->doc, snapshot.path))
+            return JPDFIUM_ERR_IO;
+        snapshot.owns = true;
+        *mutation_revision = w->core->metadataRevision;
+        *path = strdup(snapshot.path.c_str());
+        if (!*path) return JPDFIUM_ERR_ALLOC;
+        snapshot.keep = true;
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
+}
+
+// QPDF/pugixml phase. This function deliberately touches no PDFium handle:
+// callers may run it outside the PDFium execution domain. The returned path is
+// owned by the caller and must be freed with jpdfium_free_string.
+int32_t jpdfium_xmp_redact_file(const char* inputPath, const char** patterns, int32_t pattern_count,
+                                char** outputPath, int32_t* fields_redacted) {
+    if (!outputPath || !fields_redacted) return JPDFIUM_ERR_INVALID;
+    *outputPath = nullptr;
+    std::string candidate;
+    const int32_t rc = xmp_redact_file_impl(inputPath ? inputPath : "", patterns, pattern_count,
+                                            candidate, fields_redacted);
+    if (rc != JPDFIUM_OK || candidate.empty()) return rc;
+    *outputPath = strdup(candidate.c_str());
+    if (!*outputPath) {
+        std::error_code ec;
+        std::filesystem::remove(utf8_to_path(candidate), ec);
+        return JPDFIUM_ERR_ALLOC;
+    }
+    return JPDFIUM_OK;
+}
+
+// Commit phase. Called under PDFium admission after jpdfium_xmp_redact_file.
+int32_t jpdfium_xmp_redact_commit(int64_t doc, const char* outputPath, int64_t mutation_revision,
+                                  int32_t* fields_redacted) {
+    if (!outputPath || !fields_redacted) return JPDFIUM_ERR_INVALID;
+    try {
+        DocWrapper* w = decodeDoc(doc);
+        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        if (w->core->metadataRevision != mutation_revision) {
+            std::error_code ec;
+            std::filesystem::remove(utf8_to_path(outputPath), ec);
+            return JPDFIUM_ERR_CONTENT_MUTATED;
+        }
+        const int32_t reload = docwrapper_reload_file(w, outputPath);
+        if (reload != JPDFIUM_OK) {
+            std::error_code ec;
+            std::filesystem::remove(utf8_to_path(outputPath), ec);
+            return reload;
+        }
+        // docwrapper_reload_file transfers ownership of outputPath to the
+        // document. Do not unlink it here; DocCore removes it on retirement.
+        ++w->core->metadataRevision;
+        // A metadata-only redaction still appends a recoverable revision when
+        // saved incrementally, so treat it as content redaction for save gating.
+        w->core->contentRedacted = true;
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
+}
+
+int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t pattern_count,
+                                    int32_t* fields_redacted) {
+    if (fields_redacted) *fields_redacted = 0;
+    if (!fields_redacted || !patterns || pattern_count <= 0) return JPDFIUM_ERR_INVALID;
+    char* snapshot = nullptr;
+    int64_t mutationRevision = 0;
+    int32_t rc = jpdfium_xmp_redact_snapshot(doc, &snapshot, &mutationRevision);
+    if (rc != JPDFIUM_OK) return rc;
+    char* candidate = nullptr;
+    rc = jpdfium_xmp_redact_file(snapshot, patterns, pattern_count, &candidate, fields_redacted);
+    std::error_code ec;
+    std::filesystem::remove(utf8_to_path(snapshot), ec);
+    jpdfium_free_string(snapshot);
+    if (rc != JPDFIUM_OK) return rc;
+    if (!candidate) return JPDFIUM_OK;
+    rc = jpdfium_xmp_redact_commit(doc, candidate, mutationRevision, fields_redacted);
+    jpdfium_free_string(candidate);
+    return rc;
 }
 
 #else

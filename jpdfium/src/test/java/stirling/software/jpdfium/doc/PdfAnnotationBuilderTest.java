@@ -6,6 +6,7 @@ import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.model.RenderResult;
 import stirling.software.jpdfium.panama.NativeLoader;
+import stirling.software.jpdfium.panama.NativeRuntime;
 
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Verifies that PdfAnnotationBuilder creates visible annotations.
@@ -37,6 +39,7 @@ class PdfAnnotationBuilderTest {
     /** Opens minimal.pdf, adds highlight + square annotations, saves, re-renders, and checks. */
     @Test
     void highlightAnnotationIsVisible() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs the real PDFium bridge");
         // Load minimal.pdf from test resources
         Path input;
         try (InputStream is = PdfAnnotationBuilderTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")) {
@@ -86,7 +89,7 @@ class PdfAnnotationBuilderTest {
              PdfPage page = doc.page(0)) {
 
             int annotCount = PdfAnnotations.count(page.rawHandle());
-            assertTrue(annotCount >= 0, "Saved PDF should have annotations");
+            assertTrue(annotCount > 0, "Saved PDF must contain the created annotations");
 
             RenderResult render = page.renderAt(72);
             BufferedImage img = render.toBufferedImage();
@@ -113,6 +116,7 @@ class PdfAnnotationBuilderTest {
      */
     @Test
     void s36WorkflowProducesVisibleAnnotations() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs the real PDFium bridge");
         Path input;
         try (InputStream is = PdfAnnotationBuilderTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")) {
             assertNotNull(is, "minimal.pdf not found");
@@ -154,7 +158,7 @@ class PdfAnnotationBuilderTest {
 
             int count = PdfAnnotations.count(page.rawHandle());
             System.out.printf("  Annotation count in saved PDF: %d%n", count);
-            assertTrue(count >= 0, "Saved PDF should have at least 0 annotations");
+            assertTrue(count > 0, "Saved PDF must contain the created highlight");
 
             RenderResult render = page.renderAt(72);
             BufferedImage img = render.toBufferedImage();
@@ -222,13 +226,17 @@ class PdfAnnotationBuilderTest {
 
     @Test
     void rejectsActiveAnnotationUris() {
-        for (String dangerous : List.of(
-                "javascript:alert(1)", "vbscript:msgbox(1)", "data:text/html,%3Cscript%3E")) {
+        for (String dangerous : List.of("javascript:alert(1)", "vbscript:msgbox(1)",
+                "data:text/html,%3Cscript%3E", "file:///etc/passwd", "jar:file:/tmp/a.jar!/x",
+                "ms-msdt:/id")) {
             assertThrows(IllegalArgumentException.class,
                     () -> PdfAnnotationBuilder.on(MemorySegment.NULL).uri(dangerous),
                     "should reject " + dangerous);
         }
         assertDoesNotThrow(
                 () -> PdfAnnotationBuilder.on(MemorySegment.NULL).uri("https://example.com/doc"));
+        assertDoesNotThrow(() -> PdfAnnotationBuilder.on(MemorySegment.NULL).uri("mailto:a@b.test"));
+        assertDoesNotThrow(() -> PdfAnnotationBuilder.on(MemorySegment.NULL).uri("tel:+123"));
+        assertDoesNotThrow(() -> PdfAnnotationBuilder.on(MemorySegment.NULL).uri("../relative"));
     }
 }

@@ -127,7 +127,11 @@ jobs:
           sudo apt-get install -y \
             build-essential cmake ninja-build pkg-config \
             libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev \
-            libqpdf-dev libpugixml-dev libunibreak-dev lld patchelf
+            libqpdf-dev libpugixml-dev libunibreak-dev lld patchelf \
+            libjpeg-dev zlib1g-dev
+
+      - name: Build qpdf 12 for the bridge
+        run: bash native/build-qpdf-native-crypto.sh
 
       - name: Fetch prebuilt PDFium (pinned)
         env:
@@ -137,16 +141,6 @@ jobs:
 
       - name: Build real bridge
         run: bash native/build-real.sh
-
-      # The default unit-test gate uses the stub bridge, so run the
-      # security-critical save/redaction tests against the real bridge here,
-      # where the native artifact already exists.
-      - name: Security-critical real-bridge tests
-        run: |
-          ./gradlew :jpdfium:integrationTest \
-            --tests "stirling.software.jpdfium.redact.SanitizeStageRedactTest" \
-            --tests "stirling.software.jpdfium.doc.PdfAnnotationBuilderTest" \
-            --no-daemon --stacktrace
 
       - name: Stage natives
         run: |
@@ -187,6 +181,15 @@ jobs:
           name: linux-x64-natives
           path: native/dist/linux-x64/
           if-no-files-found: error
+
+      - name: Security-critical real-bridge tests
+        run: |
+          ./gradlew :jpdfium:integrationTest \
+            -Pjpdfium.testNatives=linux-x64 \
+            --tests "stirling.software.jpdfium.redact.SanitizeStageRedactTest" \
+            --tests "stirling.software.jpdfium.redact.StreamMetadataRedactionTest" \
+            --tests "stirling.software.jpdfium.doc.PdfAnnotationBuilderTest" \
+            --no-daemon --stacktrace
 
   # ─────────────────────────────────────────────────────────────────────────
   # Stage 2: sharded corpus tests (each shard covers 1/4 of the corpus).

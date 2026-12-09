@@ -182,6 +182,9 @@ struct DocCore {
     // replaced (document reload, page raster replacement). Pages capture it
     // at open; a mismatch means their FPDF_PAGE outlived its document.
     int64_t generation = 0;
+    // Monotonic metadata mutation counter. XMP snapshots carry the value they
+    // observed so a candidate cannot be committed after /Info was stripped.
+    int64_t metadataRevision = 0;
 
     std::unordered_set<std::string, TransparentStringHash, TransparentStringEqual>
         redactedLiteralsSet{};
@@ -374,6 +377,9 @@ class PageHandleRegistry {
     }
     bool contains(const PageWrapper* w) const {
         return registry().contains(w);
+    }
+    void snapshot(std::vector<const void*>& out) const {
+        registry().snapshot(out);
     }
 
    private:

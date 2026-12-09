@@ -102,7 +102,8 @@ verify_prebuilt_asset() {
 
     rm -f "$sums"
     if command -v gh >/dev/null 2>&1; then
-        if gh attestation verify "${TMP}/${ASSET}" --repo "$repo" >/dev/null 2>&1; then
+        if gh attestation verify "${TMP}/${ASSET}" --repo "$repo" \
+            --signer-workflow "${repo}/.github/workflows/prebuild-pdfium.yml" >/dev/null 2>&1; then
             attestation_ok=1
         elif [ "${JPDFIUM_REQUIRE_ATTESTATION:-0}" = "1" ]; then
             echo "ERROR: build provenance verification failed for ${ASSET} from ${repo}." >&2
@@ -118,6 +119,11 @@ verify_prebuilt_asset() {
     # Prefer the checksum committed with the pin. It is the trust anchor that
     # does not depend on downloading a manifest from the same release origin.
     if [ -f "$pinned" ]; then
+        pinned_tag="$(awk -F': ' '/^# Tag:/{print $2; exit}' "$pinned")"
+        if [ -n "${pinned_tag:-}" ] && [ "$pinned_tag" != "$TAG" ]; then
+            echo "ERROR: checksum manifest is for tag ${pinned_tag}, not ${TAG}; refusing to use stale pins." >&2
+            return 1
+        fi
         expected="$(awk -v asset="$ASSET" '$2 == asset { print $1; exit }' "$pinned")"
     fi
     if [ -z "${expected:-}" ]; then

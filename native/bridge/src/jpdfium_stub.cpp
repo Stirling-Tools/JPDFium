@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <regex>
 #include <set>
@@ -1179,6 +1180,39 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 // XMP Metadata Redaction stubs
 
 int32_t jpdfium_xmp_redact_patterns(int64_t, const char**, int32_t, int32_t* fields_redacted) {
+    if (fields_redacted) *fields_redacted = 0;
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_xmp_redact_snapshot(int64_t, char** path, int64_t* mutation_revision) {
+    if (!path || !mutation_revision) return JPDFIUM_ERR_INVALID;
+    *path = nullptr;
+    *mutation_revision = 0;
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+    if (ec) return JPDFIUM_ERR_IO;
+    static std::atomic<uint64_t> sequence{0};
+    for (uint64_t attempt = 0; attempt < 32; ++attempt) {
+        const std::filesystem::path candidate =
+            dir / ("jpdfium-stub-xmp-" + std::to_string(sequence.fetch_add(1)) + ".pdf");
+        if (std::filesystem::exists(candidate, ec)) continue;
+        std::ofstream file(candidate, std::ios::binary | std::ios::trunc);
+        if (!file) continue;
+        file.close();
+        *path = dup_cstring(candidate.string());
+        return *path ? JPDFIUM_OK : JPDFIUM_ERR_ALLOC;
+    }
+    return JPDFIUM_ERR_IO;
+}
+
+int32_t jpdfium_xmp_redact_file(const char*, const char**, int32_t, char** output_path,
+                                int32_t* fields_redacted) {
+    if (output_path) *output_path = nullptr;
+    if (fields_redacted) *fields_redacted = 0;
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_xmp_redact_commit(int64_t, const char*, int64_t, int32_t* fields_redacted) {
     if (fields_redacted) *fields_redacted = 0;
     return JPDFIUM_OK;
 }

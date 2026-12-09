@@ -13,6 +13,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.net.URI;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Builder for creating annotations on PDF pages.
@@ -84,9 +85,9 @@ public final class PdfAnnotationBuilder {
         return this;
     }
     /**
-     * Set the link target. Rejects script and data URIs so a generated PDF cannot carry an active
-     * {@code javascript:} or {@code vbscript:} action. Relative links and non-script schemes remain
-     * allowed.
+     * Set the link target. Only {@code http}, {@code https}, {@code mailto}, {@code tel}, and
+     * scheme-less relative links are allowed, so a generated PDF cannot carry a script or custom
+     * handler action.
      */
     public PdfAnnotationBuilder uri(String uri) {
         this.uri = validateUri(uri);
@@ -297,6 +298,9 @@ public final class PdfAnnotationBuilder {
         }
     }
 
+    private static final Set<String> ALLOWED_URI_SCHEMES =
+            Set.of("http", "https", "mailto", "tel");
+
     private static String validateUri(String uri) {
         if (uri == null) return null;
         final URI parsed;
@@ -308,9 +312,8 @@ public final class PdfAnnotationBuilder {
         final String scheme = parsed.getScheme();
         if (scheme != null) {
             final String lower = scheme.toLowerCase(Locale.ROOT);
-            if ("javascript".equals(lower) || "vbscript".equals(lower) || "data".equals(lower)) {
-                throw new IllegalArgumentException(
-                        "Active annotation URI scheme is not allowed: " + scheme);
+            if (!ALLOWED_URI_SCHEMES.contains(lower)) {
+                throw new IllegalArgumentException("Annotation URI scheme is not allowed: " + scheme);
             }
         }
         return uri;

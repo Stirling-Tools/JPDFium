@@ -4805,6 +4805,195 @@ public class JpdfiumH extends JpdfiumH$shared {
         }
     }
 
+    private static class jpdfium_xmp_redact_snapshot {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            JpdfiumH.C_INT,
+            JpdfiumH.C_LONG,
+            JpdfiumH.C_POINTER,
+            JpdfiumH.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_xmp_redact_snapshot");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char **path, int64_t *mutation_revision)
+     * }
+     */
+    public static FunctionDescriptor jpdfium_xmp_redact_snapshot$descriptor() {
+        return jpdfium_xmp_redact_snapshot.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char **path, int64_t *mutation_revision)
+     * }
+     */
+    public static MethodHandle jpdfium_xmp_redact_snapshot$handle() {
+        return jpdfium_xmp_redact_snapshot.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char **path, int64_t *mutation_revision)
+     * }
+     */
+    public static MemorySegment jpdfium_xmp_redact_snapshot$address() {
+        return jpdfium_xmp_redact_snapshot.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char **path, int64_t *mutation_revision)
+     * }
+     */
+    public static int jpdfium_xmp_redact_snapshot(long doc, MemorySegment path, MemorySegment mutation_revision) {
+        var mh$ = jpdfium_xmp_redact_snapshot.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("jpdfium_xmp_redact_snapshot", doc, path, mutation_revision);
+            }
+            return (int)mh$.invokeExact(doc, path, mutation_revision);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class jpdfium_xmp_redact_file {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            JpdfiumH.C_INT,
+            JpdfiumH.C_POINTER,
+            JpdfiumH.C_POINTER,
+            JpdfiumH.C_INT,
+            JpdfiumH.C_POINTER,
+            JpdfiumH.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_xmp_redact_file");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_file(const char *input_path, const char **patterns, int32_t pattern_count, char **output_path, int32_t *fields_redacted)
+     * }
+     */
+    public static FunctionDescriptor jpdfium_xmp_redact_file$descriptor() {
+        return jpdfium_xmp_redact_file.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_file(const char *input_path, const char **patterns, int32_t pattern_count, char **output_path, int32_t *fields_redacted)
+     * }
+     */
+    public static MethodHandle jpdfium_xmp_redact_file$handle() {
+        return jpdfium_xmp_redact_file.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_file(const char *input_path, const char **patterns, int32_t pattern_count, char **output_path, int32_t *fields_redacted)
+     * }
+     */
+    public static MemorySegment jpdfium_xmp_redact_file$address() {
+        return jpdfium_xmp_redact_file.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_file(const char *input_path, const char **patterns, int32_t pattern_count, char **output_path, int32_t *fields_redacted)
+     * }
+     */
+    public static int jpdfium_xmp_redact_file(MemorySegment input_path, MemorySegment patterns, int pattern_count, MemorySegment output_path, MemorySegment fields_redacted) {
+        var mh$ = jpdfium_xmp_redact_file.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("jpdfium_xmp_redact_file", input_path, patterns, pattern_count, output_path, fields_redacted);
+            }
+            return (int)mh$.invokeExact(input_path, patterns, pattern_count, output_path, fields_redacted);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class jpdfium_xmp_redact_commit {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            JpdfiumH.C_INT,
+            JpdfiumH.C_LONG,
+            JpdfiumH.C_POINTER,
+            JpdfiumH.C_LONG,
+            JpdfiumH.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_xmp_redact_commit");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_commit(int64_t doc, const char *output_path, int64_t mutation_revision, int32_t *fields_redacted)
+     * }
+     */
+    public static FunctionDescriptor jpdfium_xmp_redact_commit$descriptor() {
+        return jpdfium_xmp_redact_commit.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_commit(int64_t doc, const char *output_path, int64_t mutation_revision, int32_t *fields_redacted)
+     * }
+     */
+    public static MethodHandle jpdfium_xmp_redact_commit$handle() {
+        return jpdfium_xmp_redact_commit.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_commit(int64_t doc, const char *output_path, int64_t mutation_revision, int32_t *fields_redacted)
+     * }
+     */
+    public static MemorySegment jpdfium_xmp_redact_commit$address() {
+        return jpdfium_xmp_redact_commit.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int32_t jpdfium_xmp_redact_commit(int64_t doc, const char *output_path, int64_t mutation_revision, int32_t *fields_redacted)
+     * }
+     */
+    public static int jpdfium_xmp_redact_commit(long doc, MemorySegment output_path, long mutation_revision, MemorySegment fields_redacted) {
+        var mh$ = jpdfium_xmp_redact_commit.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("jpdfium_xmp_redact_commit", doc, output_path, mutation_revision, fields_redacted);
+            }
+            return (int)mh$.invokeExact(doc, output_path, mutation_revision, fields_redacted);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class jpdfium_metadata_strip {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             JpdfiumH.C_INT,
