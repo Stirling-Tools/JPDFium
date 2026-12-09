@@ -594,13 +594,13 @@ public final class PdfCompressor {
         byte[] xmp = null;
         if (!rawPdfa) {
             xmp = catalogMetadata(pdf, m);
-            if (xmp == null || !containsAny(xmp, PDFA_MARKERS)) {
+            if (!containsAny(xmp, PDFA_MARKERS)) {
                 return -1;
             }
         }
         boolean part1 = m.first[N_PDFA1_PART] >= 0 || m.first[N_PDFA1_PART_ATTR] >= 0
                 || m.first[N_GTS_PDFA1] >= 0
-                || (xmp != null && containsAny(xmp, PDFA_PART1_MARKERS));
+                || containsAny(xmp, PDFA_PART1_MARKERS);
         return part1 ? 1 : 2;
     }
 
@@ -966,7 +966,7 @@ public final class PdfCompressor {
             float longEdgeInches = Math.max(page.size().width(), page.size().height()) / 72f;
             if (longEdgeInches <= 0f) return PREVIEW_DPI;
             int capped = Math.round(PREVIEW_MAX_EDGE_PX / longEdgeInches);
-            return Math.max(24, Math.min(PREVIEW_DPI, capped));
+            return Math.clamp(capped, 24, PREVIEW_DPI);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return PREVIEW_DPI;

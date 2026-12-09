@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Serial;
 import java.io.OutputStream;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -44,6 +45,7 @@ public final class ImageCodecs {
 
     /** A configured image guard rejected the input; never fall back past it. */
     private static final class ImageLimitException extends IOException {
+        @Serial
         private static final long serialVersionUID = 1L;
 
         ImageLimitException(String message) {
@@ -500,7 +502,7 @@ public final class ImageCodecs {
                 try {
                     ImageWriteParam param = writer.getDefaultWriteParam();
                     param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-                    param.setCompressionQuality(Math.max(0f, Math.min(1f, quality / 100.0f)));
+                    param.setCompressionQuality(Math.clamp(quality / 100.0f, 0f, 1f));
                     writer.setOutput(ImageIO.createImageOutputStream(baos));
                     writer.write(null, new IIOImage(source, null, null), param);
                 } finally {

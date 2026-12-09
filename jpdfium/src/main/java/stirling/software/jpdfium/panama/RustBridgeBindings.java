@@ -141,7 +141,7 @@ public final class RustBridgeBindings {
             int rc = (int) RUST_COMPRESS_PDF.invokeExact(
                     inSeg, (long) pdfBytes.length, outPtr, outLen, zopfliIterations);
 
-            if (rc == JPDFIUM_ERR_NATIVE || rc != 0) {
+            if (rc != 0) {
                 return null;
             }
             return extractAndFree(outPtr, outLen);
@@ -173,7 +173,7 @@ public final class RustBridgeBindings {
                     inSeg, (long) pdfBytes.length, outPtr, outLen);
 
             // JPDFIUM_REPAIR_FIXED=1 is the only success code
-            if (rc == JPDFIUM_ERR_NATIVE || rc == JPDFIUM_REPAIR_FAILED || rc <= 0) {
+            if (rc <= 0) {
                 return null;
             }
             return extractAndFree(outPtr, outLen);
@@ -253,10 +253,10 @@ public final class RustBridgeBindings {
             int rc = progressive
                     ? (int) RUST_ENCODE_JPEG_EX.invokeExact(
                             inSeg, (long) pixels.length, width, height, components,
-                            Math.max(1, Math.min(100, quality)), 1, outPtr, outLen)
+                            Math.clamp(quality, 1, 100), 1, outPtr, outLen)
                     : (int) RUST_ENCODE_JPEG.invokeExact(
                             inSeg, (long) pixels.length, width, height, components,
-                            Math.max(1, Math.min(100, quality)), outPtr, outLen);
+                            Math.clamp(quality, 1, 100), outPtr, outLen);
 
             if (rc != 0) {
                 return null;

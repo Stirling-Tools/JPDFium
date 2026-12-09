@@ -216,7 +216,7 @@ public final class PdfRenderer {
      * @return combined stitched image
      */
     public BufferedImage renderCombinedImage(float dpi, ColorType colorType) {
-        if (!(dpi > 0) || Float.isNaN(dpi) || Float.isInfinite(dpi)) {
+        if (!(dpi > 0) || Float.isInfinite(dpi)) {
             throw new IllegalArgumentException("dpi must be a positive finite value");
         }
         int count = document.pageCount();
@@ -248,8 +248,8 @@ public final class PdfRenderer {
                     "stitched image height exceeds supported dimensions");
         }
         boolean transparent = (colorType == ColorType.ARGB);
-        int targetType = (colorType != null) ? colorType.bufferedImageType()
-                : (transparent ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+        int targetType = colorType != null ? colorType.bufferedImageType()
+                : BufferedImage.TYPE_INT_RGB;
         int totalHeight = (int) totalH;
         BufferedImage combined = new BufferedImage(maxW, totalHeight, targetType);
         Graphics2D g = combined.createGraphics();

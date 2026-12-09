@@ -525,7 +525,7 @@ public final class PdfImageConverter {
         if (w <= 0 || h <= 0) return dpi;
         int maxDpiW = (int) (MAX_IMAGE_DIMENSION * 72.0 / w);
         int maxDpiH = (int) (MAX_IMAGE_DIMENSION * 72.0 / h);
-        return Math.max(1, Math.min(dpi, Math.min(maxDpiW, maxDpiH)));
+        return Math.clamp(dpi, 1, Math.min(maxDpiW, maxDpiH));
     }
 
     private static BufferedImage renderPageToImage(PdfDocument doc, int pageIndex, int dpi, boolean transparent) {

@@ -101,8 +101,8 @@ final class LargeOrgSimulationTest {
         }
     }
 
-    private void run(
-            String label, int users, int seconds, List<Path> docs, List<Integer> ops, Path work)
+    private static void run(
+        String label, int users, int seconds, List<Path> docs, List<Integer> ops, Path work)
             throws Exception {
         ThreadMXBean bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
         ExecutorService pool = Executors.newFixedThreadPool(users);  // NOPMD - shut down in finally
@@ -197,7 +197,7 @@ final class LargeOrgSimulationTest {
         assertTrue(totalOps > 0, label + ": no operations completed");
     }
 
-    private void execute(int kind, Path a, Path b, Path work, Random rnd) throws Exception {
+    private static void execute(int kind, Path a, Path b, Path work, Random rnd) throws Exception {
         switch (kind) {
             case KIND_MERGE -> {
                 try (PdfDocument merged = PdfMerge.mergeFiles(List.of(a, b))) {
@@ -310,7 +310,7 @@ final class LargeOrgSimulationTest {
         return ops;
     }
 
-    private List<Path> buildCorpus(Path work, int docCount) throws Exception {
+    private static List<Path> buildCorpus(Path work, int docCount) throws Exception {
         List<Path> docs = new ArrayList<>(docCount);
         Random rnd = new Random(0xC0FFEE);
         for (int i = 0; i < docCount; i++) {

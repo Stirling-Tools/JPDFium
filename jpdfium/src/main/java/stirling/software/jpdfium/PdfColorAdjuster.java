@@ -99,7 +99,7 @@ public final class PdfColorAdjuster {
                 }
                 h /= 6;
             }
-            s = Math.min(1, Math.max(0, s * saturation));
+            s = Math.clamp(s * saturation, 0, 1);
 
             double r2;
             double g2;
@@ -141,7 +141,7 @@ public final class PdfColorAdjuster {
         }
 
         private static double clamp(double value) {
-            return Math.min(255, Math.max(0, value));
+            return Math.clamp(value, 0, 255);
         }
 
         /** JS {@code Math.round} rounds halves up, as does {@link Math#round(double)}. */

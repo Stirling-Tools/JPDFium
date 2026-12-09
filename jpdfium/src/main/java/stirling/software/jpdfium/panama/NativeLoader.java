@@ -192,7 +192,7 @@ public final class NativeLoader {
     }
 
     private static URL findRawResource(String absolutePath, boolean requireSupplemental) {
-        String stripped = absolutePath.startsWith("/") ? absolutePath.substring(1) : absolutePath;
+        String stripped = !absolutePath.isEmpty() && absolutePath.charAt(0) == '/' ? absolutePath.substring(1) : absolutePath;
         ClassLoader extra = supplementalLoader;
         if (extra != null) {
             URL url = extra.getResource(stripped);

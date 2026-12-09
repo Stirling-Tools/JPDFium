@@ -580,11 +580,9 @@ public final class PdfImageOptimizer {
         // decoded by PDFium without page context. The raw DCT stream is already
         // at native resolution, so decode that directly instead of rendering.
         ImageSource jpeg = rawJpegSource(imgObj, meta);
-        if (jpeg != null) return jpeg;
-
         // The rendered fallback applies the image matrix, so feeding those pixels
         // back into the original object would transform it twice. Skip the rewrite.
-        return null;
+        return jpeg;
     }
 
     private static ImageSource rawJpegSource(MemorySegment imgObj, ImageMeta meta) {
@@ -1092,7 +1090,7 @@ public final class PdfImageOptimizer {
     }
 
     private static byte[] encodeJpeg(BufferedImage img, int quality, boolean progressive) {
-        int q = Math.min(100, Math.max(1, quality));
+        int q = Math.clamp(quality, 1, 100);
         // The Rust encoder uses optimized Huffman tables, trellis quantization and
         // deringing; its coefficients can differ from ImageIO at the same quality.
         boolean gray = img.getType() == BufferedImage.TYPE_BYTE_GRAY;
@@ -1139,7 +1137,7 @@ public final class PdfImageOptimizer {
             // pointer slots stay at offsets 8 and 16 either way.
             MemorySegment fileAccess = arena.allocate(24);
             if (LONG_CARRIER) {
-                fileAccess.set(JAVA_LONG, 0, (long) jpeg.length);
+                fileAccess.set(JAVA_LONG, 0, jpeg.length);
             } else {
                 fileAccess.set(JAVA_INT, 0, jpeg.length);
             }

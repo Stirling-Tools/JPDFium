@@ -2,6 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Serial;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
@@ -84,6 +85,7 @@ final class NativeCache {
 
     /** A resource does not match its published checksum: never load it. */
     static final class IntegrityException extends IOException {
+        @Serial
         private static final long serialVersionUID = 1L;
 
         IntegrityException(String message) {
@@ -291,7 +293,7 @@ final class NativeCache {
                 String name = Objects.requireNonNull(
                         entry.getFileName(), "cache entry has no name").toString();
                 if (!Files.isDirectory(entry) || name.equals(currentKey)
-                        || name.startsWith(".")) {
+                        || !name.isEmpty() && name.charAt(0) == '.') {
                     continue;
                 }
                 if (!isOlderThan(entry, minAgeMillis)) continue;

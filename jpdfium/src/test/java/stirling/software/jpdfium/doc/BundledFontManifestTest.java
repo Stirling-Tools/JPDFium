@@ -209,7 +209,7 @@ class BundledFontManifestTest {
             assertNotNull(in, "fonts/manifest.tsv must be on the test class path");
             String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             for (String line : text.lines().toList()) {
-                if (line.isBlank() || line.startsWith("#")) continue;
+                if (line.isBlank() || !line.isEmpty() && line.charAt(0) == '#') continue;
                 String[] columns = line.split("\t", 3);
                 assertEquals(3, columns.length, line);
                 rows.add(new Row(

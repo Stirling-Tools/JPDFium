@@ -47,7 +47,7 @@ class NativeCacheEndToEndTest {
         try (Stream<Path> entries = Files.list(platformDir)) {
             long keys =
                     entries.filter(Files::isDirectory)
-                            .filter(p -> !p.getFileName().toString().startsWith("."))
+                            .filter(p -> !(!p.getFileName().toString().isEmpty() && p.getFileName().toString().charAt(0) == '.'))
                             .count();
             assertEquals(1, keys, "all JVMs must share one content-addressed cache entry");
         }

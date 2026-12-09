@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class ImageToPdfApiTest {
 
-    private Path createTestImage(Path tempDir, String filename) throws Exception {
+    private static Path createTestImage(Path tempDir, String filename) throws Exception {
         BufferedImage img = new BufferedImage(200, 150, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = img.createGraphics();
         try {

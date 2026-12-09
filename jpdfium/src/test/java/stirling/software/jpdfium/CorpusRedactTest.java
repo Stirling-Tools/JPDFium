@@ -181,7 +181,7 @@ class CorpusRedactTest {
     }
 
 
-    private void testSinglePdf(Path pdf) throws Exception {
+    private static void testSinglePdf(Path pdf) throws Exception {
         String stem = TestResources.fileName(pdf).replace(".pdf", "");
         Path pdfOutDir = REPORT_DIR.resolve(stem);
         Files.createDirectories(pdfOutDir);

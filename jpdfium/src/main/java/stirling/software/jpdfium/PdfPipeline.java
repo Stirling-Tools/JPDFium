@@ -525,10 +525,8 @@ public final class PdfPipeline {
         // All futures completed, so no task can still own doc: closing in a
         // finally retires ownership even when shutdown itself throws
         // (notably on caller interruption during awaitTermination).
-        try {
+        try (doc) {
             shutdownAndReport(executor, "forEachParallel");
-        } finally {
-            doc.close();
         }
     }
 

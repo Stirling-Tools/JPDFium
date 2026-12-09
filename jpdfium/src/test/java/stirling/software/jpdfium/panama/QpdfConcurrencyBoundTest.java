@@ -37,7 +37,7 @@ class QpdfConcurrencyBoundTest {
     @Test
     void releaseGoesToTheSemaphoreThatGrantedIt() throws Exception {
         int prev = QpdfLib.setMaxConcurrency(1);
-        Semaphore old = null;
+        Semaphore old;
         try {
             old = QpdfLib.acquireSlot();
             QpdfLib.setMaxConcurrency(4);            // bound swapped while a slot is held

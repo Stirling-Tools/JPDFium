@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import stirling.software.jpdfium.panama.NativeLoader;
@@ -67,6 +68,7 @@ final class InstanceNatives {
     private static final Set<PosixFilePermission> OWNER_FILE =
             PosixFilePermissions.fromString("rw-------");
     private static final Map<Path, Object> IN_PROCESS_LOCKS = new ConcurrentHashMap<>();
+    private static final Pattern PATTERN = Pattern.compile("\\s+");
 
     record Prepared(Path pdfium, Path bridge) {}
 
@@ -418,8 +420,8 @@ final class InstanceNatives {
     }
 
     private static Path mappedPath(String line) {
-        String[] fields = line.trim().split("\\s+", 6);
-        if (fields.length < 6 || !fields[5].startsWith("/")) {
+        String[] fields = PATTERN.split(line.trim(), 6);
+        if (fields.length < 6 || !(!fields[5].isEmpty() && fields[5].charAt(0) == '/')) {
             return null;
         }
         String path = fields[5];

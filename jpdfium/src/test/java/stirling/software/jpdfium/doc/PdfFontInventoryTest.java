@@ -46,7 +46,7 @@ class PdfFontInventoryTest {
         byte[] input = Files.readAllBytes(FIXTURES.resolve("p1-type3-direct-fonts.pdf"));
         for (int i = 0; i < 50; i++) {
             String json = QpdfLib.inspectFonts(input);
-            assertTrue(json != null && json.startsWith("["), "inventory failed on run " + i);
+            assertTrue(json != null && !json.isEmpty() && json.charAt(0) == '[', "inventory failed on run " + i);
             assertTrue(json.contains("Inner0"), "direct Type 3 resource font missing: " + json);
         }
     }
