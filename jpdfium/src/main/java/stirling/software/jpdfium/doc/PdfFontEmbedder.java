@@ -259,7 +259,6 @@ public final class PdfFontEmbedder {
         List<String> missing = List.copyOf(names);
         Map<String, Face> index = indexFor(fontDirs);
         Map<String, byte[]> found = new LinkedHashMap<>();
-        Map<Face, byte[]> programs = new HashMap<>();
         List<FontStatus> statuses = new ArrayList<>(missing.size());
         for (String name : missing) {
             if (!substitutable.getOrDefault(name, true)) {
@@ -276,21 +275,26 @@ public final class PdfFontEmbedder {
                                 "embedding restricted by fsType " + restricted.fsType()));
                 continue;
             }
-            byte[] data = programs.get(face);
-            if (data == null) programs.put(face, data = program(face));
+            byte[] data = program(face);
+            int fsType = programFsType(face, data);
+            if (!embeddableProgram(fsType)) {
+                statuses.add(new FontStatus(name, source(face), fsType, false,
+                        "embedding restricted by fsType " + fsType));
+                continue;
+            }
             found.put(name, data);
-            statuses.add(new FontStatus(name, source(face), face.fsType(), true, "embedded"));
+            statuses.add(new FontStatus(name, source(face), fsType, true, "embedded"));
         }
         byte[] out = found.isEmpty() ? null : QpdfLib.embedFonts(pdf, found, true);
         if (out == null) {
-            List<FontStatus> unchanged = new ArrayList<>(statuses.size());
+            List<FontStatus> failed = new ArrayList<>(statuses.size());
             for (FontStatus status : statuses) {
-                unchanged.add(status.resolved()
+                failed.add(status.resolved()
                         ? new FontStatus(status.baseName(), status.source(), status.fsType(), false,
-                                "native embedder left the font unchanged")
+                                "native embedder left the font unchanged (glyph order or width coverage)")
                         : status);
             }
-            return new Result(pdf, List.of(), missing, unchanged);
+            return new Result(pdf, List.of(), missing, failed);
         }
         List<String> unresolved = PdfFontAuditor.unembeddedNames(out);
         List<FontStatus> finalStatuses = new ArrayList<>(statuses.size());
@@ -359,10 +363,21 @@ public final class PdfFontEmbedder {
         // Rebuild when the bundled pack appears later, e.g. from another thread's loader.
         Map<String, Face> bundled = bundledFaces();
         CachedIndex cached = INDEXES.get(dirs);
-        if (cached != null && cached.bundled() == bundled) return cached.faces();
-        Map<String, Face> faces = index(dirs, bundled);
-        INDEXES.put(dirs, new CachedIndex(bundled, faces));
-        return faces;
+        Map<String, Face> index;
+        if (cached != null && cached.bundled() == bundled) {
+            index = cached.faces();
+        } else {
+            index = index(dirs, bundled);
+            INDEXES.put(dirs, new CachedIndex(bundled, index));
+        }
+        if (fontDirs.length == 0) return index;
+        boolean hasLocalFace = index.values().stream().anyMatch(face -> face.resource() == null);
+        if (!hasLocalFace) return index;
+        // Caller-supplied directories are authoritative; the bundled pack is only
+        // a fallback when no directories were given.
+        Map<String, Face> isolated = new HashMap<>(index);
+        isolated.entrySet().removeIf(entry -> entry.getValue().resource() != null);
+        return isolated;
     }
 
     private static String source(Face face) {
@@ -398,12 +413,11 @@ public final class PdfFontEmbedder {
             throws IOException {
         Map<String, Face> index = indexFor(fontDirs);
         Map<String, byte[]> found = new LinkedHashMap<>();
-        Map<Face, byte[]> programs = new HashMap<>();
         for (String name : missing) {
             Face face = resolve(index, name);
             if (face == null) continue;
-            byte[] data = programs.get(face);
-            if (data == null) programs.put(face, data = program(face));
+            byte[] data = program(face);
+            if (!embeddableProgram(programFsType(face, data))) continue;
             found.put(name, data);
         }
         return found;
@@ -481,7 +495,7 @@ public final class PdfFontEmbedder {
                     int separator = end - suffix.length() - 1;
                     if (separator >= start
                             && (name.charAt(separator) == '-' || name.charAt(separator) == ',')
-                            && name.regionMatches(separator + 1, suffix, 0, suffix.length())) {
+                            && name.regionMatches(true, separator + 1, suffix, 0, suffix.length())) {
                         end = separator;
                         trimmed = true;
                         break;
@@ -491,15 +505,14 @@ public final class PdfFontEmbedder {
         }
         StringBuilder normalized = new StringBuilder(end - start);
         for (int i = start; i < end; ) {
-            char c = name.charAt(i);
-            if (c == 'P' && i + 1 < end && name.charAt(i + 1) == 'S'
+            if (name.regionMatches(true, i, "PS", 0, 2)
                     && (i + 2 == end || name.charAt(i + 2) == '-'
-                            || (i + 4 == end && name.startsWith("MT", i + 2)))) {
+                            || (i + 4 == end && name.regionMatches(true, i + 2, "MT", 0, 2)))) {
                 i += 2;
                 continue;
             }
-            if (c == 'M' && i + 2 == end && name.charAt(i + 1) == 'T') break;
-            if (c == 'T' && i + 1 < end && name.charAt(i + 1) == 'M' && !alnumAfter(name, i + 2, end)) {
+            if (i + 2 == end && name.regionMatches(true, i, "MT", 0, 2)) break;
+            if (name.regionMatches(true, i, "TM", 0, 2) && !alnumAfter(name, i + 2, end)) {
                 i += 2;
                 continue;
             }
@@ -805,6 +818,35 @@ public final class PdfFontEmbedder {
     /** XZ decoder cap in KiB: Droid Sans Fallback Full uses an 8 MiB dictionary, other faces 1 MiB. */
     private static final int XZ_DICT_LIMIT_KIB = 17 * 1024;
 
+    static Map<String, Face> parseBundledManifest(String manifest) {
+        Map<String, Face> index = new HashMap<>();
+        try (BufferedReader reader = new BufferedReader(new StringReader(manifest))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                String[] columns = line.split("\t", 3);
+                if (columns.length < 2) continue;
+                String resource = columns[0].trim();
+                String postScriptName = columns[1].trim();
+                if (resource.isEmpty() || postScriptName.isEmpty()) continue;
+                int fsType = -1;
+                if (columns.length > 2) {
+                    try {
+                        fsType = Integer.parseInt(columns[2].trim());
+                    } catch (NumberFormatException malformed) {
+                        // A malformed durability hint means "unknown", not a broken pack.
+                    }
+                }
+                index.putIfAbsent(
+                        key(postScriptName),
+                        new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, true, fsType));
+            }
+        } catch (IOException impossible) {
+            throw new AssertionError(impossible);
+        }
+        return index;
+    }
+
     /** Load one bundled face the way embedding does, so the manifest test pins that path. */
     static byte[] bundledProgram(String resource) throws IOException {
         return program(new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, true, 0));
@@ -814,9 +856,40 @@ public final class PdfFontEmbedder {
         return program(face);
     }
 
+    /** fsType of the bytes actually selected for embedding, not the cached index entry. */
+    private static int programFsType(Face face, byte[] data) {
+        if (face.resource() != null) return face.fsType();
+        try {
+            return data.length < 12 ? -1 : fsType(ByteBuffer.wrap(data), 0);
+        } catch (RuntimeException malformed) {
+            return -1;
+        }
+    }
+
+    private static boolean embeddableProgram(int fsType) {
+        return fsType >= 0 && (fsType & 0xF) != 2 && (fsType & 0x0200) == 0;
+    }
+
     private static byte[] program(Face face) throws IOException {
+        // A replaced font file invalidates the cached face even when the path and
+        // TTC offset are unchanged; resolve the current key before looking up.
+        Face key = face;
+        if (face.resource() == null) {
+            long size = Files.size(face.path());
+            long mtime = Files.getLastModifiedTime(face.path()).toMillis();
+            if (size != face.size() || mtime != face.mtime()) {
+                key = new Face(
+                        face.path(),
+                        face.resource(),
+                        face.offset(),
+                        size,
+                        mtime,
+                        face.embeddable(),
+                        face.fsType());
+            }
+        }
         synchronized (PROGRAMS) {
-            byte[] cached = PROGRAMS.get(face);
+            byte[] cached = PROGRAMS.get(key);
             if (cached != null) return cached;
         }
         if (face.resource() != null) {
@@ -837,29 +910,12 @@ public final class PdfFontEmbedder {
                 }
             }
             synchronized (PROGRAMS) {
-                byte[] raced = PROGRAMS.get(face);
+                byte[] raced = PROGRAMS.get(key);
                 if (raced != null) return raced;
-                PROGRAMS.put(face, data);
-                programBytes += data.length;
-                evictPrograms();
+                cacheProgram(face, data);
             }
             return data;
         }
-        long size = Files.size(face.path());
-        long mtime = Files.getLastModifiedTime(face.path()).toMillis();
-        // A replaced font file invalidates the cached face even when the path and
-        // TTC offset are unchanged.
-        Face key =
-                size == face.size() && mtime == face.mtime()
-                        ? face
-                        : new Face(
-                                face.path(),
-                                face.resource(),
-                                face.offset(),
-                                size,
-                                mtime,
-                                face.embeddable(),
-                                face.fsType());
         byte[] all = Files.readAllBytes(face.path());
         byte[] data = face.offset() < 0 ? all : extractFace(all, face.offset());
         if (data.length > MAX_PROGRAM_BYTES) {
@@ -868,21 +924,26 @@ public final class PdfFontEmbedder {
         synchronized (PROGRAMS) {
             byte[] raced = PROGRAMS.get(key);
             if (raced != null) return raced;
-            PROGRAMS.put(key, data);
-            programBytes += data.length;
-            evictPrograms();
+            cacheProgram(key, data);
         }
         return data;
     }
 
-    /** Enforce the shared program-cache limits after either insertion path. */
-    private static void evictPrograms() {
-        Iterator<Map.Entry<Face, byte[]>> it = PROGRAMS.entrySet().iterator();
-        while (it.hasNext()
-                && (PROGRAMS.size() > MAX_PROGRAMS || programBytes > MAX_PROGRAM_BYTES)) {
-            Map.Entry<Face, byte[]> eldest = it.next();
-            programBytes -= eldest.getValue().length;
-            it.remove();
+    private static void cacheProgram(Face key, byte[] data) {
+        if (data.length > MAX_PROGRAM_BYTES) {
+            // A single oversized program stays out of the cache; returning it
+            // directly must not push programBytes past the byte bound.
+            return;
+        }
+        programBytes += data.length;
+        PROGRAMS.put(key, data);
+        Iterator<Map.Entry<Face, byte[]>> eldest = PROGRAMS.entrySet().iterator();
+        while ((PROGRAMS.size() > MAX_PROGRAMS || programBytes > MAX_PROGRAM_BYTES)
+                && eldest.hasNext()) {
+            Map.Entry<Face, byte[]> entry = eldest.next();
+            if (entry.getKey().equals(key)) continue;
+            programBytes -= entry.getValue().length;
+            eldest.remove();
         }
     }
 
