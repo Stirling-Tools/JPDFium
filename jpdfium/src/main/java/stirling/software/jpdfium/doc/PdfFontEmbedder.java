@@ -1432,6 +1432,10 @@ public final class PdfFontEmbedder {
         return fsType >= 0 && (fsType & 0xF) != 2 && (fsType & 0x0200) == 0;
     }
 
+    private static byte[] program(Face face) throws IOException {
+        return program(face, new HashMap<>());
+    }
+
     private static byte[] program(Face face, Map<Face, byte[]> operationPrograms)
             throws IOException {
         // A replaced font file invalidates the cached face even when the path and
