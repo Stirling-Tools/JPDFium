@@ -2852,14 +2852,12 @@ bool enterScan(std::set<ScanKey>& seen, QPDFObjectHandle const& stream, bool sel
 
 void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle const& target,
                          std::set<uint32_t>& cids, int depth, std::set<ScanKey>& seenStreams,
-                         int& budget, bool& complete,
-                         CidEncoding encoding = CidEncoding::TwoByte);
+                         int& budget, bool& complete, CidEncoding encoding = CidEncoding::TwoByte);
 
 void scanContentStream(std::string_view data, QPDFObjectHandle const& resources,
                        QPDFObjectHandle const& target, std::set<uint32_t>& cids, int depth,
                        std::set<ScanKey>& seenStreams, int& budget, bool& complete,
-                       CidEncoding encoding = CidEncoding::TwoByte,
-                       bool initialSelected = false) {
+                       CidEncoding encoding = CidEncoding::TwoByte, bool initialSelected = false) {
     if (depth > 16 || budget-- <= 0) {
         complete = false;
         return;
