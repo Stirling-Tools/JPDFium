@@ -544,6 +544,11 @@ jobs:
           # oss-fuzz builds).
           sed -i "s/^subdir('fuzz')/# subdir('fuzz')  # MSVC: GNU-C only/" \
             "libvips-${VIPS_TAG#v}/meson.build"
+          # libheif 1.20.2 exports heif_error_success as data under MSVC, but
+          # the static link from vips 8.18.6 does not resolve it. Use vips's
+          # own fallback initializer instead of relying on that symbol.
+          sed -i "s/#ifdef HAVE_HEIF_ERROR_SUCCESS/#if 0/" \
+            "libvips-${VIPS_TAG#v}/libvips/foreign/heifsave.c"
 
           # --vsenv: GitHub's default shell has no MSVC environment; meson
           # activates the Visual Studio env itself.
