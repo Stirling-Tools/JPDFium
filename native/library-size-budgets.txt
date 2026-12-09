@@ -35,4 +35,5 @@ libpdfium*      10500000
 pdfium.dll      10500000
 # Linux bridge grew with the PDF/A, repair, and Rust bounds hardening; measured 29,823,248 B on linux-x64. Keep ~15% compiler headroom.
 libjpdfium*     34000000
-jpdfium.dll     15600000
+# Windows bridge grew with the PDF/A, repair, and Rust bounds hardening; measured 16,593,920 B on windows-x64. Keep ~15% compiler headroom.
+jpdfium.dll     19000000
