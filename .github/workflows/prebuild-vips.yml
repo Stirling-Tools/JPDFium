@@ -585,6 +585,10 @@ jobs:
           # mangled, leaving vips.exe unable to load the vcpkg DLLs (exit 127).
           PREFIX_BIN="$(cygpath -u "$PREFIX/bin")"
           VCPKG_BIN="$(cygpath -u "$VCPKG_ROOT/installed/$TRIPLET/bin")"
+          # Windows searches the app directory before PATH; copy vcpkg's
+          # runtime DLLs next to vips.exe so a stale System32 jpeg62.dll
+          # cannot be loaded against a different libjpeg ABI.
+          cp -n "$VCPKG_BIN"/*.dll "$PREFIX/bin/" 2>/dev/null || true
           export PATH="$PREFIX_BIN:$VCPKG_BIN:$PATH"
           if ! "$PREFIX/bin/vips.exe" --version; then
             echo "--- vips.exe failed to start; raw loader diagnostics via python ---"
