@@ -28,6 +28,11 @@ spotbugs {
     reportLevel.set(Confidence.MEDIUM)
     excludeFilter.set(rootProject.file("config/spotbugs/excludes.xml"))
 }
+dependencies {
+    // Security patterns (SQL injection, weak crypto, unsafe deserialization)
+    // run as a SpotBugs plugin; findings go through the same excludes filter.
+    spotbugsPlugins("com.h3xstream.findsecbugs:findsecbugs-plugin:1.14.0")
+}
 tasks.withType<SpotBugsTask>().configureEach {
     reports {
         create("xml") { required.set(true) }
