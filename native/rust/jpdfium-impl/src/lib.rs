@@ -1193,10 +1193,17 @@ unsafe fn with_shaped_utf8<R>(
         buffer.push_str(text.as_ref());
         buffer.set_language(shaping_language());
         buffer.guess_segment_properties();
-        checked_shape(
+        if checked_shape(
             harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
             &buffer,
-        )?;
+        )
+        .is_err()
+        {
+            if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
+                *buffer = HarfBuffer::new();
+            }
+            return Err(JPDFIUM_ERR_NATIVE);
+        }
         let out = use_buffer(&buffer);
         if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
             *buffer = HarfBuffer::new();
@@ -1400,6 +1407,9 @@ pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
         )
         .is_err()
         {
+            if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
+                *buffer = HarfBuffer::new();
+            }
             return JPDFIUM_ERR_NATIVE;
         }
         let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
