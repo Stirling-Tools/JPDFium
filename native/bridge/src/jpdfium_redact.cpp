@@ -754,8 +754,11 @@ bool pageHasAnnotations(FPDF_PAGE page) {
     return FPDFPage_GetAnnotCount(page) > 0;
 }
 
-#ifndef JPDFIUM_HAS_QPDF
-// Without qpdf, fail closed on widgets whose normal appearance PDFium cannot read.
+// Fail closed on widgets whose normal appearance PDFium cannot read. The
+// qpdf verdict alone is not enough: qpdf drops unresolved references when
+// it enumerates an appearance-state dictionary, so a dangling state entry
+// (a missing /Off form) looks safe in the saved bytes while the live
+// document would crash FPDFPage_Flatten on the null object.
 bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     const int count = FPDFPage_GetAnnotCount(page);
     for (int i = 0; i < count; ++i) {
@@ -776,7 +779,6 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     }
     return false;
 }
-#endif
 
 #ifdef JPDFIUM_HAS_QPDF
 namespace {
@@ -873,7 +875,7 @@ struct AppearanceGuard {
             computed = true;
         }
         return safe && pageIndex >= 0 && size_t(pageIndex) < safe->size() &&
-               (*safe)[size_t(pageIndex)];
+               (*safe)[size_t(pageIndex)] && !widgetsHaveMalformedAppearance(page);
 #else
         (void)pageIndex;
         return !widgetsHaveMalformedAppearance(page);
