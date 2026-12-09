@@ -73,6 +73,48 @@ static std::vector<uint8_t> qpdf_write(QPDF& pdf);
 static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newBytes);
 #endif
 
+namespace {
+
+struct ShapeEntry {
+    hb_codepoint_t glyph = 0;
+    unsigned int cluster = 0;
+    int32_t ax = 0;
+    int32_t ay = 0;
+    int32_t dx = 0;
+    int32_t dy = 0;
+};
+
+bool sameShaping(const ShapeEntry& x, const ShapeEntry& y) {
+    return x.glyph == y.glyph && x.cluster == y.cluster && x.ax == y.ax && x.ay == y.ay &&
+           x.dx == y.dx && x.dy == y.dy;
+}
+
+// Shapes text[itemOffset, itemOffset + itemLength) under the given segment
+// properties. Clusters stay absolute byte offsets into text (HarfBuzz
+// itemization semantics), so pieces concatenate comparably with a full run.
+bool shapeSlice(hb_font_t* font, const char* text, int textLen, unsigned itemOffset, int itemLength,
+                const hb_segment_properties_t* props, std::vector<ShapeEntry>* out) {
+    hb_buffer_t* buf = hb_buffer_create();
+    if (!buf) return false;
+    hb_buffer_set_segment_properties(buf, props);
+#if JPDFIUM_HB_HAS_UNSAFE_TO_CONCAT
+    hb_buffer_set_flags(buf, HB_BUFFER_FLAG_PRODUCE_UNSAFE_TO_CONCAT);
+#endif
+    hb_buffer_add_utf8(buf, text, textLen, itemOffset, itemLength);
+    hb_shape(font, buf, nullptr, 0);
+    unsigned int count = 0;
+    hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buf, &count);
+    hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &count);
+    for (unsigned int i = 0; i < count; i++) {
+        out->push_back(ShapeEntry{infos[i].codepoint, infos[i].cluster, pos[i].x_advance,
+                                  pos[i].y_advance, pos[i].x_offset, pos[i].y_offset});
+    }
+    hb_buffer_destroy(buf);
+    return true;
+}
+
+}  // namespace
+
 int32_t jpdfium_font_get_data(int64_t page, int32_t font_index, uint8_t** data, int64_t* len) {
     try {
         PageWrapper* pw = decodePage(page);
