@@ -1369,6 +1369,10 @@ public final class PdfFontEmbedder {
         return program(face);
     }
 
+    private static byte[] program(Face face) throws IOException {
+        return program(face, new HashMap<>());
+    }
+
     /** fsType of the bytes actually selected for embedding, not the cached index entry. */
     private static int programFsType(Face face, byte[] data) {
         if (face.resource() != null) return face.fsType();
