@@ -15,10 +15,6 @@
     {
       "name": "dav1d",
       "version": "1.5.5"
-    },
-    {
-      "name": "libjpeg-turbo",
-      "version": "2.1.5.1"
     }
   ],
   "dependencies": [
