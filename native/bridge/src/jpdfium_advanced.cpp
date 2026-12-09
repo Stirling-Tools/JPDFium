@@ -4,14 +4,27 @@
 #include <fpdf_save.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <functional>
 #include <iterator>
 #include <limits>
+#include <optional>
+#include <random>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <map>
 #include <memory>
 #include <set>
@@ -399,7 +412,7 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
 
 // Defined further down in this translation unit's qpdf section. Declared here
 // so the font pipeline below can reuse the same save/reload machinery.
-static bool qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out);
+static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out);
 static std::vector<uint8_t> qpdf_write(QPDF& pdf);
 static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newBytes);
 static int32_t font_normalize_qpdf(DocWrapper* w, int32_t page_index, bool do_fix_tounicode,
@@ -1329,7 +1342,7 @@ static int32_t font_normalize_qpdf(DocWrapper* w, int32_t page_index, bool do_fi
     if (do_repair_widths && !do_fix_tounicode) return JPDFIUM_OK;
 
     std::vector<uint8_t> pdf_bytes;
-    if (!qpdf_save_fpdf(w->core->doc, pdf_bytes)) return JPDFIUM_ERR_IO;
+    if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdf_bytes); rc != JPDFIUM_OK) return rc;
 
     try {
         QPDF pdf;
