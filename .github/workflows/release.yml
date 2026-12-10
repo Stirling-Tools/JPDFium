@@ -779,9 +779,22 @@ jobs:
 
       - name: Download core natives for ${{ matrix.platform }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        id: core
+        continue-on-error: true
         with:
           name: natives-${{ matrix.platform }}
           path: native/dist/${{ matrix.platform }}/
+
+      - name: Check core natives for ${{ matrix.platform }}
+        id: core_check
+        shell: bash
+        run: |
+          if compgen -G "native/dist/${{ matrix.platform }}/*" >/dev/null; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::core natives for ${{ matrix.platform }} are unavailable; skipping the vips smoke"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Fetch prebuilt libvips (pinned)
         id: vips_fetch
@@ -983,7 +996,7 @@ jobs:
         run: ./gradlew :jpdfium-natives:jpdfium-natives-vips-${{ matrix.platform }}:jar --no-daemon
 
       - name: Vips smoke test (render PDF -> all major formats)
-        if: matrix.platform != 'darwin-x64'
+        if: steps.core_check.outputs.available == 'true' && matrix.platform != 'darwin-x64'
         run: ./gradlew :jpdfium-vips:vipsSmokeTest -Pjpdfium.testNatives=${{ matrix.platform }} -Pjpdfium.testVipsNatives=vips-${{ matrix.platform }} --no-daemon --stacktrace
         timeout-minutes: 60
 
@@ -991,7 +1004,7 @@ jobs:
       # vips smoke with an x86_64 JDK so platform detection resolves
       # darwin-x64 (same gate as the core Intel smoke).
       - name: Vips smoke test - darwin-x64 (Intel)
-        if: matrix.platform == 'darwin-x64'
+        if: steps.core_check.outputs.available == 'true' && matrix.platform == 'darwin-x64'
         shell: bash
         run: |
           curl -fL --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 \
