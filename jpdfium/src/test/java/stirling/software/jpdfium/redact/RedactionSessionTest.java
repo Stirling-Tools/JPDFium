@@ -10,6 +10,8 @@ import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.model.Rect;
 
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.nio.file.Path;
 
 import stirling.software.jpdfium.redact.RedactTestPages.Line;
@@ -368,14 +370,19 @@ class RedactionSessionTest {
                 "Redaction output bytes must be deterministic across identical runs");
     }
 
-    private static final java.util.regex.Pattern DOCUMENT_ID =
-            java.util.regex.Pattern.compile("/ID\\s*\\[\\s*<[0-9A-Fa-f]{32}>\\s*<[0-9A-Fa-f]{32}>\\s*\\]");
+    private static final Pattern DOCUMENT_ID =
+            Pattern.compile("/ID\\s*\\[\\s*<[0-9A-Fa-f]{32}>\\s*<[0-9A-Fa-f]{32}>\\s*\\]");
 
     private static String maskDocumentId(byte[] pdf) {
         String text = new String(pdf, StandardCharsets.ISO_8859_1);
-        java.util.regex.Matcher m = DOCUMENT_ID.matcher(text);
-        assertTrue(m.find(), "trailer /ID must be two 32-hex-digit strings");
-        return m.replaceAll("/ID[<id><id>]");
+        Matcher m = DOCUMENT_ID.matcher(text);
+        if (m.find()) {
+            return m.replaceAll("/ID[<id><id>]");
+        }
+        // Stub-bridge saves preserve input bytes and may carry no /ID at
+        // all; a present but malformed /ID is a broken trailer, not a mask.
+        assertFalse(text.contains("/ID"), "malformed trailer /ID");
+        return text;
     }
 
     /**
