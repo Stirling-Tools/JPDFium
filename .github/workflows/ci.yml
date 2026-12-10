@@ -52,7 +52,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install build deps (Linux)
         if: runner.os == 'Linux'
@@ -116,7 +116,7 @@ jobs:
         # Temurin 25 is a jmod-less runtime under JEP 493. ProGuard still needs
         # Java library class files, so use GraalVM's full JDK for this
         # measurement only; the production build stays on Temurin.
-        uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
         with:
           java-version: '25'
           distribution: 'graalvm'
@@ -207,7 +207,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -239,7 +239,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install system libvips and codec dependencies
         run: |
@@ -285,7 +285,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -339,7 +339,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -386,7 +386,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -463,7 +463,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -495,7 +495,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -556,14 +556,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
         with:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           native-image-job-reports: 'true'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -595,7 +595,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Run the README example against the published artifacts
         run: ./gradlew -p examples/render-first-page run --args="sample.pdf page-1.png" --no-daemon
