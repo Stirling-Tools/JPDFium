@@ -1,0 +1,30 @@
+# cargo-fuzz targets. Run from native/rust/jpdfium-impl on nightly:
+#   cargo fuzz run repair_lopdf -- -max_total_time=300 fuzz/corpus/repair_lopdf
+#   cargo fuzz run compress_pdf -- -max_total_time=300 fuzz/corpus/compress_pdf
+# Both targets seed from the committed complete-document fixtures under
+# corpus/<target>/ (copied from jpdfium/src/test/resources/pdfs/general/).
+[package]
+name = "jpdfium-fuzz"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+jpdfium-impl = { path = ".." }
+# Same lopdf configuration as jpdfium-impl; used by compress_pdf to bound
+# decoded stream sizes before the production pipeline expands them.
+lopdf = { version = "0.47.0", default-features = false }
+
+[[bin]]
+name = "repair_lopdf"
+path = "src/repair_lopdf.rs"
+
+[[bin]]
+name = "compress_pdf"
+path = "src/compress_pdf.rs"
+
+[package.metadata]
+cargo-fuzz = true

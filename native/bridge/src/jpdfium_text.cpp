@@ -15,6 +15,11 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 
+// Bound JSON text extraction output. Per-char JSON size varies with font
+// name length, so the loops below check the accumulated size periodically
+// and fail instead of growing the string without limit on hostile inputs.
+constexpr std::streamoff kMaxTextJsonBytes = 256 * 1024 * 1024;
+
 // UTF-8 -> UTF-16LE for FPDFText_FindStart (PDFium expects UTF-16LE, not wchar_t).
 // Truncated sequences yield U+FFFD instead of reading past the terminator: a
 // lead byte near the end of the buffer must not consume the NUL and keep
@@ -103,6 +108,9 @@ int32_t jpdfium_text_get_char_positions(int64_t page, char** json) {
         bool first = true;
 
         for (int i = 0; i < count; ++i) {
+            if ((i & 0xFFF) == 0 && static_cast<std::streamoff>(os.tellp()) > kMaxTextJsonBytes) {
+                return JPDFIUM_ERR_TOO_LARGE;
+            }
             unsigned int uni = FPDFText_GetUnicode(tp.get(), i);
             if (uni == 0) continue;
 
@@ -157,6 +165,9 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
 
         char fontbuf[256];
         for (int i = 0; i < count; ++i) {
+            if ((i & 0xFFF) == 0 && static_cast<std::streamoff>(os.tellp()) > kMaxTextJsonBytes) {
+                return JPDFIUM_ERR_TOO_LARGE;
+            }
             unsigned int uni = FPDFText_GetUnicode(tp.get(), i);
             if (uni == 0) continue;
 

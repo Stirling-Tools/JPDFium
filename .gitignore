@@ -126,3 +126,11 @@ native/build-cost/
 docs/images/*-source.zip
 __pycache__/
 *.pyc
+
+# Fuzzing debris (regression corpus lives in native/bridge/fuzz/regressions/)
+/hs_err_pid*.log
+/fuzz-*.log
+/slow-unit-*
+/crash-*
+/timeout-*
+/oom-*

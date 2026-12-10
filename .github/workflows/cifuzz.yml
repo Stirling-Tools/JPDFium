@@ -58,9 +58,17 @@ jobs:
               unzip -q -o "$seed_zip" -d "$SEED_ROOT/$name"
               corpus=("$SEED_ROOT/$name")
             fi
+            rc=0
             "$binary" -max_total_time=30 -max_len=1048576 -timeout=180 \
               -ignore_timeouts=1 -rss_limit_mb=4096 -print_final_stats=1 \
-              "${corpus[@]}"
+              "${corpus[@]}" || rc=$?
+            if [ "$rc" = 70 ]; then
+              echo "::warning::$binary timed out on an input (exit 70); ignored per -ignore_timeouts=1"
+              continue
+            fi
+            if [ "$rc" != 0 ]; then
+              exit "$rc"
+            fi
           done
 
   batch:

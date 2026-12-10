@@ -1120,10 +1120,19 @@ public final class PdfDocument implements AutoCloseable {
                         jpegs.add(encodeJpeg(img, 0.85f));
                     }
                 }
-                for (int i = 0; i < count; i++) {
-                    JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i], heights[i]);
+                try {
+                    for (int i = 0; i < count; i++) {
+                        JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i],
+                                heights[i]);
+                    }
+                    JpdfiumLib.docRebuildClean(handle);
+                } catch (JPDFiumException e) {
+                    if (e.isContentMutated()) {
+                        invalidateOpenPages();
+                        markContentModified();
+                    }
+                    throw e;
                 }
-                JpdfiumLib.docRebuildClean(handle);
                 invalidateOpenPages();
                 markContentModified();
             }
@@ -1488,7 +1497,15 @@ public final class PdfDocument implements AutoCloseable {
         try (PdfPage page = page(pageIndex)) {
             page.flattenForDisplay();
         }
-        JpdfiumLib.pageToImage(handle, pageIndex, dpi);
+        try {
+            JpdfiumLib.pageToImage(handle, pageIndex, dpi);
+        } catch (JPDFiumException e) {
+            if (e.isContentMutated()) {
+                invalidateOpenPages();
+                markContentModified();
+            }
+            throw e;
+        }
         // The page is replaced by an image, so the document no longer matches
         // the bytes it was opened with.
         invalidateOpenPages();

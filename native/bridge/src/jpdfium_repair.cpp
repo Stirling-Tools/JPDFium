@@ -479,7 +479,10 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
         os << "\"trailer_valid\":true,";
         os << "\"issues\":" << warnings_to_json(warnings);
 
-    } catch (QPDFExc& e) {
+    } catch (const std::exception& e) {
+        // qpdf throws std::runtime_error here as well as QPDFExc. Catching
+        // only QPDFExc let it escape across the C ABI and terminate the
+        // process. Regression: fuzz/regressions/repair-inspect-exception-escape.pdf
         std::string msg = e.what();
         std::string escaped;
         escaped.reserve(msg.size());
@@ -498,6 +501,13 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
         os << "\"xref_valid\":false,";
         os << "\"trailer_valid\":false,";
         os << "\"issues\":[{\"message\":\"" << escaped << "\"}]";
+    } catch (...) {
+        os << "\"status\":\"fatal\",";
+        os << "\"warning_count\":0,";
+        os << "\"page_count\":0,";
+        os << "\"xref_valid\":false,";
+        os << "\"trailer_valid\":false,";
+        os << "\"issues\":[{\"message\":\"unknown error\"}]";
     }
 
     os << "}";

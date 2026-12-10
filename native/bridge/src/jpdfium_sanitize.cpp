@@ -158,9 +158,24 @@ std::shared_ptr<Buffer> streamData(QPDFObjectHandle obj) {
     if (!obj.isStream()) return nullptr;
     try {
         return obj.getStreamData(qpdf_dl_generalized);
-    } catch (const QPDFExc&) {
+    } catch (const std::exception&) {
+        // qpdf throws std::runtime_error from stream decoding too. Treat
+        // every decode failure alike. Callers already null-check.
         return nullptr;
     }
+}
+
+// Strict variant for callers where a skipped stream would silently
+// produce wrong results (content scans feeding the ToUnicode filter,
+// annotation-contents literal checks, metadata scrubbing): a present
+// stream that cannot be decoded refuses the save instead of being
+// treated as empty. Non-streams keep the lenient nullptr contract.
+std::shared_ptr<Buffer> streamDataRequired(QPDFObjectHandle obj, const char* what) {
+    auto buf = streamData(obj);
+    if (!buf && obj.isStream()) {
+        throw std::runtime_error(std::string("undecodable ") + what);
+    }
+    return buf;
 }
 
 // ---- ToUnicode CMap parsing (bfchar / bfrange) ----
@@ -428,7 +443,7 @@ void scanResourceScope(QPDFObjectHandle res, ContentScan& globalScan,
             std::string id = xo.getObjGen().unparse();
             if (visitedObjs.count(id)) continue;
             visitedObjs.insert(id);
-            auto buf = streamData(xo);
+            auto buf = streamDataRequired(xo, "form XObject stream");
             QPDFObjectHandle xoDict = xo.isStream() ? xo.getDict() : xo;
             if (buf) {
                 // Form content resolves font names through the FORM's own
@@ -436,7 +451,7 @@ void scanResourceScope(QPDFObjectHandle res, ContentScan& globalScan,
                 QPDFObjectHandle formRes =
                     xoDict.hasKey("/Resources") ? xoDict.getKey("/Resources") : res;
                 auto scanBuf = [&](QPDFObjectHandle s) {
-                    auto b = streamData(s);
+                    auto b = streamDataRequired(s, "form content stream");
                     if (b)
                         scanContentStream(std::string(reinterpret_cast<const char*>(b->getBuffer()),
                                                       b->getSize()),
@@ -538,7 +553,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             QPDFObjectHandle meta = trailer.hasKey("/Metadata")
                                         ? trailer.getKey("/Metadata")
                                         : trailer.getKey("/Root").getKey("/Metadata");
-            auto buf = streamData(meta);
+            auto buf = streamDataRequired(meta, "/Metadata stream");
             if (buf) {
                 std::string xml(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
                 scrubXmpXml(xml, lits);
@@ -618,7 +633,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                         if (a.hasKey("/Contents")) {
                             QPDFObjectHandle v = a.getKey("/Contents");
                             if (v.isString()) text += v.getUTF8Value();
-                            auto buf = streamData(v);
+                            auto buf = streamDataRequired(v, "annotation contents stream");
                             if (buf)
                                 text.append(reinterpret_cast<const char*>(buf->getBuffer()),
                                             buf->getSize());
@@ -637,7 +652,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             if (page.hasKey("/Contents")) {
                 QPDFObjectHandle contents = page.getKey("/Contents");
                 auto scanOne = [&](QPDFObjectHandle s) {
-                    auto buf = streamData(s);
+                    auto buf = streamDataRequired(s, "content stream");
                     if (buf)
                         scanContentStream(
                             std::string(reinterpret_cast<const char*>(buf->getBuffer()),

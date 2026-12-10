@@ -323,7 +323,9 @@ struct StubFlashText {
 
 std::unordered_map<int64_t, StubDoc> g_docs;
 std::unordered_map<int64_t, std::string> g_page_text;
-std::unordered_map<int64_t, int> g_page_annots;   // page -> pending REDACT count
+std::unordered_map<int64_t, int> g_page_annots;  // page -> pending REDACT count
+std::unordered_map<int64_t, std::vector<std::array<float, 4>>>
+    g_page_redact_rects;  // page -> REDACT rects (x, y, w, h), parallel to g_page_annots
 std::unordered_map<int64_t, int64_t> g_page_doc;  // page -> owning doc handle
 std::unordered_map<int64_t, int32_t> g_page_idx;  // page -> page index in doc
 std::unordered_map<int64_t, StubPattern> g_pcre;
@@ -1257,9 +1259,10 @@ int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
 
 // Annotation-Based Redaction (Mark -> Commit)
 
-int32_t jpdfium_annot_create_redact(int64_t page, float, float, float, float, uint32_t,
+int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, float h, uint32_t,
                                     int32_t* annot_index) noexcept {
     int idx = g_page_annots[page]++;
+    g_page_redact_rects[page].push_back({x, y, w, h});
     if (annot_index) *annot_index = idx;
     if (auto it = g_page_doc.find(page); it != g_page_doc.end()) {
         g_docs[it->second].unappliedRedactMarksCount++;
@@ -1281,6 +1284,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
             if (words[i]) matches += count_occurrences(text, words[i], case_sensitive != 0);
     }
     g_page_annots[page] += matches;
+    for (int i = 0; i < matches; ++i) g_page_redact_rects[page].push_back({0, 0, 0, 0});
     if (match_count) *match_count = matches;
     if (auto it = g_page_doc.find(page); it != g_page_doc.end()) {
         g_docs[it->second].unappliedRedactMarksCount += matches;
@@ -1301,12 +1305,32 @@ int32_t jpdfium_annot_count_redacts(int64_t page, int32_t* count) noexcept {
     return JPDFIUM_OK;
 }
 
-int32_t jpdfium_annot_get_redacts_json(int64_t, char** json) noexcept {
-    *json = dup_cstring("[]");
+int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
+    std::string out = "[";
+    bool first = true;
+    if (auto it = g_page_redact_rects.find(page); it != g_page_redact_rects.end()) {
+        int idx = 0;
+        for (const auto& r : it->second) {
+            char entry[128];
+            std::snprintf(entry, sizeof(entry),
+                          "%s{\"idx\":%d,\"x\":%g,\"y\":%g,\"w\":%g,\"h\":%g}", first ? "" : ",",
+                          idx++, static_cast<double>(r[0]), static_cast<double>(r[1]),
+                          static_cast<double>(r[2]), static_cast<double>(r[3]));
+            out += entry;
+            first = false;
+        }
+    }
+    out += ']';
+    *json = dup_cstring(out);
     return JPDFIUM_OK;
 }
 
-int32_t jpdfium_annot_remove_redact(int64_t page, int32_t) noexcept {
+int32_t jpdfium_annot_remove_redact(int64_t page, int32_t annot_index) noexcept {
+    if (auto rit = g_page_redact_rects.find(page);
+        rit != g_page_redact_rects.end() && annot_index >= 0 &&
+        annot_index < static_cast<int>(rit->second.size())) {
+        rit->second.erase(rit->second.begin() + annot_index);
+    }
     if (auto it = g_page_annots.find(page); it != g_page_annots.end() && it->second > 0) {
         --it->second;
         if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
@@ -1326,6 +1350,7 @@ int32_t jpdfium_annot_clear_redacts(int64_t page) noexcept {
         count = it->second;
         g_page_annots.erase(it);
     }
+    g_page_redact_rects.erase(page);
     if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
         g_docs[dit->second].unappliedRedactMarksCount =
             std::max(0, g_docs[dit->second].unappliedRedactMarksCount - count);
@@ -1347,6 +1372,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t, int32_t remove_content,
         pending = it->second;
         g_page_annots.erase(it);
     }
+    g_page_redact_rects.erase(page);
     if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
         g_docs[dit->second].unappliedRedactMarksCount =
             std::max(0, g_docs[dit->second].unappliedRedactMarksCount - pending);
