@@ -138,6 +138,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         }
     }
 
+    // Save through the sanitize-on-save path so the redaction sanitize
+    // stage (including its content/form scans) is fuzz-covered.
+    jpdfium_doc_set_sanitize_on_save(doc, 1);
     uint8_t* saved = nullptr;
     int64_t savedLen = 0;
     if (jpdfium_doc_save_bytes(doc, &saved, &savedLen) == JPDFIUM_OK) freeBuffer(saved);
