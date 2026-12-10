@@ -301,6 +301,8 @@ struct StubDoc {
     bool sanitizeOnSave = false;
     int32_t unappliedRedactMarksCount = 0;
     std::unordered_map<int32_t, int> pagePendingMarks;
+    // Logical page -> REDACT rects, restored into the handle-keyed map on page reopen.
+    std::unordered_map<int32_t, std::vector<std::array<float, 4>>> pageRedactRects;
     std::string sanitizeReport;
     int32_t pageCount = 3;
 
@@ -323,7 +325,9 @@ struct StubFlashText {
 
 std::unordered_map<int64_t, StubDoc> g_docs;
 std::unordered_map<int64_t, std::string> g_page_text;
-std::unordered_map<int64_t, int> g_page_annots;   // page -> pending REDACT count
+std::unordered_map<int64_t, int> g_page_annots;  // page -> pending REDACT count
+// page -> created rects, parallel to g_page_annots (same invariant: size == count)
+std::unordered_map<int64_t, std::vector<std::array<float, 4>>> g_page_redact_rects;
 std::unordered_map<int64_t, int64_t> g_page_doc;  // page -> owning doc handle
 std::unordered_map<int64_t, int32_t> g_page_idx;  // page -> page index in doc
 std::unordered_map<int64_t, StubPattern> g_pcre;
@@ -657,6 +661,16 @@ int32_t jpdfium_doc_save_to_file(int64_t handle, const char* path, int64_t max_b
 }
 
 void jpdfium_doc_close(int64_t handle) noexcept {
+    // Drop handle-keyed rectangles of this document's open pages; the
+    // per-document store dies with the StubDoc below.
+    for (auto it = g_page_doc.begin(); it != g_page_doc.end();) {
+        if (it->second == handle) {
+            g_page_redact_rects.erase(it->first);
+            it = g_page_doc.erase(it);
+        } else {
+            ++it;
+        }
+    }
     g_docs.erase(handle);
 }
 
@@ -675,6 +689,11 @@ int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {
         auto pit = dit->second.pagePendingMarks.find(idx);
         if (pit != dit->second.pagePendingMarks.end()) {
             g_page_annots[*handle] = pit->second;
+        }
+        auto rit = dit->second.pageRedactRects.find(idx);
+        if (rit != dit->second.pageRedactRects.end()) {
+            g_page_redact_rects[*handle] = rit->second;
+            dit->second.pageRedactRects.erase(rit);
         }
     }
     if (auto tit = g_page_text.find(doc); tit != g_page_text.end()) {
@@ -716,6 +735,23 @@ void jpdfium_page_close(int64_t handle) noexcept {
             }
         }
     }
+    // Park rectangles in the owning document so a reopen restores them and
+    // doc close releases them, instead of leaking per closed handle.
+    if (auto dit = g_page_doc.find(handle); dit != g_page_doc.end()) {
+        if (auto pit = g_page_idx.find(handle); pit != g_page_idx.end()) {
+            if (auto rit = g_page_redact_rects.find(handle);
+                rit != g_page_redact_rects.end()) {
+                try {
+                    if (auto docIt = g_docs.find(dit->second); docIt != g_docs.end()) {
+                        docIt->second.pageRedactRects[pit->second] = rit->second;
+                    }
+                } catch (...) {
+                    // Allocation failure on a noexcept close path: drop the rects.
+                }
+            }
+        }
+    }
+    g_page_redact_rects.erase(handle);
     g_page_text.erase(handle);
     g_page_annots.erase(handle);
     g_page_doc.erase(handle);
@@ -1257,9 +1293,12 @@ int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
 
 // Annotation-Based Redaction (Mark -> Commit)
 
-int32_t jpdfium_annot_create_redact(int64_t page, float, float, float, float, uint32_t,
+int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, float h, uint32_t,
                                     int32_t* annot_index) noexcept {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h))
+        return JPDFIUM_ERR_INVALID;
     int idx = g_page_annots[page]++;
+    g_page_redact_rects[page].push_back({x, y, w, h});
     if (annot_index) *annot_index = idx;
     if (auto it = g_page_doc.find(page); it != g_page_doc.end()) {
         g_docs[it->second].unappliedRedactMarksCount++;
@@ -1281,6 +1320,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
             if (words[i]) matches += count_occurrences(text, words[i], case_sensitive != 0);
     }
     g_page_annots[page] += matches;
+    for (int i = 0; i < matches; ++i) g_page_redact_rects[page].push_back({0.f, 0.f, 0.f, 0.f});
     if (match_count) *match_count = matches;
     if (auto it = g_page_doc.find(page); it != g_page_doc.end()) {
         g_docs[it->second].unappliedRedactMarksCount += matches;
@@ -1301,12 +1341,34 @@ int32_t jpdfium_annot_count_redacts(int64_t page, int32_t* count) noexcept {
     return JPDFIUM_OK;
 }
 
-int32_t jpdfium_annot_get_redacts_json(int64_t, char** json) noexcept {
-    *json = dup_cstring("[]");
+int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
+    std::string out = "[";
+    bool first = true;
+    if (auto it = g_page_redact_rects.find(page); it != g_page_redact_rects.end()) {
+        char buf[160];
+        for (size_t i = 0; i < it->second.size(); ++i) {
+            const auto& r = it->second[i];
+            std::snprintf(buf, sizeof(buf), "%s{\"idx\":%zu,\"x\":%g,\"y\":%g,\"w\":%g,\"h\":%g}",
+                          first ? "" : ",", i, static_cast<double>(r[0]), static_cast<double>(r[1]),
+                          static_cast<double>(r[2]), static_cast<double>(r[3]));
+            out += buf;
+            first = false;
+        }
+    }
+    out += "]";
+    *json = dup_cstring(out);
     return JPDFIUM_OK;
 }
 
-int32_t jpdfium_annot_remove_redact(int64_t page, int32_t) noexcept {
+int32_t jpdfium_annot_remove_redact(int64_t page, int32_t annot_index) noexcept {
+    // Reject out-of-range indices before touching either store, matching the
+    // real implementation; decrementing the count alone desyncs the two.
+    auto rit = g_page_redact_rects.find(page);
+    if (rit == g_page_redact_rects.end() || annot_index < 0 ||
+        static_cast<size_t>(annot_index) >= rit->second.size()) {
+        return JPDFIUM_ERR_NOT_FOUND;
+    }
+    rit->second.erase(rit->second.begin() + annot_index);
     if (auto it = g_page_annots.find(page); it != g_page_annots.end() && it->second > 0) {
         --it->second;
         if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
@@ -1326,11 +1388,13 @@ int32_t jpdfium_annot_clear_redacts(int64_t page) noexcept {
         count = it->second;
         g_page_annots.erase(it);
     }
+    g_page_redact_rects.erase(page);
     if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
         g_docs[dit->second].unappliedRedactMarksCount =
             std::max(0, g_docs[dit->second].unappliedRedactMarksCount - count);
         if (auto pit = g_page_idx.find(page); pit != g_page_idx.end()) {
             g_docs[dit->second].pagePendingMarks.erase(pit->second);
+            g_docs[dit->second].pageRedactRects.erase(pit->second);
         }
         if (count > 0) {
             g_docs[dit->second].hasMutatedRedaction = true;
@@ -1347,11 +1411,13 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t, int32_t remove_content,
         pending = it->second;
         g_page_annots.erase(it);
     }
+    g_page_redact_rects.erase(page);
     if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
         g_docs[dit->second].unappliedRedactMarksCount =
             std::max(0, g_docs[dit->second].unappliedRedactMarksCount - pending);
         if (auto pit = g_page_idx.find(page); pit != g_page_idx.end()) {
             g_docs[dit->second].pagePendingMarks.erase(pit->second);
+            g_docs[dit->second].pageRedactRects.erase(pit->second);
         }
         g_docs[dit->second].hasMutatedRedaction = true;
     }

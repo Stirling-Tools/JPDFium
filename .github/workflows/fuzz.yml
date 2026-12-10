@@ -317,7 +317,20 @@ jobs:
           fi
           CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
           export LD_LIBRARY_PATH="$CLANG_RUNTIME:$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          native/build-fuzz/jpdfium_fuzz \
+          # libFuzzer exits 70 when any input times out despite
+          # -ignore_timeouts=1; on PRs that breaks the whole step before the
+          # remaining targets run. Tolerate 70 only when timeouts are
+          # ignored; scheduled/manual runs stay fatal.
+          run_timed() {
+            local rc=0
+            "$@" || rc=$?
+            if [ "$rc" = 70 ] && [ "$IGNORE_TIMEOUTS" = 1 ]; then
+              echo "::warning::$1 timed out on an input (exit 70); ignored per -ignore_timeouts=1"
+              return 0
+            fi
+            return "$rc"
+          }
+          run_timed native/build-fuzz/jpdfium_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=120 \
@@ -328,7 +341,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/corpus
-          native/build-fuzz/jpdfium_lifecycle_fuzz \
+          run_timed native/build-fuzz/jpdfium_lifecycle_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=90 \
@@ -339,7 +352,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/lifecycle-corpus
-          native/build-fuzz/jpdfium_codec_fuzz \
+          run_timed native/build-fuzz/jpdfium_codec_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=90 \
@@ -350,7 +363,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/codec-corpus
-          native/build-fuzz/jpdfium_font_fuzz \
+          run_timed native/build-fuzz/jpdfium_font_fuzz \
             -max_total_time="$DURATION" \
             -max_len=8388608 \
             -timeout=90 \
@@ -360,7 +373,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/font-corpus
-          native/build-fuzz/jpdfium_stream_fuzz \
+          run_timed native/build-fuzz/jpdfium_stream_fuzz \
             -max_total_time="$DURATION" \
             -max_len=8388608 \
             -timeout=90 \
@@ -370,7 +383,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/stream-corpus
-          native/build-fuzz/jpdfium_filter_fuzz \
+          run_timed native/build-fuzz/jpdfium_filter_fuzz \
             -max_total_time="$DURATION" \
             -max_len=1048576 \
             -timeout=90 \
@@ -388,7 +401,7 @@ jobs:
               redact) target=jpdfium_redact_fuzz ;;
             esac
             corpus="native/build-fuzz/${feature}-corpus"
-            "native/build-fuzz/$target" \
+            run_timed "native/build-fuzz/$target" \
               -max_total_time="$DURATION" \
               -max_len=4194304 \
               -timeout=90 \
