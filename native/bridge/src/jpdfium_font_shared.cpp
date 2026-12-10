@@ -900,6 +900,16 @@ FT_UInt gidForName(FT_Face face, std::string const& name) {
     if (FT_HAS_GLYPH_NAMES(face)) {
         if (FT_UInt gid = FT_Get_Name_Index(face, name.c_str())) return gid;
     }
+    // The AGL uXXXX form requires uppercase hex digits; uniXXXX keeps its
+    // leniency inside unicodeForGlyphName. A lowercase uXXXX escape is not
+    // a glyph name and must not resolve through the Unicode fallback below.
+    const std::string stripped = detail::stripGlyphVariant(name);
+    if (stripped.size() >= 5 && stripped.size() <= 7 && stripped[0] == 'u' &&
+        stripped.compare(0, 3, "uni") != 0) {
+        for (char c : stripped.substr(1)) {
+            if (!std::isdigit(static_cast<unsigned char>(c)) && !(c >= 'A' && c <= 'F')) return 0;
+        }
+    }
     uint32_t u = unicodeForGlyphName(name);
     if (u && !FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return FT_Get_Char_Index(face, u);
     return 0;
