@@ -456,8 +456,11 @@ jobs:
               "$corpus"
           done
 
+      # Also upload on success when ignored timeouts left reproducers behind:
+      # the step stays green on PRs (exit 70 tolerated), but the slow inputs
+      # must not vanish with the runner.
       - name: Upload crash artifacts
-        if: failure()
+        if: failure() || hashFiles('native/build-fuzz/artifacts/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-fuzz-artifacts-${{ github.run_id }}
