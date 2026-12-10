@@ -183,6 +183,10 @@ struct DocCore {
     // replaced (document reload, page raster replacement). Pages capture it
     // at open; a mismatch means their FPDF_PAGE outlived its document.
     int64_t generation = 0;
+    // Cached per-page verdicts for whether FPDFPage_GenerateContent is safe
+    // on the page dict (page-tree leaf), for generateContentVerdictGeneration.
+    std::optional<std::vector<bool>> generateContentLeafVerdicts;
+    int64_t generateContentVerdictGeneration = -1;
     // Monotonic metadata mutation counter. XMP snapshots carry the value they
     // observed so a candidate cannot be committed after /Info was stripped.
     int64_t metadataRevision = 0;
