@@ -764,6 +764,12 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
         const int subtype = FPDFAnnot_GetSubtype(annot);
         const bool isWidget = subtype == FPDF_ANNOT_WIDGET || subtype == FPDF_ANNOT_XFAWIDGET;
         const bool hasAP = FPDFAnnot_HasKey(annot, "AP") != 0;
+        // State-dictionary appearances without /AS crash PDFium flatten;
+        // fail closed here where the dictionary form cannot be inspected.
+        if (isWidget && hasAP && FPDFAnnot_HasKey(annot, "AS") == 0) {
+            FPDFPage_CloseAnnot(annot);
+            return true;
+        }
         if (isWidget && hasAP) {
             const unsigned long apLen =
                 FPDFAnnot_GetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr, 0);
@@ -807,9 +813,13 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     return ok && !writer.overflowed;
 }
 
-bool appearanceValueSafe(QPDFObjectHandle value) {
+bool appearanceValueSafe(QPDFObjectHandle value, QPDFObjectHandle const& annot) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
+    // State-dictionary appearances need the annotation's /AS state: without
+    // it PDFium's flatten dereferences a null object (fuzz crash
+    // 43314b97: widget /AP /N dictionary with no /AS).
+    if (!annot.hasKey("/AS") || !annot.getKey("/AS").isName()) return false;
     const std::set<std::string> keys = value.getKeys();
     if (keys.empty()) return false;
     for (const std::string& key : keys) {
@@ -826,7 +836,7 @@ bool pageAppearanceSafe(QPDFObjectHandle const& page) {
         QPDFObjectHandle ap = annot.getKey("/AP");
         if (!ap.isDictionary()) return false;
         for (const char* key : {"/N", "/R", "/D"}) {
-            if (ap.hasKey(key) && !appearanceValueSafe(ap.getKey(key))) return false;
+            if (ap.hasKey(key) && !appearanceValueSafe(ap.getKey(key), annot)) return false;
         }
     }
     return true;
