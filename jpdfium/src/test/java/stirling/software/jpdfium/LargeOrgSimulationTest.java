@@ -165,9 +165,13 @@ final class LargeOrgSimulationTest {
         }
 
         // A worker failure outside the per-operation catch must fail the
-        // simulation, not pass on the submission count alone.
-        for (Future<?> future : futures) {
-            assertDoesNotThrow(() -> future.get(), "worker task failed");
+        // simulation, not pass on the submission count alone. Only after
+        // confirmed termination: an untimed get() on a worker still inside a
+        // native call would block past the bounded waits above.
+        if (finished) {
+            for (Future<?> future : futures) {
+                assertDoesNotThrow(() -> future.get(), "worker task failed");
+            }
         }
 
         List<Long> sorted = new ArrayList<>(latencies);

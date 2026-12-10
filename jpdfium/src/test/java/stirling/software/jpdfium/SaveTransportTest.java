@@ -341,8 +341,13 @@ class SaveTransportTest {
         }
     }
 
+    private static final java.util.regex.Pattern DOCUMENT_ID =
+            java.util.regex.Pattern.compile("/ID\\s*\\[\\s*<[0-9A-Fa-f]{32}>\\s*<[0-9A-Fa-f]{32}>\\s*\\]");
+
     private static String maskDocumentId(byte[] pdf) {
         String text = new String(pdf, StandardCharsets.ISO_8859_1);
-        return text.replaceAll("/ID\\s*\\[\\s*<[^>]*>\\s*<[^>]*>\\s*\\]", "/ID[<id><id>]");
+        java.util.regex.Matcher m = DOCUMENT_ID.matcher(text);
+        assertTrue(m.find(), "trailer /ID must be two 32-hex-digit strings");
+        return m.replaceAll("/ID[<id><id>]");
     }
 }
