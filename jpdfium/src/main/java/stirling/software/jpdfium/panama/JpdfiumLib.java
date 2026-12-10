@@ -1641,15 +1641,37 @@ public final class JpdfiumLib {
     }
 
     public static void pageReplaceWithJpeg(long doc, int pageIndex, byte[] jpegData, float wPt, float hPt) {
+        pageReplaceWithJpeg(doc, pageIndex, jpegData, wPt, hPt, true);
+    }
+
+    /**
+     * @param verify round-trip-verify the document after this replacement. Batch
+     *               callers pass false per page and verify once via
+     *               {@link #docVerifyRoundtrip(long)} instead of paying a full
+     *               document save/reopen per page.
+     */
+    public static void pageReplaceWithJpeg(long doc, int pageIndex, byte[] jpegData, float wPt,
+                                           float hPt, boolean verify) {
         if (jpegData == null || jpegData.length == 0) {
             throw new IllegalArgumentException("jpegData must not be empty");
         }
         PdfiumRuntime.execute(() -> {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment seg = arena.allocateFrom(JAVA_BYTE, jpegData);
-                check(JpdfiumH.jpdfium_page_replace_with_jpeg(doc, pageIndex, seg, jpegData.length, wPt, hPt),
-                        "pageReplaceWithJpeg");
+                int rc = verify
+                        ? JpdfiumH.jpdfium_page_replace_with_jpeg(
+                                doc, pageIndex, seg, jpegData.length, wPt, hPt)
+                        : JpdfiumH.jpdfium_page_replace_with_jpeg_nv(
+                                doc, pageIndex, seg, jpegData.length, wPt, hPt);
+                check(rc, "pageReplaceWithJpeg");
             }
+        });
+    }
+
+    /** Verifies the document still round-trips after unverified batch replacements. */
+    public static void docVerifyRoundtrip(long doc) {
+        PdfiumRuntime.execute(() -> {
+            check(JpdfiumH.jpdfium_doc_verify_roundtrip(doc), "docVerifyRoundtrip");
         });
     }
 

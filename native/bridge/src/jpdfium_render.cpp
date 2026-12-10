@@ -25,6 +25,7 @@
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_staging.h"
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__x86_64__) || defined(_M_X64)
@@ -814,9 +815,11 @@ int32_t prepare_replacement_page(DocWrapper* dw, int32_t insertAt, UniquePage& p
 // object. The verification copy is streamed to disk (no in-memory size
 // cap, so large file-backed documents verify too) and saved with security
 // removed, so reopening it needs no password; the live document's
-// encryption is untouched. Returns true when verification unavailable
-// (temp file cannot be created) rather than failing a valid operation.
-bool documentRoundTrips(FPDF_DOCUMENT doc) {
+// encryption is untouched. When maySkip is set, returns true when
+// verification is unavailable (temp file cannot be created) rather than
+// failing a valid operation; explicit verifiers pass false so success
+// always means the verification actually ran.
+bool documentRoundTrips(FPDF_DOCUMENT doc, bool maySkip) {
     struct FileWriter : FPDF_FILEWRITE {
         FILE* file = nullptr;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
@@ -827,16 +830,31 @@ bool documentRoundTrips(FPDF_DOCUMENT doc) {
     std::error_code ec;
     std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
     if (ec) dir = ".";
-    static std::atomic<uint64_t> sequence{0};
-    static const uint64_t nonce = [] {
-        std::random_device random;
-        return (static_cast<uint64_t>(random()) << 32) ^ static_cast<uint64_t>(random());
-    }();
-    std::filesystem::path path = dir / ("jpdfium-verify-" + std::to_string(nonce) + "-" +
-                                        std::to_string(sequence.fetch_add(1)) + ".pdf");
-    const std::string pathStr = path.string();
-    FILE* file = std::fopen(pathStr.c_str(), "wb");
-    if (!file) return true;
+    // Exclusive, owner-only create (the copy carries security removed):
+    // a predictable name in a shared temp dir would let another local user
+    // pre-plant a symlink or read the plaintext during verification.
+    jpdfium_staging::StagedFile staged;
+    try {
+        jpdfium_staging::OpenUniqueSibling((dir / "jpdfium-verify.pdf").string(), &staged);
+    } catch (...) {
+        return maySkip;  // verification unavailable
+    }
+    // Scoped cleanup so a throw below (e.g. NativePath allocation) cannot
+    // leak the open descriptor or strand the temp file. The cleanup uses
+    // only C stdio so it cannot throw. Explicit paths below release the
+    // guard after their checked fclose/remove.
+    struct StagedGuard {
+        FILE* file = nullptr;
+        std::string path;
+        ~StagedGuard() {
+            if (file) std::fclose(file);
+            if (!path.empty()) std::remove(path.c_str());
+        }
+    };
+    StagedGuard guard{staged.file, staged.path};
+    staged.file = nullptr;
+    const std::filesystem::path path = jpdfium_staging::NativePath(staged.path);
+    FILE* file = guard.file;
     FileWriter writer;
     writer.version = 1;
     writer.WriteBlock = FileWriter::Write;
@@ -844,15 +862,22 @@ bool documentRoundTrips(FPDF_DOCUMENT doc) {
     const bool saved =
         FPDF_SaveAsCopy(doc, &writer, FPDF_NO_INCREMENTAL | FPDF_REMOVE_SECURITY) != 0;
     const bool closed = std::fclose(file) == 0;
+    guard.file = nullptr;  // fclose already attempted; guard must not retry
     if (!saved || !closed) {
         std::filesystem::remove(path, ec);
+        guard.path.clear();
         return false;
     }
-    FPDF_DOCUMENT reopened = FPDF_LoadDocument(pathStr.c_str(), nullptr);
+    FPDF_DOCUMENT reopened = FPDF_LoadDocument(staged.path.c_str(), nullptr);
+    bool ok = false;
+    if (reopened) {
+        ok = FPDF_GetPageCount(reopened) == FPDF_GetPageCount(doc);
+        // Close before removing: on Windows the open handle would block
+        // deletion and strand a complete security-removed copy.
+        FPDF_CloseDocument(reopened);
+    }
     std::filesystem::remove(path, ec);
-    if (!reopened) return false;
-    const bool ok = FPDF_GetPageCount(reopened) == FPDF_GetPageCount(doc);
-    FPDF_CloseDocument(reopened);
+    guard.path.clear();
     return ok;
 }
 
@@ -878,7 +903,7 @@ int32_t rasterize_page_into(DocWrapper* dw, int32_t pageIndex, UniquePage& page,
         // (catalog or /Pages root), deleting it can destroy the document
         // instead; fail loudly here rather than reporting success and
         // letting a later save emit unreadable bytes.
-        if (!documentRoundTrips(dw->core->doc)) return JPDFIUM_ERR_CONTENT_MUTATED;
+        if (!documentRoundTrips(dw->core->doc, true)) return JPDFIUM_ERR_CONTENT_MUTATED;
         return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
@@ -981,7 +1006,7 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
         // destroyed the document. Report the committed damage instead of
         // success. (The replacements are already in place and are not
         // rolled back past the commit point above.)
-        if (count > 0 && !documentRoundTrips(core.doc)) {
+        if (count > 0 && !documentRoundTrips(core.doc, true)) {
             return JPDFIUM_ERR_CONTENT_MUTATED;
         }
         return JPDFIUM_OK;
@@ -1028,9 +1053,9 @@ int32_t jpdfium_doc_rebuild_clean(int64_t docHandle) JPDFIUM_NOEXCEPT {
     }
 }
 
-int32_t jpdfium_page_replace_with_jpeg(int64_t docHandle, int32_t pageIndex,
-                                       const uint8_t* jpegData, int64_t jpegLen, float wPt,
-                                       float hPt) JPDFIUM_NOEXCEPT {
+namespace {
+int32_t pageReplaceWithJpegImpl(int64_t docHandle, int32_t pageIndex, const uint8_t* jpegData,
+                                int64_t jpegLen, float wPt, float hPt, bool verify) {
     try {
         DocWrapper* dw = decodeDoc(docHandle);
         if (!dw || !dw->core->doc || !jpegData || jpegLen <= 0 || !std::isfinite(wPt) ||
@@ -1088,7 +1113,36 @@ int32_t jpdfium_page_replace_with_jpeg(int64_t docHandle, int32_t pageIndex,
 
         FPDFPage_Delete(dw->core->doc, pageIndex);
         ++dw->core->generation;
-        if (!documentRoundTrips(dw->core->doc)) return JPDFIUM_ERR_CONTENT_MUTATED;
+        if (verify && !documentRoundTrips(dw->core->doc, true)) return JPDFIUM_ERR_CONTENT_MUTATED;
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
+}
+}  // namespace
+
+int32_t jpdfium_page_replace_with_jpeg(int64_t docHandle, int32_t pageIndex,
+                                       const uint8_t* jpegData, int64_t jpegLen, float wPt,
+                                       float hPt) JPDFIUM_NOEXCEPT {
+    return pageReplaceWithJpegImpl(docHandle, pageIndex, jpegData, jpegLen, wPt, hPt, true);
+}
+
+// No-verify variant for batch callers: verify once afterwards through
+// jpdfium_doc_verify_roundtrip instead of saving the whole document per page.
+int32_t jpdfium_page_replace_with_jpeg_nv(int64_t docHandle, int32_t pageIndex,
+                                          const uint8_t* jpegData, int64_t jpegLen, float wPt,
+                                          float hPt) JPDFIUM_NOEXCEPT {
+    return pageReplaceWithJpegImpl(docHandle, pageIndex, jpegData, jpegLen, wPt, hPt, false);
+}
+
+int32_t jpdfium_doc_verify_roundtrip(int64_t docHandle) JPDFIUM_NOEXCEPT {
+    try {
+        DocWrapper* dw = decodeDoc(docHandle);
+        if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
+        if (!documentRoundTrips(dw->core->doc, false)) {
+            ++dw->core->generation;
+            return JPDFIUM_ERR_CONTENT_MUTATED;
+        }
         return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;

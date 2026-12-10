@@ -1123,8 +1123,9 @@ public final class PdfDocument implements AutoCloseable {
                 try {
                     for (int i = 0; i < count; i++) {
                         JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i],
-                                heights[i]);
+                                heights[i], false);
                     }
+                    JpdfiumLib.docVerifyRoundtrip(handle);
                     JpdfiumLib.docRebuildClean(handle);
                 } catch (JPDFiumException e) {
                     if (e.isContentMutated()) {
