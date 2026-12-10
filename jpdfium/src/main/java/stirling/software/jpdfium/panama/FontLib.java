@@ -128,8 +128,10 @@ public final class FontLib {
                     try (Arena a = Arena.ofConfined()) {
                         // One allocation for both out-params: pointer at 0,
                         // glyph count at ADDRESS.byteSize().
-                        MemorySegment outSeg = a.allocate(
-                                ADDRESS.byteSize() + JAVA_INT.byteSize());
+                        // ADDRESS layout requests pointer alignment: the native
+                        // shaper writes a pointer at offset 0, so the block
+                        // must not come back byte-aligned only.
+                        MemorySegment outSeg = a.allocate(ADDRESS, 2);
                         MemorySegment countSeg = outSeg.asSlice(
                                 ADDRESS.byteSize(), JAVA_INT.byteSize());
                         JpdfiumLib.check((int) jpdfium_text_shape_packed.invokeExact(
