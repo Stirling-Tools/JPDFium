@@ -943,9 +943,32 @@ public final class PdfFontEmbedder {
         Map<String, Set<Integer>> result = new HashMap<>();
         try {
             for (PageText page : PdfTextExtractor.extractAll(doc)) {
-                for (TextChar ch : page.chars()) {
+                List<TextChar> chars = page.chars();
+                for (int ci = 0; ci < chars.size(); ci++) {
+                    TextChar ch = chars.get(ci);
                     if (ch.unicode() <= 0 || ch.fontName() == null || ch.fontName().isEmpty()) {
                         continue;
+                    }
+                    int cp = ch.unicode();
+                    if (cp >= 0xD800 && cp <= 0xDFFF) {
+                        // PDFium reports supplementary-plane chars as separate
+                        // UTF-16 surrogate halves. Recombine an adjacent
+                        // high+low pair from the same font; drop lone halves
+                        // (coverage cannot be checked for half a scalar).
+                        if (cp <= 0xDBFF && ci + 1 < chars.size()) {
+                            TextChar next = chars.get(ci + 1);
+                            int lo = next.unicode();
+                            if (lo >= 0xDC00 && lo <= 0xDFFF && next.fontName() != null
+                                    && !next.fontName().isEmpty()
+                                    && key(next.fontName()).equals(key(ch.fontName()))) {
+                                cp = Character.toCodePoint((char) cp, (char) lo);
+                                ci++;
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            continue;
+                        }
                     }
                     // PDFium reports raw character codes for glyphs without a
                     // Unicode mapping and U+FFFD when a ToUnicode entry is
@@ -955,12 +978,10 @@ public final class PdfFontEmbedder {
                     // replacement marker are excluded from the required set.
                     // The original font never renders them through a real glyph
                     // mapping either, so dropping them cannot change the text.
-                    if (ch.unicode() <= 0x1F || (ch.unicode() >= 0x7F && ch.unicode() <= 0x9F)
-                            || ch.unicode() == 0xFFFD) {
+                    if (cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F) || cp == 0xFFFD) {
                         continue;
                     }
-                    result.computeIfAbsent(key(ch.fontName()), k -> new HashSet<>())
-                            .add(ch.unicode());
+                    result.computeIfAbsent(key(ch.fontName()), k -> new HashSet<>()).add(cp);
                 }
             }
         } catch (Exception _) {
