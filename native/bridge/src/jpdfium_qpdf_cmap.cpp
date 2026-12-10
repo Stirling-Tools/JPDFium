@@ -697,14 +697,29 @@ struct FontScanContext {
     }
 
     bool tryEnterStream(FontScanState const& state, QPDFObjectHandle const& stream,
-                        StreamVisitKey& key, bool& tracked) {
+                        QPDFObjectHandle const& fallbackResources, StreamVisitKey& key,
+                        bool& tracked) {
         tracked = false;
         if (!allFonts) {
             if (!stream.isIndirect()) return true;
             key.streamGen = stream.getObjGen();
             key.fontIsDirect = true;
             key.directFontKey = state.selected ? "1" : "0";
-            tracked = true;
+            // A stream with its own /Resources, or inheriting indirect caller
+            // resources, scans identically on every visit: keep its key so
+            // shared streams are scanned once. Inherited direct resources can
+            // differ per caller under the same (empty) key, and own-resources
+            // streams carry their dict with them, so only the unpinned case
+            // releases the key after the scan (the fallback identity below
+            // keeps distinct indirect callers in distinct slots regardless).
+            const bool inherits = !stream.getDict().getKey("/Resources").isDictionary();
+            const bool pinned = !inherits || fallbackResources.isIndirect();
+            if (inherits && fallbackResources.isIndirect()) {
+                const auto gen = fallbackResources.getObjGen();
+                key.directFontKey +=
+                    "|" + std::to_string(gen.getObj()) + ":" + std::to_string(gen.getGen());
+            }
+            tracked = !pinned;
             return seenStreams.insert(key).second;
         }
         if (stream.isIndirect()) {
@@ -804,7 +819,7 @@ void scanContentStreamImpl(std::string_view data, QPDFObjectHandle const& resour
             if (form.isStream() && form.getDict().getKey("/Subtype").isNameAndEquals("/Form")) {
                 StreamVisitKey visitKey;
                 bool tracked = false;
-                if (ctx.tryEnterStream(state, form, visitKey, tracked)) {
+                if (ctx.tryEnterStream(state, form, resources, visitKey, tracked)) {
                     // Inherit caller resources when Form XObject omits its own /Resources.
                     auto formResources = form.getDict().getKey("/Resources");
                     if (!formResources.isDictionary()) formResources = resources;
@@ -841,7 +856,7 @@ void scanStreamWithResources(QPDFObjectHandle const& stream,
     FontScanState emptyState;
     StreamVisitKey visitKey;
     bool tracked = false;
-    if (!ctx.tryEnterStream(emptyState, stream, visitKey, tracked)) return;
+    if (!ctx.tryEnterStream(emptyState, stream, fallbackResources, visitKey, tracked)) return;
     auto streamResources = stream.getDict().getKey("/Resources");
     if (!streamResources.isDictionary()) streamResources = fallbackResources;
     auto data = readStreamBufferBounded(stream, qpdf_dl_generalized);
