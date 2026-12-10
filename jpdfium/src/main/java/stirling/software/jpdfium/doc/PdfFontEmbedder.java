@@ -366,7 +366,7 @@ public final class PdfFontEmbedder {
         try (PdfDocument doc = PdfDocument.open(pdf)) {
             visibleFonts = PdfFontAuditor.visibleFontKeys(doc);
             usedCodepoints = usedCodepoints(doc);
-        } catch (Exception _) {
+        } catch (RuntimeException _) {
             // If the document cannot be walked, do not suppress any font.
         }
         Map<String, Face> bundled = fontDirs.length == 0 ? bundledFaces() : null;
@@ -984,7 +984,7 @@ public final class PdfFontEmbedder {
                     result.computeIfAbsent(key(ch.fontName()), k -> new HashSet<>()).add(cp);
                 }
             }
-        } catch (Exception _) {
+        } catch (RuntimeException _) {
             return Map.of();
         }
         return result;
