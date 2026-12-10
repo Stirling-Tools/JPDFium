@@ -46,6 +46,7 @@
 struct Pcre2Pattern8 {
     pcre2_code* code;
     pcre2_match_data* match_data;
+    bool utf8 = false;
 };
 
 int32_t jpdfium_pcre2_compile(const char* pattern, uint32_t flags, int64_t* handle) {
@@ -73,6 +74,7 @@ int32_t jpdfium_pcre2_compile(const char* pattern, uint32_t flags, int64_t* hand
         auto* pw = new Pcre2Pattern8();
         pw->code = code;
         pw->match_data = pcre2_match_data_create_from_pattern(code, nullptr);
+        pw->utf8 = (flags & JPDFIUM_PCRE2_UTF) != 0;
 
         Pcre2HandleRegistry::instance().add(pw);
         *handle = reinterpret_cast<int64_t>(pw);
@@ -137,7 +139,20 @@ int32_t jpdfium_pcre2_match_all(int64_t pattern_handle, const char* text, char**
                     ",\"end\":" + std::to_string(static_cast<size_t>(end)) + ",\"match\":\"" +
                     escaped + "\"}";
 
-            offset = (end > start) ? end : end + 1;  // advance past zero-length matches
+            if (end > start) {
+                offset = end;
+            } else if (pw->utf8 && end < subject_len) {
+                // Zero-length match in UTF mode: advance one full code
+                // point so the next search starts on a character boundary.
+                // Byte+1 can land inside a multibyte character, which
+                // PCRE2 rejects with PCRE2_ERROR_BADUTFOFFSET.
+                const auto lead = static_cast<unsigned char>(text[end]);
+                const PCRE2_SIZE chrLen = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+                offset = end + chrLen;
+                if (offset > subject_len) offset = subject_len;
+            } else {
+                offset = end + 1;  // advance past zero-length matches
+            }
         }
 
         json += ']';
