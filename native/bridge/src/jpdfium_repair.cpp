@@ -160,11 +160,6 @@ bool publish_staged(const std::string& staging, const char* destination) {
     std::string staging;
     FILE* f = open_staging_sibling(path, staging);
     if (!f) return false;
-    if (len < 0) {
-        std::fclose(f);
-        std::remove(staging.c_str());
-        return false;
-    }
     const size_t wrote = std::fwrite(data, 1, static_cast<size_t>(len), f);
     const bool flushed = std::fclose(f) == 0;
     if (!flushed || wrote != static_cast<size_t>(len) || !publish_staged(staging, path)) {

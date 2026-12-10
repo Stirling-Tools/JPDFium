@@ -1706,8 +1706,8 @@ bool splitType1(std::span<const uint8_t> in, FontProgram& out) {
     }
     if (clear.empty() || binary.empty()) return false;
     out.bytes = clear + binary + tail;
-    out.length1 = static_cast<long long>(clear.size()),
-    out.length2 = static_cast<long long>(binary.size()),
+    out.length1 = static_cast<long long>(clear.size());
+    out.length2 = static_cast<long long>(binary.size());
     out.length3 = static_cast<long long>(tail.size());
     return true;
 }
@@ -2904,7 +2904,6 @@ std::string inspectFonts(QPDF& qpdf) {
             try {
                 auto data = toUnicode.getStreamData(qpdf_dl_generalized);
                 hasToUnicode = data && data->getSize() > 0;
-                // NOLINTNEXTLINE(bugprone-empty-catch)
                 // NOLINTNEXTLINE(bugprone-empty-catch)
             } catch (...) {
             }

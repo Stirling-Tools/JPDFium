@@ -1311,12 +1311,12 @@ int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
         bool first = true;
 
         for (int i = 0; i < total; ++i) {
-            FPDF_ANNOTATION a = FPDFPage_GetAnnot(pw->page, i);
+            UniqueAnnot a(FPDFPage_GetAnnot(pw->page, i));
             if (!a) continue;
 
-            if (FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_REDACT) {
+            if (FPDFAnnot_GetSubtype(a.get()) == FPDF_ANNOT_REDACT) {
                 FS_RECTF rect;
-                if (FPDFAnnot_GetRect(a, &rect)) {
+                if (FPDFAnnot_GetRect(a.get(), &rect)) {
                     if (!first) os << ',';
                     first = false;
                     os << "{\"idx\":" << i << ",\"x\":" << rect.left << ",\"y\":" << rect.bottom
@@ -1324,7 +1324,6 @@ int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
                        << ",\"h\":" << (rect.top - rect.bottom) << '}';
                 }
             }
-            FPDFPage_CloseAnnot(a);
         }
         os << ']';
 
