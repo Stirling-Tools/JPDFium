@@ -346,30 +346,44 @@ void removeActionKeys(QPDFObjectHandle obj) {
     }
 }
 
+// Iterative walkers with cycle protection. Only indirect objects enter
+// the visited set (their objgen is a stable identity); direct objects
+// share objgen 0 0 and form an acyclic tree, so they are always walked.
+// No depth cap: the worklist lives on the heap, and the visited set
+// bounds total work by the indirect-object count, so deep acyclic trees
+// are fully sanitized instead of silently skipped.
 void walkOutlines(const QPDFObjectHandle& outline, const std::vector<std::string>& lits,
-                  SanitizeStats& st, std::set<std::string>& visited, int depth) {
-    if (depth > 12 || !outline.isDictionary()) return;
-    QPDFObjectHandle item = outline.getKey("/First");
-    int guard = 0;
-    while (item.isDictionary() && guard++ < 100000) {
-        std::string id = item.getObjGen().unparse();
-        if (!visited.insert(id).second) break;  // cycle in outline linked list
+                  SanitizeStats& st) {
+    std::set<std::string> visited;
+    std::vector<QPDFObjectHandle> worklist;
+    if (outline.isDictionary()) worklist.push_back(outline.getKey("/First"));
+    while (!worklist.empty()) {
+        QPDFObjectHandle item = worklist.back();
+        worklist.pop_back();
+        if (!item.isDictionary()) continue;
+        if (item.isIndirect() && !visited.insert(item.getObjGen().unparse()).second) continue;
         blankStringValue(item, "/Title", lits, st.outlinesBlanked);
-        walkOutlines(item, lits, st, visited, depth + 1);  // recurse into child item lists
-        item = item.getKey("/Next");
+        worklist.push_back(item.getKey("/Next"));
+        worklist.push_back(item.getKey("/First"));
     }
 }
 
 void walkFormFields(const QPDFObjectHandle& field, const std::vector<std::string>& lits,
-                    SanitizeStats& st, std::set<std::string>& visited, int depth) {
-    if (depth > 12 || !field.isDictionary()) return;
-    if (!visited.insert(field.getObjGen().unparse()).second) return;  // parent/kid cycle
-    blankStringValue(field, "/V", lits, st.fieldsBlanked);
-    blankStringValue(field, "/RV", lits, st.fieldsBlanked);
-    QPDFObjectHandle kids = field.getKey("/Kids");
-    if (kids.isArray()) {
-        for (int i = 0; i < kids.getArrayNItems(); i++)
-            walkFormFields(kids.getArrayItem(i), lits, st, visited, depth + 1);
+                    SanitizeStats& st) {
+    std::set<std::string> visited;
+    std::vector<QPDFObjectHandle> worklist{field};
+    while (!worklist.empty()) {
+        QPDFObjectHandle cur = worklist.back();
+        worklist.pop_back();
+        if (!cur.isDictionary()) continue;
+        if (cur.isIndirect() && !visited.insert(cur.getObjGen().unparse()).second) continue;
+        blankStringValue(cur, "/V", lits, st.fieldsBlanked);
+        blankStringValue(cur, "/RV", lits, st.fieldsBlanked);
+        QPDFObjectHandle kids = cur.getKey("/Kids");
+        if (kids.isArray()) {
+            for (int i = 0; i < kids.getArrayNItems(); i++)
+                worklist.push_back(kids.getArrayItem(i));
+        }
     }
 }
 
@@ -574,14 +588,12 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                 removeActionKeys(acro);
                 if (acro.hasKey("/Fields") && acro.getKey("/Fields").isArray()) {
                     QPDFObjectHandle fields = acro.getKey("/Fields");
-                    std::set<std::string> visitedFields;
                     for (int i = 0; i < fields.getArrayNItems(); i++)
-                        walkFormFields(fields.getArrayItem(i), lits, st, visitedFields, 0);
+                        walkFormFields(fields.getArrayItem(i), lits, st);
                 }
             }
             if (root.hasKey("/Outlines")) {
-                std::set<std::string> visitedOutlines;
-                walkOutlines(root.getKey("/Outlines"), lits, st, visitedOutlines, 0);
+                walkOutlines(root.getKey("/Outlines"), lits, st);
             }
         }
 
