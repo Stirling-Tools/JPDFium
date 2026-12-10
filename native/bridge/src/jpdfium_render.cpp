@@ -94,7 +94,7 @@ inline int bitmapFormatForRenderer() {
 }
 
 #ifdef JPDFIUM_HAS_SKIA
-static constexpr auto kUnpremulTable = [] {
+static const auto kUnpremulTable = [] {
     std::array<std::array<uint8_t, 256>, 256> table{};
     for (uint32_t a = 1; a < 256; ++a) {
         for (uint32_t v = 0; v <= a; ++v) {
