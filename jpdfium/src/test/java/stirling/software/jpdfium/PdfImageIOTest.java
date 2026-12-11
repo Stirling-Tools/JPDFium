@@ -209,6 +209,19 @@ class PdfImageIOTest {
     }
 
     @Test
+    void combineVerticallyRejectsBoundingBoxOverflow() {
+        // Fuzz regression: sum of frame pixels is small, but the bounding box
+        // (maxWidth * totalHeight) exceeds the pixel budget and would otherwise
+        // overflow int or OOM during BufferedImage allocation.
+        BufferedImage wide = new BufferedImage(10_000, 1, BufferedImage.TYPE_INT_RGB);
+        BufferedImage tall = new BufferedImage(1, 60_000, BufferedImage.TYPE_INT_RGB);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> PdfImageIO.combineVertically(List.of(wide, tall)));
+        assertTrue(error.getMessage().contains("max_pixels"), error.getMessage());
+    }
+
+    @Test
     void thumbnailImageTest() throws Exception {
         BufferedImage original = createSampleImage();
         byte[] pngBytes = PdfImageIO.writeToBytes(original, "PNG");

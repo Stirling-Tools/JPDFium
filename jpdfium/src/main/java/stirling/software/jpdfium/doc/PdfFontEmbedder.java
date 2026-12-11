@@ -150,6 +150,10 @@ public final class PdfFontEmbedder {
             Map.entry("regu", ""), Map.entry("ital", "italic"), Map.entry("reguital", "italic"),
             Map.entry("medi", "bold"), Map.entry("mediital", "bolditalic"),
             Map.entry("boldital", "bolditalic"));
+
+    private static final List<String> CJK_FAMILY_HINTS = List.of(
+            "heisei", "mincho", "simsun", "simhei", "fangsong", "kaiti",
+            "kozgothic", "msmincho", "msgothic", "mspgothic", "gothicpro", "gothicstd");
     private static final List<List<String>> METRIC_COMPATIBLE = List.of(
             List.of("liberationsans", "helvetica", "arial", "nimbussans", "nimbussanl", "arimo", "freesans"),
             List.of("liberationserif", "times", "timesnewroman", "nimbusroman", "nimbusromno9l", "tinos",
@@ -344,10 +348,11 @@ public final class PdfFontEmbedder {
     }
 
     /**
-     * The native bridge can rewrite {@code /CIDToGIDMap} and {@code /ToUnicode} only for
-     * Identity-encoded CID fonts. A predefined CMap or an existing CID-to-GID stream carries
-     * an ordering that a substitute program does not share; embedding it would keep the
-     * document renderable but change its extracted text.
+     * The native bridge can rewrite {@code /CIDToGIDMap} and {@code /ToUnicode} for
+     * Identity-encoded CID fonts and for the Adobe-Japan1 {@code 90ms-RKSJ-H} CMap, whose
+     * code-to-CID and CID-to-Unicode mappings are bundled. Other predefined CMaps or an
+     * existing CID-to-GID stream carry an ordering that a substitute program does not
+     * share; embedding them would keep the document renderable but change its text.
      */
     private static String substitutionBlocker(PdfFontAuditor.FontResource resource) {
         if (!resource.cidKnown()) {
@@ -383,7 +388,8 @@ public final class PdfFontEmbedder {
             return null;
         }
         boolean identityEncoding = "Identity-H".equals(resource.encoding())
-                || "Identity-V".equals(resource.encoding());
+                || "Identity-V".equals(resource.encoding())
+                || "90ms-RKSJ-H".equals(resource.encoding());
         if (!identityEncoding) {
             return "CID encoding: predefined CMap " + resource.encoding()
                     + " cannot be rewritten without a verified code-to-glyph mapping";
@@ -393,9 +399,6 @@ public final class PdfFontEmbedder {
         if (!identityMap) {
             return "CIDToGIDMap " + resource.cidToGidMap()
                     + " carries a glyph order a substitute program does not share";
-        }
-        if (!resource.hasToUnicode()) {
-            return "Identity CID without /ToUnicode cannot be remapped";
         }
         return null;
     }
@@ -417,11 +420,12 @@ public final class PdfFontEmbedder {
      */
     public static FontStatus diagnose(String baseName, Path... fontDirs) {
         Map<String, Face> index = indexFor(fontDirs);
-        Face face = resolve(index, baseName);
+        boolean allowCjkHints = fontDirs.length == 0;
+        Face face = resolve(index, baseName, allowCjkHints);
         if (face != null) {
             return new FontStatus(baseName, source(face), face.fsType(), true, "available");
         }
-        Face restricted = restricted(index, baseName);
+        Face restricted = restricted(index, baseName, allowCjkHints);
         return restricted == null
                 ? new FontStatus(baseName, "", -1, false, "no matching font")
                 : new FontStatus(baseName, source(restricted), restricted.fsType(), false,
@@ -632,15 +636,36 @@ public final class PdfFontEmbedder {
     }
 
     private static Face resolve(Map<String, Face> index, String name) {
-        return lookup(index, name, true);
+        return lookup(index, name, true, true);
+    }
+
+    private static Face resolve(Map<String, Face> index, String name, boolean allowCjkHints) {
+        return lookup(index, name, true, allowCjkHints);
     }
 
     private static Face restricted(Map<String, Face> index, String name) {
-        Face face = lookup(index, name, false);
+        return restricted(index, name, true);
+    }
+
+    private static Face restricted(Map<String, Face> index, String name, boolean allowCjkHints) {
+        Face face = lookup(index, name, false, allowCjkHints);
         return face != null && !face.embeddable() ? face : null;
     }
 
-    private static Face lookup(Map<String, Face> index, String name, boolean embeddableOnly) {
+    private static boolean isKoreanFamilyKey(String key) {
+        return key.contains("batang")
+                || key.contains("gulim")
+                || key.contains("dotum")
+                || key.contains("gungsuh")
+                || key.contains("nanum")
+                || key.contains("malgun")
+                || key.contains("baekmuk")
+                || key.contains("myeongjo")
+                || key.contains("haansoft");
+    }
+
+    private static Face lookup(
+            Map<String, Face> index, String name, boolean embeddableOnly, boolean allowCjkHints) {
         String exact = exactKey(name);
         if (!exact.isEmpty()) {
             Face face = index.get(exact);
@@ -650,6 +675,13 @@ public final class PdfFontEmbedder {
         if (key.isEmpty()) return null;
         Face face = index.get(key);
         if (face != null && (!embeddableOnly || face.embeddable())) return face;
+        if (allowCjkHints
+                && !isKoreanFamilyKey(key)
+                && CJK_FAMILY_HINTS.stream().anyMatch(key::contains)) {
+            Face cjk = index.get("notosansscregular");
+            if (cjk == null) cjk = index.get("droidsansfallbackfull");
+            if (cjk != null && (!embeddableOnly || cjk.embeddable())) return cjk;
+        }
         for (List<String> group : bestGroups(key)) {
             String family = matchingFamily(key, group);
             String style = STYLES.get(key.substring(family.length()));
