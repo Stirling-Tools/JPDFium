@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -31,6 +32,9 @@
 #endif
 
 #include "jpdfium.h"
+#include "jpdfium_font_encoding.h"
+
+using namespace jpdfium_font_encoding;
 
 #ifdef JPDFIUM_HAS_QPDF
 
@@ -70,8 +74,6 @@
 #endif
 
 namespace {
-
-#include "adobe_glyph_names.inc"
 
 // Create the output with owner-only permissions on POSIX (CodeQL
 // cpp/world-writable-file-creation); Windows has no mode argument here.
@@ -1599,49 +1601,6 @@ struct EmbedFontsResult {
     int32_t rc = 0;
 };
 
-constexpr uint16_t kStandardHigh[96] = {
-    0,      0xA1,   0xA2,   0xA3,   0x2044, 0xA5,   0x192,  0xA7,   0xA4, 0x27,  0x201C, 0xAB,
-    0x2039, 0x203A, 0xFB01, 0xFB02, 0,      0x2013, 0x2020, 0x2021, 0xB7, 0,     0xB6,   0x2022,
-    0x201A, 0x201E, 0x201D, 0xBB,   0x2026, 0x2030, 0,      0xBF,   0,    0x60,  0xB4,   0x2C6,
-    0x2DC,  0xAF,   0x2D8,  0x2D9,  0xA8,   0,      0x2DA,  0xB8,   0,    0x2DD, 0x2DB,  0x2C7,
-    0x2014, 0,      0,      0,      0,      0,      0,      0,      0,    0,     0,      0,
-    0,      0,      0,      0,      0,      0xC6,   0,      0xAA,   0,    0,     0,      0,
-    0x141,  0xD8,   0x152,  0xBA,   0,      0,      0,      0,      0,    0xE6,  0,      0,
-    0,      0x131,  0,      0,      0x142,  0xF8,   0x153,  0xDF,   0,    0,     0,      0};
-constexpr uint16_t kMacRomanHigh[128] = {
-    0xC4,   0xC5,   0xC7,   0xC9,   0xD1,   0xD6,  0xDC,   0xE1,   0xE0,   0xE2,   0xE4,   0xE3,
-    0xE5,   0xE7,   0xE9,   0xE8,   0xEA,   0xEB,  0xED,   0xEC,   0xEE,   0xEF,   0xF1,   0xF3,
-    0xF2,   0xF4,   0xF6,   0xF5,   0xFA,   0xF9,  0xFB,   0xFC,   0x2020, 0xB0,   0xA2,   0xA3,
-    0xA7,   0x2022, 0xB6,   0xDF,   0xAE,   0xA9,  0x2122, 0xB4,   0xA8,   0x2260, 0xC6,   0xD8,
-    0x221E, 0xB1,   0x2264, 0x2265, 0xA5,   0xB5,  0x2202, 0x2211, 0x220F, 0x3C0,  0x222B, 0xAA,
-    0xBA,   0x3A9,  0xE6,   0xF8,   0xBF,   0xA1,  0xAC,   0x221A, 0x192,  0x2248, 0x2206, 0xAB,
-    0xBB,   0x2026, 0x20,   0xC0,   0xC3,   0xD5,  0x152,  0x153,  0x2013, 0x2014, 0x201C, 0x201D,
-    0x2018, 0x2019, 0xF7,   0x25CA, 0xFF,   0x178, 0x2044, 0xA4,   0x2039, 0x203A, 0xFB01, 0xFB02,
-    0x2021, 0xB7,   0x201A, 0x201E, 0x2030, 0xC2,  0xCA,   0xC1,   0xCB,   0xC8,   0xCD,   0xCE,
-    0xCF,   0xCC,   0xD3,   0xD4,   0xF8FF, 0xD2,  0xDA,   0xDB,   0xD9,   0x131,  0x2C6,  0x2DC,
-    0xAF,   0x2D8,  0x2D9,  0x2DA,  0xB8,   0x2DD, 0x2DB,  0x2C7};
-constexpr uint16_t kWinAnsiHigh[32] = {
-    0x20AC, 0x2022, 0x201A, 0x192,  0x201E, 0x2026, 0x2020, 0x2021, 0x2C6,  0x2030, 0x160,
-    0x2039, 0x152,  0x2022, 0x17D,  0x2022, 0x2022, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
-    0x2013, 0x2014, 0x2DC,  0x2122, 0x161,  0x203A, 0x153,  0x2022, 0x17E,  0x178};
-
-enum class BaseEncoding { Standard, WinAnsi, MacRoman };
-
-uint32_t baseEncodingUnicode(BaseEncoding enc, int code) {
-    if (code < 0x20) return 0;
-    if (code < 0x7F) {
-        if (enc == BaseEncoding::Standard && code == 0x27) return 0x2019;
-        if (enc == BaseEncoding::Standard && code == 0x60) return 0x2018;
-        return code;
-    }
-    if (enc == BaseEncoding::MacRoman) return code >= 0x80 ? kMacRomanHigh[code - 0x80] : 0;
-    if (enc == BaseEncoding::WinAnsi) {
-        if (code == 0xA0 || code == 0xAD) return code - 0x80;
-        return code >= 0xA0 ? code : (code >= 0x80 ? kWinAnsiHigh[code - 0x80] : 0x2022);
-    }
-    return code >= 0xA0 ? kStandardHigh[code - 0xA0] : 0;
-}
-
 enum class ProgramKind { TrueType, OpenType, BareCff, Type1 };
 
 struct FontProgram {
@@ -1730,6 +1689,39 @@ bool loadProgram(FT_Library lib, std::span<const uint8_t> data, FontProgram& p) 
     }
     p.bytes.assign(reinterpret_cast<const char*>(data.data()), data.size());
     return true;
+}
+
+// Return the raw 'CFF ' table from an OTTO/CFF-in-SFNT program. A PDF before
+// 1.6 cannot carry /FontFile3 /Subtype /OpenType, but it can carry the same
+// CFF outlines as /Subtype /Type1C when the bare CFF preserves glyph names.
+std::string extractCffTable(FT_Library lib, std::string const& sfntBytes) {
+    if (sfntBytes.empty()) return {};
+    FT_Face face = nullptr;
+    if (FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(sfntBytes.data()),
+                           FT_Long(sfntBytes.size()), 0, &face))
+        return {};
+    std::string cff;
+    FT_ULong length = 0;
+    if (FT_IS_SFNT(face) &&
+        !FT_Load_Sfnt_Table(face, FT_MAKE_TAG('C', 'F', 'F', ' '), 0, nullptr, &length) &&
+        length > 0 && length <= std::numeric_limits<unsigned int>::max()) {
+        cff.resize(static_cast<size_t>(length));
+        FT_ULong loaded = length;
+        if (FT_Load_Sfnt_Table(face, FT_MAKE_TAG('C', 'F', 'F', ' '), 0,
+                               reinterpret_cast<FT_Byte*>(cff.data()), &loaded) ||
+            loaded != length)
+            cff.clear();
+    }
+    FT_Done_Face(face);
+    if (!cff.empty()) {
+        FT_Face cffFace = nullptr;
+        bool valid = !FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(cff.data()),
+                                         FT_Long(cff.size()), 0, &cffFace) &&
+                     cffFace && FT_HAS_GLYPH_NAMES(cffFace);
+        if (cffFace) FT_Done_Face(cffFace);
+        if (!valid) cff.clear();
+    }
+    return cff;
 }
 
 std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs) {
@@ -1867,11 +1859,13 @@ SimpleEncoding parseEncoding(QPDFObjectHandle const& font) {
     int code = 0;
     for (auto& item :
          differences.isArray() ? differences.getArrayAsVector() : std::vector<QPDFObjectHandle>{}) {
-        if (item.isInteger())
+        if (item.isInteger()) {
             code = item.getIntValueAsInt();
-        else if (item.isName()) {
+        } else if (item.isName()) {
             if (code >= 0 && code <= 255) enc.differences[code] = item.getName().substr(1);
-            if (code <= 255) ++code;
+            // A code beyond the single-byte range is already unusable; advancing it
+            // further can overflow when a malformed producer writes INT_MAX.
+            if (code < 256) ++code;
         }
     }
     return enc;
@@ -1912,14 +1906,15 @@ void addWidths(QPDFObjectHandle font, FT_Face face, bool symbolic) {
 }
 
 bool reachesSameGlyphs(FT_Library lib, std::string const& subset, FT_Face original,
-                       SimpleEncoding const& enc) {
+                       SimpleEncoding const& enc, bool symbolic = false) {
     FT_Face face = nullptr;
     if (subset.empty() || FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(subset.data()),
                                              FT_Long(subset.size()), 0, &face))
         return false;
     bool same = true;
     for (int code = 0; same && code < 256; ++code)
-        same = glyphForCode(face, code, false, enc) == glyphForCode(original, code, false, enc);
+        same =
+            glyphForCode(face, code, symbolic, enc) == glyphForCode(original, code, symbolic, enc);
     FT_Done_Face(face);
     return same;
 }
@@ -1984,6 +1979,26 @@ struct UnicodeScalar {
     }
 };
 
+bool subsetKeepsCidGlyphs(FT_Library lib, std::string const& subset,
+                          std::map<uint32_t, uint32_t> const& unicodeByCid,
+                          std::map<uint32_t, FT_UInt> const& cidGlyph) {
+    FT_Face face = nullptr;
+    if (subset.empty() || FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(subset.data()),
+                                             FT_Long(subset.size()), 0, &face))
+        return false;
+    bool same = !FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+    for (auto const& [cid, gid] : cidGlyph) {
+        auto it = unicodeByCid.find(cid);
+        uint32_t scalar = it == unicodeByCid.end() ? 0 : it->second;
+        if (!scalar || FT_Get_Char_Index(face, scalar) != gid) {
+            same = false;
+            break;
+        }
+    }
+    FT_Done_Face(face);
+    return same;
+}
+
 // CIDs are two-byte codes for the Identity encodings this rewrite supports, so a
 // ToUnicode mapping outside that range cannot describe the document and is rejected
 // instead of being allowed to size the generated CIDToGIDMap.
@@ -1991,6 +2006,7 @@ constexpr uint32_t kMaxCid = 0xFFFF;
 // Overlapping full-width ranges would otherwise cost 65536 inserts per line.
 constexpr uint64_t kMaxToUnicodeEntries = 1 << 20;
 
+// Values are decoded Unicode scalars; surrogate pairs are resolved here, once.
 std::map<uint32_t, uint32_t> parseToUnicode(QPDFObjectHandle const& font) {
     std::map<uint32_t, uint32_t> map;
     auto stream = font.getKey("/ToUnicode");
@@ -2090,17 +2106,28 @@ std::map<uint32_t, uint32_t> parseToUnicode(QPDFObjectHandle const& font) {
             } else {
                 uint32_t unicode = 0;
                 size_t destinationBytes = 0;
-                if (!hexAt(pos, unicode, destinationBytes) ||
-                    !validDestination(unicode, destinationBytes))
-                    return false;
+                if (!hexAt(pos, unicode, destinationBytes)) return false;
+                if (!validDestination(unicode, destinationBytes)) return false;
                 if ((entries += uint64_t(high) - low + 1) > kMaxToUnicodeEntries) return false;
-                // A surrogate pair increments its last byte, which must not carry.
-                if (destinationBytes == 4 && (unicode & 0xFF) + (high - low) > 0xFF) return false;
-                uint64_t base = UnicodeScalar::decode(unicode);
-                for (uint32_t code = low; code <= high; ++code) {
-                    uint64_t value = base + (code - low);
-                    if (value > 0x10FFFF) return false;
-                    map[code] = uint32_t(value);
+                if (destinationBytes == 4) {
+                    // A supplementary scalar can seed a range as long as the
+                    // low byte does not overflow and every decoded value is a
+                    // valid scalar.
+                    if ((unicode & 0xFF) + (high - low) > 0xFF) return false;
+                    for (uint32_t code = low; code <= high; ++code) {
+                        uint32_t value = UnicodeScalar::decode(unicode + (code - low));
+                        if (value == 0) return false;
+                        map[code] = value;
+                    }
+                } else if (destinationBytes <= 2) {
+                    uint64_t base = unicode;
+                    for (uint32_t code = low; code <= high; ++code) {
+                        uint64_t value = base + (code - low);
+                        // A two-byte destination cannot carry past U+FFFF; leave it unmapped.
+                        map[code] = value > 0xFFFF ? 0 : uint32_t(value);
+                    }
+                } else {
+                    return false;
                 }
             }
         }
@@ -2124,12 +2151,690 @@ std::map<uint32_t, uint32_t> parseToUnicode(QPDFObjectHandle const& font) {
     return map;
 }
 
+std::set<uint32_t> widthCids(QPDFObjectHandle const& font) {
+    std::set<uint32_t> cids;
+    auto widths = font.getKey("/W");
+    if (!widths.isArray()) return cids;
+    auto items = widths.getArrayAsVector();
+    for (size_t i = 0; i < items.size();) {
+        if (!items[i].isInteger()) break;
+        long long first = items[i++].getIntValue();
+        if (first < 0 || first > static_cast<long long>(kMaxCid) || i >= items.size()) break;
+        if (items[i].isArray()) {
+            auto list = items[i++].getArrayAsVector();
+            for (size_t j = 0; j < list.size() && size_t(first) + j <= kMaxCid; ++j)
+                cids.insert(uint32_t(first + static_cast<long long>(j)));
+        } else if (items[i].isInteger()) {
+            long long last = items[i++].getIntValue();
+            if (i >= items.size()) break;
+            ++i;
+            if (last < first || last > static_cast<long long>(kMaxCid)) break;
+            for (uint32_t cid = uint32_t(first); cid <= uint32_t(last); ++cid) cids.insert(cid);
+        } else {
+            break;
+        }
+    }
+    return cids;
+}
+
+struct ContentOperand {
+    enum class Kind { Name, String, Array, Other };
+    Kind kind = Kind::Other;
+    std::string text;
+    std::vector<std::string> strings;
+};
+
+struct ContentToken {
+    bool word = false;
+    std::string text;
+    ContentOperand operand;
+};
+
+// PDF whitespace includes NUL, which std::isspace does not recognize. Using
+// std::isspace here would split a token at NUL and can desynchronize the
+// content scan that decides whether a CID substitute is safe.
+inline bool isPdfWhitespace(unsigned char c) {
+    return c == 0x00 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D || c == 0x20;
+}
+
+inline bool isPdfDelimiter(unsigned char c) {
+    return c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' ||
+           c == '}' || c == '/' || c == '%';
+}
+
+struct ContentLexer {
+    std::string const& data;
+    size_t pos = 0;
+    bool malformed = false;
+    int array_depth = 0;
+
+    void skipSpace() {
+        while (pos < data.size()) {
+            unsigned char c = static_cast<unsigned char>(data[pos]);
+            if (isPdfWhitespace(c)) {
+                ++pos;
+            } else if (c == '%') {
+                while (pos < data.size() && data[pos] != '\n' && data[pos] != '\r') ++pos;
+            } else {
+                break;
+            }
+        }
+    }
+
+    bool literal(std::string& out) {
+        if (pos >= data.size() || data[pos] != '(') return false;
+        ++pos;
+        int depth = 1;
+        while (pos < data.size() && depth > 0) {
+            char c = data[pos++];
+            if (c == '\\') {
+                if (pos >= data.size()) break;
+                char e = data[pos++];
+                switch (e) {
+                    case 'n':
+                        out += '\n';
+                        break;
+                    case 'r':
+                        out += '\r';
+                        break;
+                    case 't':
+                        out += '\t';
+                        break;
+                    case 'b':
+                        out += '\b';
+                        break;
+                    case 'f':
+                        out += '\f';
+                        break;
+                    case '\n':
+                        break;
+                    case '\r':
+                        if (pos < data.size() && data[pos] == '\n') ++pos;
+                        break;
+                    default:
+                        if (e >= '0' && e <= '7') {
+                            int value = e - '0';
+                            for (int i = 0;
+                                 i < 2 && pos < data.size() && data[pos] >= '0' && data[pos] <= '7';
+                                 ++i) {
+                                value = value * 8 + (data[pos++] - '0');
+                            }
+                            out += static_cast<char>(value & 0xFF);
+                        } else {
+                            out += e;
+                        }
+                }
+            } else if (c == '(') {
+                ++depth;
+                out += c;
+            } else if (c == ')') {
+                --depth;
+                if (depth > 0) out += c;
+            } else {
+                out += c;
+            }
+        }
+        return depth == 0;
+    }
+
+    bool hex(std::string& out) {
+        if (pos >= data.size() || data[pos] != '<') return false;
+        ++pos;
+        std::string digits;
+        while (pos < data.size() && data[pos] != '>') {
+            unsigned char c = static_cast<unsigned char>(data[pos++]);
+            if (isPdfWhitespace(c)) continue;
+            if (!std::isxdigit(c)) return false;
+            digits += static_cast<char>(c);
+        }
+        if (pos >= data.size()) return false;
+        ++pos;
+        if (digits.size() % 2) digits += '0';
+        for (size_t i = 0; i < digits.size(); i += 2) {
+            out += static_cast<char>(std::strtoul(digits.substr(i, 2).c_str(), nullptr, 16));
+        }
+        return true;
+    }
+
+    bool name(std::string& out) {
+        if (pos >= data.size() || data[pos] != '/') return false;
+        ++pos;
+        while (pos < data.size()) {
+            unsigned char c = static_cast<unsigned char>(data[pos]);
+            if (isPdfWhitespace(c) || isPdfDelimiter(c)) {
+                break;
+            }
+            if (c == '#' && pos + 2 < data.size() && std::isxdigit(data[pos + 1]) &&
+                std::isxdigit(data[pos + 2])) {
+                out +=
+                    static_cast<char>(std::strtoul(data.substr(pos + 1, 2).c_str(), nullptr, 16));
+                pos += 3;
+            } else {
+                out += static_cast<char>(c);
+                ++pos;
+            }
+        }
+        return true;
+    }
+
+    bool dictionary() {
+        if (pos + 1 >= data.size() || data[pos] != '<' || data[pos + 1] != '<') return false;
+        pos += 2;
+        int depth = 1;
+        while (pos < data.size() && depth > 0) {
+            if (data[pos] == '(') {
+                std::string ignored;
+                if (!literal(ignored)) return false;
+            } else if (data[pos] == '<' && pos + 1 < data.size() && data[pos + 1] == '<') {
+                pos += 2;
+                ++depth;
+            } else if (data[pos] == '>' && pos + 1 < data.size() && data[pos + 1] == '>') {
+                pos += 2;
+                --depth;
+            } else if (data[pos] == '<') {
+                std::string ignored;
+                if (!hex(ignored)) return false;
+            } else {
+                ++pos;
+            }
+        }
+        return depth == 0;
+    }
+
+    bool array(ContentOperand& out) {
+        if (pos >= data.size() || data[pos] != '[') return false;
+        ++pos;
+        if (++array_depth > 32) {
+            malformed = true;
+            --array_depth;
+            return false;
+        }
+        out.kind = ContentOperand::Kind::Array;
+        while (pos < data.size()) {
+            skipSpace();
+            if (pos >= data.size()) {
+                --array_depth;
+                return false;
+            }
+            if (data[pos] == ']') {
+                ++pos;
+                --array_depth;
+                return true;
+            }
+            ContentToken token;
+            if (!next(token)) {
+                --array_depth;
+                return false;
+            }
+            if (!token.word) {
+                if (token.operand.kind == ContentOperand::Kind::String) {
+                    out.strings.push_back(token.operand.text);
+                } else if (token.operand.kind == ContentOperand::Kind::Array) {
+                    out.strings.insert(out.strings.end(), token.operand.strings.begin(),
+                                       token.operand.strings.end());
+                }
+            }
+        }
+        --array_depth;
+        return false;
+    }
+
+    bool next(ContentToken& out) {
+        skipSpace();
+        if (pos >= data.size()) return false;
+        out = ContentToken{};
+        char c = data[pos];
+        if (c == '(') {
+            out.operand.kind = ContentOperand::Kind::String;
+            if (!literal(out.operand.text)) {
+                malformed = true;
+                return false;
+            }
+            return true;
+        }
+        if (c == '<') {
+            if (pos + 1 < data.size() && data[pos + 1] == '<') {
+                out.operand.kind = ContentOperand::Kind::Other;
+                if (!dictionary()) {
+                    malformed = true;
+                    return false;
+                }
+                return true;
+            }
+            out.operand.kind = ContentOperand::Kind::String;
+            if (!hex(out.operand.text)) {
+                malformed = true;
+                return false;
+            }
+            return true;
+        }
+        if (c == '[') {
+            if (!array(out.operand)) {
+                malformed = true;
+                return false;
+            }
+            return true;
+        }
+        if (c == ']' || c == '>' || c == ')' || c == '}' || c == '{') {
+            ++pos;
+            out.operand.kind = ContentOperand::Kind::Other;
+            return true;
+        }
+        if (c == '/') {
+            out.operand.kind = ContentOperand::Kind::Name;
+            return name(out.operand.text);
+        }
+        size_t start = pos;
+        while (pos < data.size()) {
+            unsigned char ch = static_cast<unsigned char>(data[pos]);
+            if (isPdfWhitespace(ch) || isPdfDelimiter(ch)) {
+                break;
+            }
+            ++pos;
+        }
+        if (pos == start) return false;
+        std::string value = data.substr(start, pos - start);
+        bool numeric = value.find_first_not_of("0123456789+-.") == std::string::npos;
+        if (numeric) {
+            out.word = false;
+            out.operand.kind = ContentOperand::Kind::Other;
+            out.operand.text = std::move(value);
+        } else {
+            out.word = true;
+            out.text = std::move(value);
+        }
+        return true;
+    }
+
+    void skipInlineImage() {
+        // BI ... ID <binary> EI
+        ContentToken token;
+        while (next(token)) {
+            if (token.word && token.text == "ID") {
+                if (pos < data.size() && isPdfWhitespace(static_cast<unsigned char>(data[pos])))
+                    ++pos;
+                while (pos + 2 < data.size()) {
+                    // The EI marker is a token of its own: whitespace on both sides.
+                    // Accepting \" EI[\" would end the image at bytes that are still
+                    // image data and desynchronize the rest of the stream.
+                    if (isPdfWhitespace(static_cast<unsigned char>(data[pos])) &&
+                        data[pos + 1] == 'E' && data[pos + 2] == 'I' &&
+                        (pos + 3 >= data.size() ||
+                         isPdfWhitespace(static_cast<unsigned char>(data[pos + 3])))) {
+                        pos += 3;
+                        return;
+                    }
+                    ++pos;
+                }
+                malformed = true;
+                return;
+            }
+        }
+        malformed = true;
+    }
+};
+
+bool sameFont(QPDFObjectHandle const& a, QPDFObjectHandle const& b) {
+    if (!a.isDictionary() || !b.isDictionary()) return false;
+    if (a.isIndirect() && b.isIndirect()) return a.getObjGen() == b.getObjGen();
+    try {
+        return a.unparse() == b.unparse();
+    } catch (...) {
+        return false;
+    }
+}
+
+void collectStringCids(std::string const& bytes, std::set<uint32_t>& cids, bool& complete,
+                       bool twoByte = true) {
+    if (!twoByte) {
+        for (unsigned char ch : bytes) cids.insert(static_cast<uint32_t>(ch));
+        return;
+    }
+    if ((bytes.size() % 2) != 0) complete = false;
+    for (size_t i = 0; i + 1 < bytes.size(); i += 2) {
+        uint32_t cid = (static_cast<uint32_t>(static_cast<unsigned char>(bytes[i])) << 8) |
+                       static_cast<unsigned char>(bytes[i + 1]);
+        if (cid) cids.insert(cid);
+    }
+}
+
+struct CidScanResult {
+    std::set<uint32_t> cids;
+    bool complete = true;
+};
+
+// Stream, inherited font selection, and the inherited resources its names resolve in.
+using ScanKey = std::tuple<QPDFObjGen, bool, QPDFObjGen>;
+
+// Keys persist so shared streams are scanned once per document; a stream inheriting
+// direct resources cannot be pinned, so its key is released after the scan.
+bool enterScan(std::set<ScanKey>& seen, QPDFObjectHandle const& stream, bool selected,
+               QPDFObjectHandle const& fallback, ScanKey& key, bool& release) {
+    release = false;
+    if (!stream.isIndirect()) return true;
+    bool inherits = !stream.getDict().getKey("/Resources").isDictionary();
+    bool pinned = !inherits || fallback.isIndirect();
+    key = {stream.getObjGen(), selected,
+           inherits && fallback.isIndirect() ? fallback.getObjGen() : QPDFObjGen()};
+    if (!seen.insert(key).second) return false;
+    release = !pinned;
+    return true;
+}
+
+void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle const& target,
+                         std::set<uint32_t>& cids, int depth, std::set<ScanKey>& seenStreams,
+                         int& budget, bool& complete, bool twoByte = true);
+
+void scanContentStream(std::string const& data, QPDFObjectHandle const& resources,
+                       QPDFObjectHandle const& target, std::set<uint32_t>& cids, int depth,
+                       std::set<ScanKey>& seenStreams, int& budget, bool& complete,
+                       bool twoByte = true, bool initialSelected = false) {
+    if (depth > 16 || budget-- <= 0) {
+        complete = false;
+        return;
+    }
+    ContentLexer lexer{data};
+    std::vector<ContentOperand> operands;
+    std::vector<bool> fontStack;
+    bool selected = initialSelected;
+    ContentToken token;
+    while (lexer.next(token)) {
+        if (!token.word) {
+            operands.push_back(std::move(token.operand));
+            if (operands.size() > 64) operands.erase(operands.begin());
+            continue;
+        }
+        std::string const& op = token.text;
+        if (op == "q") {
+            fontStack.push_back(selected);
+        } else if (op == "Q") {
+            if (!fontStack.empty()) {
+                selected = fontStack.back();
+                fontStack.pop_back();
+            }
+        } else if (op == "Tf" && operands.size() >= 2) {
+            auto const& fontName = operands[operands.size() - 2];
+            selected = false;
+            if (fontName.kind == ContentOperand::Kind::Name) {
+                auto fonts =
+                    resources.isDictionary() ? resources.getKey("/Font") : QPDFObjectHandle();
+                if (fonts.isDictionary()) {
+                    auto font = fonts.getKey("/" + fontName.text);
+                    selected = sameFont(font, target);
+                }
+            }
+        } else if (op == "Tj" && !operands.empty() &&
+                   operands.back().kind == ContentOperand::Kind::String) {
+            if (selected) collectStringCids(operands.back().text, cids, complete, twoByte);
+        } else if (op == "TJ" && !operands.empty() &&
+                   operands.back().kind == ContentOperand::Kind::Array) {
+            if (selected)
+                for (auto const& text : operands.back().strings)
+                    collectStringCids(text, cids, complete, twoByte);
+        } else if ((op == "'" || op == "\"") && !operands.empty() &&
+                   operands.back().kind == ContentOperand::Kind::String) {
+            if (selected) collectStringCids(operands.back().text, cids, complete, twoByte);
+        } else if (op == "Do" && !operands.empty() &&
+                   operands.back().kind == ContentOperand::Kind::Name) {
+            if (resources.isDictionary()) {
+                auto xobjects = resources.getKey("/XObject");
+                if (xobjects.isDictionary()) {
+                    auto form = xobjects.getKey("/" + operands.back().text);
+                    if (form.isStream() &&
+                        form.getDict().getKey("/Subtype").isNameAndEquals("/Form")) {
+                        ScanKey key;
+                        bool release = false;
+                        if (enterScan(seenStreams, form, selected, resources, key, release)) {
+                            auto formResources = form.getDict().getKey("/Resources");
+                            if (!formResources.isDictionary()) formResources = resources;
+                            try {
+                                auto streamData = form.getStreamData(qpdf_dl_generalized);
+                                if (streamData && streamData->getSize()) {
+                                    std::string content(
+                                        reinterpret_cast<char const*>(streamData->getBuffer()),
+                                        streamData->getSize());
+                                    scanContentStream(content, formResources, target, cids,
+                                                      depth + 1, seenStreams, budget, complete,
+                                                      twoByte, selected);
+                                    scanResourceStreams(formResources, target, cids, depth + 1,
+                                                        seenStreams, budget, complete, twoByte);
+                                }
+                            } catch (...) {
+                                complete = false;
+                            }
+                            if (release) seenStreams.erase(key);
+                        }
+                    }
+                }
+            }
+        } else if (op == "BI") {
+            lexer.skipInlineImage();
+        }
+        operands.clear();
+    }
+    lexer.skipSpace();
+    if (lexer.malformed || lexer.pos < lexer.data.size()) complete = false;
+}
+
+void scanResourceStreams(QPDFObjectHandle const& resources, QPDFObjectHandle const& target,
+                         std::set<uint32_t>& cids, int depth, std::set<ScanKey>& seenStreams,
+                         int& budget, bool& complete, bool twoByte) {
+    if (depth > 16 || budget <= 0 || !resources.isDictionary()) {
+        if (budget <= 0) complete = false;
+        return;
+    }
+    auto scanStream = [&](QPDFObjectHandle stream, QPDFObjectHandle const& fallbackResources) {
+        if (!stream.isStream() || budget <= 0) {
+            if (budget <= 0) complete = false;
+            return;
+        }
+        ScanKey key;
+        bool release = false;
+        if (!enterScan(seenStreams, stream, false, fallbackResources, key, release)) return;
+        auto streamResources = stream.getDict().getKey("/Resources");
+        if (!streamResources.isDictionary()) streamResources = fallbackResources;
+        try {
+            auto data = stream.getStreamData(qpdf_dl_generalized);
+            if (data && data->getSize()) {
+                std::string content(reinterpret_cast<char const*>(data->getBuffer()),
+                                    data->getSize());
+                scanContentStream(content, streamResources, target, cids, depth + 1, seenStreams,
+                                  budget, complete, twoByte);
+                scanResourceStreams(streamResources, target, cids, depth + 1, seenStreams, budget,
+                                    complete, twoByte);
+            }
+        } catch (...) {
+            complete = false;
+        }
+        if (release) seenStreams.erase(key);
+    };
+
+    auto patterns = resources.getKey("/Pattern");
+    if (patterns.isDictionary()) {
+        for (auto const& entry : patterns.getDictAsMap()) scanStream(entry.second, resources);
+    }
+
+    auto extGStates = resources.getKey("/ExtGState");
+    if (extGStates.isDictionary()) {
+        for (auto const& entry : extGStates.getDictAsMap()) {
+            auto gs = entry.second;
+            if (!gs.isDictionary()) continue;
+            auto smask = gs.getKey("/SMask");
+            if (!smask.isDictionary()) continue;
+            auto g = smask.getKey("/G");
+            if (!g.isStream()) continue;
+            auto gResources = g.getDict().getKey("/Resources");
+            if (!gResources.isDictionary()) gResources = resources;
+            scanStream(g, gResources);
+        }
+    }
+
+    auto fonts = resources.getKey("/Font");
+    if (fonts.isDictionary()) {
+        for (auto const& entry : fonts.getDictAsMap()) {
+            auto font = entry.second;
+            if (!font.isDictionary() || !font.getKey("/Subtype").isNameAndEquals("/Type3"))
+                continue;
+            auto charProcs = font.getKey("/CharProcs");
+            if (!charProcs.isDictionary()) continue;
+            auto fontResources = font.getKey("/Resources");
+            if (!fontResources.isDictionary()) fontResources = resources;
+            for (auto const& glyph : charProcs.getDictAsMap())
+                scanStream(glyph.second, fontResources);
+        }
+    }
+}
+
+CidScanResult usedCidsForFont(QPDF& qpdf, QPDFObjectHandle const& target, bool twoByte = true) {
+    CidScanResult result;
+    int budget = 2048;
+    std::set<ScanKey> seenStreams;
+    try {
+        for (auto& page : QPDFPageDocumentHelper{qpdf}.getAllPages()) {
+            auto pageObj = page.getObjectHandle();
+            auto resources = pageObj.getKey("/Resources");
+            if (!resources.isDictionary()) resources = page.getAttribute("/Resources", false);
+            auto contents = pageObj.getKey("/Contents");
+            std::vector<QPDFObjectHandle> streams;
+            if (contents.isArray()) {
+                for (auto& item : contents.getArrayAsVector()) streams.push_back(item);
+            } else if (contents.isStream()) {
+                streams.push_back(contents);
+            }
+            auto scanStreamData = [&](QPDFObjectHandle stream,
+                                      QPDFObjectHandle const& fallbackResources) {
+                if (!stream.isStream()) return;
+                ScanKey key;
+                bool release = false;
+                if (!enterScan(seenStreams, stream, false, fallbackResources, key, release)) return;
+                auto streamResources = stream.getDict().getKey("/Resources");
+                if (!streamResources.isDictionary()) streamResources = fallbackResources;
+                try {
+                    auto data = stream.getStreamData(qpdf_dl_generalized);
+                    if (data && data->getSize()) {
+                        std::string content(reinterpret_cast<char const*>(data->getBuffer()),
+                                            data->getSize());
+                        scanContentStream(content, streamResources, target, result.cids, 0,
+                                          seenStreams, budget, result.complete, twoByte);
+                        scanResourceStreams(streamResources, target, result.cids, 0, seenStreams,
+                                            budget, result.complete, twoByte);
+                    }
+                } catch (...) {
+                    result.complete = false;
+                }
+                if (release) seenStreams.erase(key);
+            };
+            std::string pageContent;
+            size_t pageContentBytes = 0;
+            constexpr size_t kMaxPageContent = 64u * 1024u * 1024u;
+            bool contentsComplete = true;
+            for (auto& stream : streams) {
+                if (!stream.isStream()) {
+                    contentsComplete = false;
+                    break;
+                }
+                try {
+                    auto data = stream.getStreamData(qpdf_dl_generalized);
+                    if (data && data->getSize()) {
+                        size_t separator = pageContent.empty() ? 0 : 1;
+                        if (data->getSize() > kMaxPageContent - pageContentBytes - separator) {
+                            // Joining is only an optimization for scanners that need
+                            // tokens to span stream boundaries. Past the cap, stop
+                            // accumulating and let the /W fallback handle the font.
+                            contentsComplete = false;
+                            break;
+                        }
+                        if (separator) pageContent.push_back('\n');
+                        pageContent.append(reinterpret_cast<char const*>(data->getBuffer()),
+                                           data->getSize());
+                        pageContentBytes += data->getSize() + separator;
+                    }
+                } catch (...) {
+                    contentsComplete = false;
+                    break;
+                }
+            }
+            if (!contentsComplete) result.complete = false;
+            if (!pageContent.empty()) {
+                scanContentStream(pageContent, resources, target, result.cids, 0, seenStreams,
+                                  budget, result.complete, twoByte);
+            }
+
+            // Annotation appearance streams can draw glyphs that no page content
+            // stream references.
+            auto annots = pageObj.getKey("/Annots");
+            if (annots.isArray()) {
+                for (auto& annot : annots.getArrayAsVector()) {
+                    if (!annot.isDictionary()) continue;
+                    auto ap = annot.getKey("/AP");
+                    if (!ap.isDictionary()) continue;
+                    for (char const* key : {"/N", "/R", "/D"}) {
+                        auto appearance = ap.getKey(key);
+                        if (appearance.isStream()) {
+                            scanStreamData(appearance, resources);
+                        } else if (appearance.isDictionary()) {
+                            for (auto const& entry : appearance.getDictAsMap())
+                                scanStreamData(entry.second, resources);
+                        }
+                    }
+                }
+            }
+
+            if (resources.isDictionary())
+                scanResourceStreams(resources, target, result.cids, 0, seenStreams, budget,
+                                    result.complete, twoByte);
+        }
+    } catch (...) {
+        result.complete = false;
+        return result;
+    }
+    return result;
+}
+
+bool coversWidthCids(QPDFObjectHandle const& font, std::map<uint32_t, uint32_t> const& unicodeByCid,
+                     std::set<uint32_t> const& usedCids, bool scanComplete) {
+    // A scan that exhausted its budget cannot prove that every drawn CID is
+    // mapped; leave the font unchanged rather than falling back to /W.
+    if (!scanComplete) return false;
+    // Prefer the CIDs the content actually draws with. /W remains the fallback
+    // when the content scan finds nothing, because a partial map that turns an
+    // unseen CID into .notdef is worse than refusing the font.
+    if (!usedCids.empty()) {
+        for (uint32_t cid : usedCids)
+            if (cid && !unicodeByCid.contains(cid)) return false;
+        return true;
+    }
+    for (uint32_t cid : widthCids(font))
+        if (cid && !unicodeByCid.contains(cid)) return false;
+    return true;
+}
+
 bool cidGlyphOrderMatches(FT_Face face, std::map<uint32_t, uint32_t> const& unicodeByCid) {
     if (unicodeByCid.empty() || FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return false;
-    for (auto const& [cid, unicode] : unicodeByCid) {
-        if (FT_Get_Char_Index(face, unicode) != cid) return false;
+    for (auto const& [cid, scalar] : unicodeByCid) {
+        if (!scalar || FT_Get_Char_Index(face, scalar) != cid) return false;
     }
     return true;
+}
+
+bool mapCidsToGlyphs(FT_Face face, std::map<uint32_t, uint32_t> const& unicodeByCid,
+                     std::set<uint32_t> const& usedCids, std::map<uint32_t, FT_UInt>& cidGlyph) {
+    cidGlyph.clear();
+    if (unicodeByCid.empty() || FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return false;
+    for (auto const& [cid, scalar] : unicodeByCid) {
+        FT_UInt gid = scalar ? FT_Get_Char_Index(face, scalar) : 0;
+        if (!gid) {
+            if (!usedCids.empty() && !usedCids.contains(cid)) {
+                // Undrawn CIDs without a donor glyph do not block remapping
+                // and must not inflate CIDToGIDMap past the drawn CIDs.
+                continue;
+            }
+            cidGlyph.clear();
+            return false;
+        }
+        cidGlyph[cid] = gid;
+    }
+    return !cidGlyph.empty();
 }
 
 bool sharedCidDescendant(std::vector<QPDFObjectHandle> const& fonts,
@@ -2150,55 +2855,32 @@ bool sharedCidDescendant(std::vector<QPDFObjectHandle> const& fonts,
     return false;
 }
 
-// Two-byte codes shown per font resource name; text drawn before any Tf is kept
-// under "" because it may use a font inherited from the invoking stream.
-class DrawnCodes : public QPDFObjectHandle::ParserCallbacks {
-   public:
-    explicit DrawnCodes(std::map<std::string, std::set<uint32_t>>& codes) : codes_(codes) {}
-
-    void handleObject(QPDFObjectHandle object) override {
-        if (!object.isOperator()) {
-            operands_.push_back(object);
-            return;
-        }
-        std::string op = object.getOperatorValue();
-        if (op == "Tf" && operands_.size() >= 2 && operands_[operands_.size() - 2].isName()) {
-            font_ = operands_[operands_.size() - 2].getName();
-        } else if ((op == "Tj" || op == "'" || op == "\"") && !operands_.empty()) {
-            add(operands_.back());
-        } else if (op == "TJ" && !operands_.empty() && operands_.back().isArray()) {
-            for (auto const& item : operands_.back().getArrayAsVector()) add(item);
-        }
-        operands_.clear();
+// Subset a CID TrueType program while keeping the glyph ids that /CIDToGIDMap
+// names. Prefer the CIDs the content actually draws; fall back to every CID the
+// ToUnicode CMap describes when the scan found no text.
+std::string subsetCidProgram(FontProgram const& program, std::set<uint32_t> const& usedCids,
+                             std::map<uint32_t, FT_UInt> const& cidGlyph,
+                             std::map<uint32_t, FT_UInt>& remappedGlyph,
+                             std::set<FT_UInt>& targetGlyphs) {
+    remappedGlyph.clear();
+    targetGlyphs.clear();
+    if ((program.kind != ProgramKind::TrueType &&
+         (program.kind != ProgramKind::OpenType || FT_IS_CID_KEYED(program.face))) ||
+        program.noSubsetting)
+        return {};
+    for (uint32_t cid : usedCids) {
+        if (cid && !cidGlyph.contains(cid)) return {};
     }
-
-    void handleEOF() override {
-        font_.clear();
-        operands_.clear();
+    for (auto const& [cid, gid] : cidGlyph) {
+        if (usedCids.empty() || usedCids.contains(cid)) remappedGlyph[cid] = gid;
     }
-
-   private:
-    void add(QPDFObjectHandle const& text) {
-        if (!text.isString()) return;
-        std::string bytes = text.getStringValue();
-        auto& codes = codes_[font_];
-        for (size_t i = 0; i + 1 < bytes.size(); i += 2)
-            codes.insert(uint32_t(uint8_t(bytes[i])) << 8 | uint8_t(bytes[i + 1]));
+    if (remappedGlyph.empty()) remappedGlyph = cidGlyph;
+    targetGlyphs.insert(0);
+    for (auto const& [cid, gid] : remappedGlyph) {
+        (void)cid;
+        targetGlyphs.insert(gid);
     }
-
-    std::map<std::string, std::set<uint32_t>>& codes_;
-    std::vector<QPDFObjectHandle> operands_;
-    std::string font_;
-};
-
-// Drawn CIDs need a ToUnicode entry and a donor glyph, or the remap shows .notdef.
-bool donorCoversDrawnCids(FT_Face face, std::map<uint32_t, uint32_t> const& unicodeByCid,
-                          std::set<uint32_t> const& drawn) {
-    if (FT_Select_Charmap(face, FT_ENCODING_UNICODE)) return false;
-    return std::ranges::all_of(drawn, [&](uint32_t cid) {
-        auto entry = unicodeByCid.find(cid);
-        return entry != unicodeByCid.end() && FT_Get_Char_Index(face, entry->second) != 0;
-    });
+    return subsetProgram(program, targetGlyphs);
 }
 
 void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool symbolic) {
@@ -2232,6 +2914,20 @@ void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool sy
         font.replaceKey("/Encoding", encoding);
     }
     setToUnicode(qpdf, font, codes, false);
+}
+
+// Synthesize an accurate /CIDSet bitset for a CIDFont descriptor. CID 0 is
+// always described because it is the .notdef glyph.
+void updateCidSet(QPDF& qpdf, QPDFObjectHandle descriptor, std::set<uint32_t> const& activeCids) {
+    if (!descriptor.isDictionary()) return;
+    uint32_t maxCid = 0;
+    for (uint32_t c : activeCids)
+        if (c <= kMaxCid) maxCid = std::max(maxCid, c);
+    std::string bits((maxCid / 8) + 1, '\0');
+    bits[0] |= static_cast<char>(0x80U);
+    for (uint32_t c : activeCids)
+        if (c <= kMaxCid) bits[c / 8] |= static_cast<char>(0x80U >> (c & 7));
+    descriptor.replaceKey("/CIDSet", QPDFObjectHandle::newStream(&qpdf, bits));
 }
 
 QPDFObjectHandle newDescriptor(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool symbolic) {
@@ -2295,16 +2991,11 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
         };
         // Index every font resource and the streams that can draw it.
         std::vector<QPDFObjectHandle> fonts;
-        std::vector<std::pair<QPDFObjectHandle, std::string>> fontNames;
-        std::vector<QPDFObjectHandle> contents;
         auto collectFromResources = [&](QPDFObjectHandle const& res) {
             auto fontDict = res.isDictionary() ? res.getKey("/Font") : QPDFObjectHandle();
             if (!fontDict.isDictionary()) return;
-            for (auto const& [name, font] : fontDict.getDictAsMap()) {
-                if (!font.isDictionary()) continue;
-                fonts.push_back(font);
-                fontNames.emplace_back(font, name);
-            }
+            for (auto const& [name, font] : fontDict.getDictAsMap())
+                if (font.isDictionary()) fonts.push_back(font);
         };
         for (auto& object : qpdf->getAllObjects()) {
             auto dict = object.isStream() ? object.getDict() : object;
@@ -2314,10 +3005,6 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             }
             auto type = dict.getKey("/Type");
             auto subtypeName = dict.getKey("/Subtype");
-            if (type.isNameAndEquals("/Page")) contents.push_back(dict.getKey("/Contents"));
-            if (object.isStream() && (subtypeName.isNameAndEquals("/Form") ||
-                                      dict.hasKey("/BBox") || dict.hasKey("/PatternType")))
-                contents.push_back(object);
             bool cidDescendant =
                 subtypeName.isName() && (subtypeName.getName() == "/CIDFontType0" ||
                                          subtypeName.getName() == "/CIDFontType2");
@@ -2371,34 +3058,6 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             }
             return utf8;
         };
-        // Lazily scan content streams for the CIDs actually drawn. A failed
-        // scan means unknown coverage, so glyph-order remapping is refused.
-        std::optional<std::map<std::string, std::set<uint32_t>>> drawnByName;
-        bool drawnScanFailed = false;
-        auto drawnCids = [&](QPDFObjectHandle const& font) -> std::optional<std::set<uint32_t>> {
-            if (!drawnByName && !drawnScanFailed) {
-                drawnByName.emplace();
-                DrawnCodes callbacks(*drawnByName);
-                try {
-                    for (auto& content : contents)
-                        if (content.isStream() || content.isArray())
-                            QPDFObjectHandle::parseContentStream(content, &callbacks);
-                } catch (std::exception const&) {
-                    drawnScanFailed = true;
-                }
-            }
-            if (drawnScanFailed) return std::nullopt;
-            std::set<uint32_t> drawn = (*drawnByName)[""];
-            for (auto const& [candidate, name] : fontNames) {
-                if (!candidate.isSameObjectAs(font)) continue;
-                auto& codes = (*drawnByName)[name];
-                drawn.insert(codes.begin(), codes.end());
-            }
-            return drawn;
-        };
-        // Rewrite matching fonts in place. Only the mode 1 path skips CID
-        // descendants shared by several fonts; other modes mutate a shared
-        // descendant directly, so every font that uses it sees the change.
         int embedded = 0;
         bool openType = false;
         std::set<QPDFObjGen> seen;
@@ -2439,25 +3098,59 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             }
             auto cidMap = target.getKey("/CIDToGIDMap");
             bool identityCidMap = cidMap.isNull() || cidMap.isNameAndEquals("/Identity");
+            bool identityEncoding = font.getKey("/Encoding").isNameAndEquals("/Identity-H") ||
+                                    font.getKey("/Encoding").isNameAndEquals("/Identity-V");
             std::map<uint32_t, uint32_t> cidUnicode;
+            std::map<uint32_t, FT_UInt> cidGlyph;
+            std::set<uint32_t> usedCids;
             bool cidRemap = false;
             bool explicitCidMapping = false;
             if (cid && !hasProgram && mode == 1) {
                 if (sharedCidDescendant(fonts, target)) continue;
-                if (!identityCidMap) continue;
+                // ToUnicode keys are character codes, which equal CIDs only for
+                // the Identity encodings this rewrite can remap.
+                if (!identityCidMap || !identityEncoding) continue;
                 cidUnicode = parseToUnicode(font);
-                if (cidUnicode.empty()) continue;
-                bool sameOrder = cidGlyphOrderMatches(program.face, cidUnicode);
-                if (!sameOrder && program.kind != ProgramKind::TrueType) continue;
-                cidRemap = !sameOrder;
-                if (cidRemap) {
-                    auto drawn = drawnCids(font);
-                    if (!drawn || !donorCoversDrawnCids(program.face, cidUnicode, *drawn)) continue;
+                auto scan = usedCidsForFont(*qpdf, font);
+                usedCids = scan.cids;
+                if (cidUnicode.empty() ||
+                    !coversWidthCids(target, cidUnicode, usedCids, scan.complete))
+                    continue;
+                if (program.kind == ProgramKind::TrueType) {
+                    cidRemap = !cidGlyphOrderMatches(program.face, cidUnicode);
+                    // Every drawn CID must reach a glyph before the font is touched;
+                    // a partial map would silently turn drawn CIDs into .notdef.
+                    if (!mapCidsToGlyphs(program.face, cidUnicode, usedCids, cidGlyph)) continue;
+                } else if (!cidGlyphOrderMatches(program.face, cidUnicode)) {
+                    continue;
                 }
             } else if (cid && !hasProgram && mode != 1 && !font.hasKey("/ToUnicode")) {
                 // Explicit embedding has no source CMap to preserve. The donor's
                 // glyph order is recovered after the symbolic flag is known.
                 explicitCidMapping = true;
+            }
+            if (!cid && !hasProgram && mode == 1) {
+                // A substitute must cover every character the content actually
+                // draws. Installing a program with missing glyphs silently
+                // turns text into .notdef and can truncate extraction.
+                auto gateFlags =
+                    descriptor.isDictionary() ? descriptor.getKey("/Flags") : QPDFObjectHandle();
+                bool gateSymbolic = gateFlags.isInteger()
+                                        ? (gateFlags.getIntValue() & 4) != 0
+                                        : targetName == "Symbol" || targetName == "ZapfDingbats";
+                auto simpleScan = usedCidsForFont(*qpdf, font, false);
+                if (!simpleScan.complete) continue;
+                auto gateEnc = parseEncoding(target);
+                bool covered = true;
+                for (uint32_t code : simpleScan.cids) {
+                    if (code >= 256) continue;
+                    if (glyphForCode(program.face, static_cast<int>(code), gateSymbolic, gateEnc) ==
+                        0) {
+                        covered = false;
+                        break;
+                    }
+                }
+                if (!covered) continue;
             }
             if (descriptor.isIndirect()) {
                 // A descriptor can be shared by a font that is not being
@@ -2522,31 +3215,78 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                     target.replaceKey("/CIDToGIDMap", QPDFObjectHandle::newName("/Identity"));
                 if (!cid && glyf) pinTrueTypeMapping(*qpdf, target, program.face, symbolic);
             }
-            // Identity CID fonts need a CIDToGIDMap that follows the donor's
-            // glyph order plus a ToUnicode CMap that keeps extraction stable.
-            if (cid && glyf && !hasProgram &&
-                (font.getKey("/Encoding").isNameAndEquals("/Identity-H") ||
-                 font.getKey("/Encoding").isNameAndEquals("/Identity-V")) &&
-                identityCidMap) {
-                std::map<uint32_t, FT_ULong> codes;
-                std::map<uint32_t, FT_UInt> gidByCid;
-                uint32_t maxCid = 0;
-                for (auto [code, u] : cidUnicode) {
-                    if (FT_UInt gid = FT_Get_Char_Index(program.face, u)) {
-                        codes[code] = u;
-                        gidByCid[code] = gid;
-                        maxCid = std::max(maxCid, code);
+            // OTTO/CFF can be carried by a pre-1.6 PDF as /FontFile3
+            // /Subtype /Type1C instead of requiring /Subtype /OpenType and a
+            // PDF 1.6 bump.
+            if (kind == ProgramKind::OpenType && !cid && !wrapped &&
+                qpdf->getPDFVersion() < std::string("1.6") && FT_HAS_GLYPH_NAMES(program.face)) {
+                std::string cff = extractCffTable(lib, subset.empty() ? program.bytes : subset);
+                if (cff.empty() && !subset.empty()) {
+                    cff = extractCffTable(lib, program.bytes);
+                    if (!cff.empty()) glyphs.clear();
+                }
+                if (!cff.empty()) {
+                    auto enc = parseEncoding(target);
+                    if (reachesSameGlyphs(lib, cff, program.face, enc, symbolic)) {
+                        kind = ProgramKind::BareCff;
+                        subset = std::move(cff);
+                        pinTrueTypeMapping(*qpdf, target, program.face, symbolic);
                     }
                 }
-                if (cidRemap && !gidByCid.empty()) {
+            }
+            std::map<uint32_t, FT_UInt> remappedGlyph;
+            std::set<FT_UInt> targetGlyphs;
+            if (cid && glyf && identityEncoding && identityCidMap) {
+                std::map<uint32_t, FT_ULong> codes;
+                if (!cidUnicode.empty()) {
+                    for (auto const& [code, unicode] : cidUnicode) codes[code] = unicode;
+                } else if (!hasProgram) {
+                    // Explicit replacement keeps the supplied program's glyph order, so
+                    // its own Unicode cmap is the only source for a missing ToUnicode.
+                    for (auto [gid, unicode] : unicodeByGlyph(program.face, symbolic))
+                        codes[gid] = unicode;
+                }
+                auto writeCidToGidMap = [&](std::map<uint32_t, FT_UInt> const& mapping) {
+                    uint32_t maxCid = 0;
+                    for (auto const& [code, gid] : mapping) maxCid = std::max(maxCid, code);
                     std::vector<uint8_t> map(2 * (size_t(maxCid) + 1), 0);
-                    for (auto [code, gid] : gidByCid) {
+                    for (auto const& [code, gid] : mapping) {
                         map[2 * code] = uint8_t(gid >> 8);
                         map[2 * code + 1] = uint8_t(gid & 0xFF);
                     }
                     target.replaceKey("/CIDToGIDMap",
                                       QPDFObjectHandle::newStream(
                                           qpdf.get(), std::string(map.begin(), map.end())));
+                };
+                if (cid && !cidGlyph.empty()) {
+                    if (!hasProgram) {
+                        subset = subsetCidProgram(program, usedCids, cidGlyph, remappedGlyph,
+                                                  targetGlyphs);
+                    }
+                    if (!subset.empty() &&
+                        subsetKeepsCidGlyphs(lib, subset, cidUnicode, remappedGlyph)) {
+                        glyphs = std::move(targetGlyphs);
+                        writeCidToGidMap(remappedGlyph);
+                    } else {
+                        subset.clear();
+                        glyphs.clear();
+                        // The fallback installs the full program and retains the
+                        // mapping actually written below. Keeping the subset's
+                        // remap here would make CIDSet describe CIDs that the
+                        // installed mapping does not contain.
+                        remappedGlyph.clear();
+                        targetGlyphs.clear();
+                        if (cidRemap) {
+                            writeCidToGidMap(cidGlyph);
+                        } else {
+                            // Identity over the full program makes every glyph a live CID,
+                            // so let /CIDSet enumerate the program rather than cidGlyph.
+                            cidGlyph.clear();
+                            if (target.getKey("/CIDToGIDMap").isNull())
+                                target.replaceKey("/CIDToGIDMap",
+                                                  QPDFObjectHandle::newName("/Identity"));
+                        }
+                    }
                 }
                 setToUnicode(*qpdf, font, codes, true);
             }
@@ -2570,6 +3310,56 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                                   : kind == ProgramKind::Type1  ? "/FontFile"
                                                                 : "/FontFile3",
                                   stream);
+            if (cid) {
+                std::set<uint32_t> activeCids{0};
+                bool cidSetComplete = true;
+                if (!remappedGlyph.empty()) {
+                    for (auto const& [c, gid] : remappedGlyph) {
+                        (void)gid;
+                        activeCids.insert(c);
+                    }
+                } else if (!cidGlyph.empty()) {
+                    for (auto const& [c, gid] : cidGlyph) {
+                        (void)gid;
+                        activeCids.insert(c);
+                    }
+                } else if (identityCidMap) {
+                    long maxGlyph = std::min<long>(program.face->num_glyphs - 1, kMaxCid);
+                    for (long g = 0; g <= maxGlyph; ++g)
+                        activeCids.insert(static_cast<uint32_t>(g));
+                } else {
+                    // A non-Identity /CIDToGIDMap names CIDs directly. Glyph
+                    // indices are not CIDs, so enumerate the retained map.
+                    cidSetComplete = false;
+                    auto retained = target.getKey("/CIDToGIDMap");
+                    if (retained.isStream()) {
+                        try {
+                            auto map = retained.getStreamData(qpdf_dl_generalized);
+                            if (map && (map->getSize() % 2) == 0) {
+                                auto const* bytes =
+                                    reinterpret_cast<unsigned char const*>(map->getBuffer());
+                                for (size_t candidate = 0;
+                                     candidate < map->getSize() / 2 && candidate <= kMaxCid;
+                                     ++candidate) {
+                                    uint32_t gid = (uint32_t(bytes[2 * candidate]) << 8) |
+                                                   bytes[2 * candidate + 1];
+                                    if (gid < static_cast<uint32_t>(program.face->num_glyphs))
+                                        activeCids.insert(static_cast<uint32_t>(candidate));
+                                }
+                                cidSetComplete = true;
+                            }
+                        } catch (...) {
+                        }
+                    }
+                }
+                if (cidSetComplete) {
+                    updateCidSet(*qpdf, descriptor, activeCids);
+                } else {
+                    // A wrong CIDSet is worse than a missing one: validators
+                    // would see a bitmap that contradicts the installed program.
+                    descriptor.removeKey("/CIDSet");
+                }
+            }
             openType |= kind == ProgramKind::OpenType;
             ++embedded;
         }
