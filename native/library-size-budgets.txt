@@ -33,5 +33,6 @@ libskia*         8000000
 skia.dll         8000000
 libpdfium*      10500000
 pdfium.dll      10500000
-libjpdfium*     28000000
+# Linux bridge grew with the PDF/A, repair, and Rust bounds hardening; measured 29,823,248 B on linux-x64. Keep ~15% compiler headroom.
+libjpdfium*     34000000
 jpdfium.dll     15600000

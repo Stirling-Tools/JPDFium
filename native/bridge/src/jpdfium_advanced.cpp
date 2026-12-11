@@ -781,7 +781,9 @@ SimpleEncoding parseSimpleEncoding(QPDFObjectHandle const& font,
                     code = item.getIntValueAsInt();
                 } else if (item.isName()) {
                     if (code >= 0 && code <= 255) enc.differences[code] = item.getName().substr(1);
-                    ++code;
+                    // Keep advancing only inside the single-byte range. A
+                    // malformed /Differences can contain INT_MAX.
+                    if (code < 256) ++code;
                 }
             }
         }
@@ -1249,6 +1251,13 @@ static bool fn_is_pdf_delimiter(unsigned char c) {
            c == '}' || c == '/' || c == '%';
 }
 
+static bool fn_is_pdf_whitespace(unsigned char c) {
+    // ISO 32000-1 7.2.2: NUL is whitespace in content streams. std::isspace
+    // does not classify it, which would desynchronize the tokenizer on
+    // producers that pad operands with NUL.
+    return c == 0x00 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D || c == 0x20;
+}
+
 struct FnContentOperand {
     enum class Kind { Name, String, Array, Other };
     Kind kind = Kind::Other;
@@ -1271,7 +1280,7 @@ struct FnContentLexer {
     void skipSpace() {
         while (pos < data.size()) {
             unsigned char c = static_cast<unsigned char>(data[pos]);
-            if (std::isspace(c)) {
+            if (fn_is_pdf_whitespace(c)) {
                 ++pos;
             } else if (c == '%') {
                 while (pos < data.size() && data[pos] != '\n' && data[pos] != '\r') ++pos;
@@ -1343,7 +1352,7 @@ struct FnContentLexer {
         int first_nibble = -1;
         while (pos < data.size() && data[pos] != '>') {
             unsigned char c = static_cast<unsigned char>(data[pos++]);
-            if (std::isspace(c)) continue;
+            if (fn_is_pdf_whitespace(c)) continue;
             int val = -1;
             if (c >= '0' && c <= '9') {
                 val = c - '0';
@@ -1380,8 +1389,7 @@ struct FnContentLexer {
         };
         while (pos < data.size()) {
             unsigned char c = static_cast<unsigned char>(data[pos]);
-            if (std::isspace(c) || c == '/' || c == '(' || c == ')' || c == '<' || c == '>' ||
-                c == '[' || c == ']' || c == '{' || c == '}' || c == '%') {
+            if (fn_is_pdf_whitespace(c) || fn_is_pdf_delimiter(c)) {
                 break;
             }
             if (c == '#' && pos + 2 < data.size() &&
@@ -1507,8 +1515,7 @@ struct FnContentLexer {
         size_t start = pos;
         while (pos < data.size()) {
             unsigned char ch = static_cast<unsigned char>(data[pos]);
-            if (std::isspace(ch) || ch == '/' || ch == '(' || ch == ')' || ch == '<' || ch == '>' ||
-                ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == '%') {
+            if (fn_is_pdf_whitespace(ch) || fn_is_pdf_delimiter(ch)) {
                 break;
             }
             ++pos;
@@ -1528,18 +1535,24 @@ struct FnContentLexer {
     }
 
     void skipInlineImage() {
-        // EI needs whitespace before it (so binary "EI(" is not taken as the
-        // end) and whitespace, a delimiter or EOF after it.
+        // ISO 32000-1 7.2.2: EI is a token, so it must be separated from the
+        // image bytes by whitespace and from the next token by whitespace or a
+        // delimiter. Requiring both boundaries avoids treating a binary "EI"
+        // sequence inside the image data as the end marker. A stream that
+        // violates the delimiter rule is reported malformed so callers fail
+        // closed instead of trusting a partial scan.
         FnContentToken token;
         while (next(token)) {
             if (token.word && token.text == "ID") {
-                if (pos < data.size() && std::isspace(static_cast<unsigned char>(data[pos]))) ++pos;
+                if (pos < data.size() &&
+                    fn_is_pdf_whitespace(static_cast<unsigned char>(data[pos])))
+                    ++pos;
                 while (pos + 1 < data.size()) {
                     if (pos > 0 && std::isspace(static_cast<unsigned char>(data[pos - 1])) &&
                         data[pos] == 'E' && data[pos + 1] == 'I') {
                         const size_t after = pos + 2;
                         if (after >= data.size() ||
-                            std::isspace(static_cast<unsigned char>(data[after])) ||
+                            fn_is_pdf_whitespace(static_cast<unsigned char>(data[after])) ||
                             fn_is_pdf_delimiter(static_cast<unsigned char>(data[after]))) {
                             pos = after;
                             return;
@@ -2105,57 +2118,44 @@ static void repair_simple_font_widths(QPDFObjectHandle& target, FT_Face face,
     }
 
     std::vector<QPDFObjectHandle> width_objects;
-    std::vector<int> resolved_widths;
-    std::vector<bool> resolved_codes;
     width_objects.reserve(static_cast<size_t>(last_char - first_char + 1));
-    resolved_widths.reserve(static_cast<size_t>(last_char - first_char + 1));
-    resolved_codes.reserve(static_cast<size_t>(last_char - first_char + 1));
     bool any_resolved = false;
     QPDFObjectHandle existing_widths = target.getKey("/Widths");
     const bool has_widths_array = existing_widths.isArray();
     QPDFObjectHandle missing_width = target.getKey("/FontDescriptor").getKey("/MissingWidth");
     if (!missing_width.isNumber()) missing_width = QPDFObjectHandle::newInteger(0);
+    bool needs_rewrite =
+        !has_widths_array || existing_widths.getArrayNItems() != (last_char - first_char + 1);
     for (int code = first_char; code <= last_char; ++code) {
-        int width = 0;
-        if (simple_glyphs[code].gid != 0 &&
-            pdf_width_from_glyph(face, simple_glyphs[code].gid, width)) {
+        const int index = code - first_char;
+        QPDFObjectHandle item;
+        if (has_widths_array && index >= 0 && index < existing_widths.getArrayNItems())
+            item = existing_widths.getArrayItem(index);
+        const bool existing_number = item.isNumber();
+        const double preserved = existing_number ? item.getNumericValue() : 0.0;
+        const bool existing_nonnegative = existing_number && preserved >= 0.0;
+        int computed = 0;
+        const bool resolved = simple_glyphs[code].gid != 0 &&
+                              pdf_width_from_glyph(face, simple_glyphs[code].gid, computed);
+        QPDFObjectHandle output = existing_number ? item : missing_width;
+        if (resolved) {
             any_resolved = true;
-            width_objects.push_back(QPDFObjectHandle::newInteger(width));
-            resolved_widths.push_back(width);
-            resolved_codes.push_back(true);
-            continue;
-        }
-        // A re-subset face no longer maps codes whose glyphs were dropped.
-        // Preserve the producer's exact width for unresolved codes instead of
-        // rounding it or zeroing it.
-        QPDFObjectHandle preserved = missing_width;
-        if (has_widths_array) {
-            const int index = code - first_char;
-            if (index >= 0 && index < existing_widths.getArrayNItems()) {
-                QPDFObjectHandle item = existing_widths.getArrayItem(index);
-                if (item.isNumber()) preserved = item;
+            if (existing_number && (preserved > 0 || (computed == 0 && existing_nonnegative))) {
+                // Keep a positive producer width even when it differs from the
+                // program advance; keep a legitimate zero-advance glyph too.
+            } else {
+                // Only a missing, non-numeric, or non-positive width that
+                // disagrees with the program is demonstrably inconsistent.
+                output = QPDFObjectHandle::newInteger(std::max(0, computed));
+                needs_rewrite = true;
             }
+        } else if (!existing_number) {
+            needs_rewrite = true;
         }
-        width_objects.push_back(preserved);
-        resolved_widths.push_back(0);
-        resolved_codes.push_back(false);
+        width_objects.push_back(output);
     }
 
-    bool differs = !has_widths_array ||
-                   existing_widths.getArrayNItems() != static_cast<int>(width_objects.size());
-    if (!differs) {
-        for (size_t i = 0; i < resolved_widths.size(); ++i) {
-            if (!resolved_codes[i]) continue;
-            // Accept real-valued widths within one PDF glyph unit of FreeType's rounded advance.
-            QPDFObjectHandle item = existing_widths.getArrayItem(static_cast<int>(i));
-            if (!item.isNumber() || std::abs(item.getNumericValue() - resolved_widths[i]) > 1.0) {
-                differs = true;
-                break;
-            }
-        }
-    }
-
-    if (differs && any_resolved) {
+    if (needs_rewrite && any_resolved) {
         QPDFObjectHandle array = QPDFObjectHandle::newArray();
         for (auto const& width : width_objects) array.appendItem(width);
         target.replaceKey("/FirstChar", QPDFObjectHandle::newInteger(first_char));
@@ -2273,24 +2273,22 @@ static void repair_cid_font_widths(QPDF& pdf, QPDFObjectHandle& font, QPDFObject
     // Rewriting a partially parsed /W would drop the entries after the malformed item.
     if (!widths_complete) return;
 
-    // With no /W at all, synthesize every mapped CID. With an existing array,
-    // repair only the CIDs the content draws: unused entries may be deliberate
-    // producer metadata and are not checked by the validator.
-    std::set<uint32_t> check;
+    // With no /W at all, synthesize entries for the CIDs that content draws.
+    // An absent /W means every CID falls back to /DW; writing an entry for
+    // every mapped glyph in a large program adds size without changing layout.
+    // With an existing array, repair only the CIDs the content draws: unused
+    // entries may be deliberate producer metadata and are not checked by the
+    // validator.
+    FnCidScan scan = fn_used_cids_for_font(pdf, font, true, &state);
+    if (!scan.complete || scan.cids.empty()) return;
+    std::set<uint32_t> check = scan.cids;
     if (widths.empty()) {
+        // A synthesized /W must spell out zero-advance glyphs even when the
+        // current page does not draw them, because /DW would otherwise give
+        // them a false advance in text extraction or later edits.
         for (auto const& [cid, gid] : cid_gid) {
-            (void)gid;
-            check.insert(cid);
-        }
-    } else {
-        FnCidScan scan = fn_used_cids_for_font(pdf, font, true, &state);
-        if (!scan.complete) return;
-        check = scan.cids;
-        if (check.empty()) {
-            for (auto const& [cid, gid] : cid_gid) {
-                (void)gid;
-                check.insert(cid);
-            }
+            int width = 0;
+            if (pdf_width_from_glyph(face, gid, width) && width == 0) check.insert(cid);
         }
     }
 
@@ -2319,17 +2317,20 @@ static void repair_cid_font_widths(QPDF& pdf, QPDFObjectHandle& font, QPDFObject
 
 // Convert a CFF-in-SFNT (OTTO) program into a bare CFF stream (/Type1C or /CIDFontType0C)
 // when attached to a /Type1, /MMType1, or /CIDFontType0 dictionary.
-static void convert_cff_in_sfnt(QPDF& pdf, QPDFObjectHandle& target, QPDFObjectHandle& descriptor,
+static void convert_cff_in_sfnt(QPDF& pdf, QPDFObjectHandle& descriptor,
                                 std::unique_ptr<FT_FaceRec, decltype(&FT_Done_Face)>& face,
                                 bool cid, std::string const& subtype_name,
+                                std::vector<SimpleGlyph> const& simple_glyphs,
                                 FontNormalizeState& state) {
     if (!FT_IS_SFNT(face.get()) ||
         !font_has_sfnt_table(face.get(), FT_MAKE_TAG('C', 'F', 'F', ' ')) ||
         font_has_sfnt_table(face.get(), FT_MAKE_TAG('g', 'l', 'y', 'f')))
         return;
     const bool simple_type1 = !cid && (subtype_name == "/Type1" || subtype_name == "/MMType1");
-    const bool cid_type0 = cid && target.getKey("/Subtype").isNameAndEquals("/CIDFontType0");
-    if (!simple_type1 && !cid_type0) return;
+    // CID-keyed CFF is deliberately left in its OpenType wrapper: converting it
+    // to /CIDFontType0C changes PDFium's glyph rasterization. Simple Type 1
+    // fonts are converted only when every resolved glyph name survives.
+    if (!simple_type1) return;
 
     FT_ULong table_length = 0;
     if (FT_Load_Sfnt_Table(face.get(), FT_MAKE_TAG('C', 'F', 'F', ' '), 0, nullptr,
@@ -2347,7 +2348,22 @@ static void convert_cff_in_sfnt(QPDF& pdf, QPDFObjectHandle& target, QPDFObjectH
     bool valid = FT_New_Memory_Face(ft_lib, reinterpret_cast<const FT_Byte*>(cff.data()),
                                     static_cast<FT_Long>(cff.size()), 0, &cff_face) == 0 &&
                  cff_face;
-    if (valid && !cid) valid = FT_HAS_GLYPH_NAMES(cff_face) != 0;
+    if (valid && !cid) {
+        // A bare CFF reaches glyphs by name for a simple font. Every code the
+        // PDF encoding resolves through the OpenType wrapper must keep the same
+        // glyph name, or the converted stream would draw .notdef where the
+        // wrapper drew a real glyph.
+        valid = FT_HAS_GLYPH_NAMES(cff_face) != 0;
+        for (size_t code = 0; valid && code < simple_glyphs.size(); ++code) {
+            FT_UInt gid = simple_glyphs[code].gid;
+            if (!gid) continue;
+            char name[256] = "";
+            if (FT_Get_Glyph_Name(face.get(), gid, name, sizeof(name)) != 0 || !name[0] ||
+                std::strcmp(name, ".notdef") == 0)
+                continue;
+            if (FT_Get_Name_Index(cff_face, name) == 0) valid = false;
+        }
+    }
     if (cff_face) FT_Done_Face(cff_face);
     if (!valid) return;
 
@@ -2416,7 +2432,8 @@ static bool resubset_embedded_sfnt(QPDF& pdf, QPDFObjectHandle& font, QPDFObject
                                    std::unique_ptr<FT_FaceRec, decltype(&FT_Done_Face)>& face,
                                    bool cid, QPDFObjectHandle& cid_to_gid, bool cid_identity,
                                    std::vector<SimpleGlyph> const& simple_glyphs,
-                                   FontUsageCounts const& usage, FontNormalizeState& state) {
+                                   FontUsageCounts const& usage, FontNormalizeState& state,
+                                   std::set<FT_UInt>* retained_glyphs = nullptr) {
     if (face->num_glyphs <= 1 || !FT_IS_SFNT(face.get()) ||
         font_has_sfnt_table(face.get(), FT_MAKE_TAG('C', 'F', 'F', '2')) ||
         font_forbids_subsetting(face.get()))
@@ -2533,6 +2550,7 @@ static bool resubset_embedded_sfnt(QPDF& pdf, QPDFObjectHandle& font, QPDFObject
     }
     ++state.resubset;
     state.changed = true;
+    if (retained_glyphs) *retained_glyphs = target_glyphs;
     return true;
 }
 
@@ -2572,6 +2590,46 @@ static std::set<uint32_t> cids_present_in_program(FT_Face face, QPDFObjectHandle
     if (face && cid_identity && face->num_glyphs > 0) {
         const long max_gid = std::min<long>(face->num_glyphs - 1, kFontMaxCid);
         for (long gid = 0; gid <= max_gid; ++gid) cids.insert(static_cast<uint32_t>(gid));
+    }
+    return cids;
+}
+
+// CIDs whose GID is present in a re-subset program. With RETAIN_GIDS the
+// program keeps the original glyph indices, so CIDToGIDMap and the CID-keyed
+// CFF charset still describe which CIDs survived.
+static std::set<uint32_t> cids_for_retained_glyphs(QPDFObjectHandle& cid_to_gid, bool cid_identity,
+                                                   std::map<uint32_t, uint32_t> const& gid_to_cid,
+                                                   std::set<FT_UInt> const& glyphs) {
+    std::set<uint32_t> cids{0};
+    if (cid_to_gid.isStream()) {
+        try {
+            std::shared_ptr<Buffer> data = cid_to_gid.getStreamData(qpdf_dl_generalized);
+            if (data) {
+                const auto* bytes = static_cast<const uint8_t*>(data->getBuffer());
+                const size_t entries = data->getSize() / 2;
+                for (size_t c = 0; c < entries && c <= kFontMaxCid; ++c) {
+                    const uint32_t gid =
+                        (static_cast<uint32_t>(bytes[2 * c]) << 8) | bytes[2 * c + 1];
+                    if (glyphs.contains(static_cast<FT_UInt>(gid)))
+                        cids.insert(static_cast<uint32_t>(c));
+                }
+            }
+        } catch (...) {
+            return {0};
+        }
+        return cids;
+    }
+    if (cid_identity && !gid_to_cid.empty()) {
+        for (FT_UInt gid : glyphs) {
+            auto found = gid_to_cid.find(static_cast<uint32_t>(gid));
+            if (found != gid_to_cid.end() && found->second <= kFontMaxCid)
+                cids.insert(found->second);
+        }
+        return cids;
+    }
+    if (cid_identity) {
+        for (FT_UInt gid : glyphs)
+            if (gid <= kFontMaxCid) cids.insert(static_cast<uint32_t>(gid));
     }
     return cids;
 }
@@ -2768,55 +2826,44 @@ static void process_font(QPDF& pdf, QPDFObjectHandle font, bool do_fix_tounicode
     bool did_convert = false;
     if (full) {
         const int32_t converted_before = state.type1_converted;
-        convert_cff_in_sfnt(pdf, target, descriptor, face, cid, subtype_name, state);
+        convert_cff_in_sfnt(pdf, descriptor, face, cid, subtype_name, simple_glyphs, state);
         did_convert = state.type1_converted != converted_before;
     }
-    bool resubset = false;
+    bool did_resubset = false;
+    std::set<FT_UInt> retained_glyphs;
     if (full && !did_convert) {
-        resubset =
-            resubset_embedded_sfnt(pdf, font, target, descriptor, stream, data, face_index, face,
-                                   cid, cid_to_gid, cid_identity, simple_glyphs, usage, state);
+        did_resubset = resubset_embedded_sfnt(pdf, font, target, descriptor, stream, data,
+                                              face_index, face, cid, cid_to_gid, cid_identity,
+                                              simple_glyphs, usage, state, &retained_glyphs);
     }
-    if (cid && full && !resubset) {
-        repair_cidset_stream(pdf, descriptor, face.get(), cid_to_gid, cid_identity, gid_to_cid,
-                             state);
-    } else if (cid && full) {
-        // Build /CIDSet from the written subset; the original face still lists dropped glyphs.
-        std::string subset_bytes;
-        for (char const* key : {"/FontFile2", "/FontFile3"}) {
-            QPDFObjectHandle program = descriptor.getKey(key);
-            if (!program.isStream()) continue;
-            try {
-                std::shared_ptr<Buffer> bytes = program.getStreamData(qpdf_dl_generalized);
-                if (bytes)
-                    subset_bytes.assign(reinterpret_cast<const char*>(bytes->getBuffer()),
-                                        bytes->getSize());
-            } catch (...) {
+    if (cid && full) {
+        if (did_resubset) {
+            // The FreeType face still describes the original program. Derive
+            // CIDSet from the glyphs the subset actually retained, not from
+            // the pre-subset program or from drawn CIDs alone.
+            std::set<uint32_t> cids =
+                cids_for_retained_glyphs(cid_to_gid, cid_identity, gid_to_cid, retained_glyphs);
+            std::string bits = build_cid_set_bits(cids);
+            QPDFObjectHandle existing = descriptor.getKey("/CIDSet");
+            bool differs = true;
+            if (existing.isStream()) {
+                try {
+                    std::shared_ptr<Buffer> old = existing.getStreamData(qpdf_dl_generalized);
+                    if (old)
+                        differs = std::string(reinterpret_cast<const char*>(old->getBuffer()),
+                                              old->getSize()) != bits;
+                } catch (...) {
+                    differs = true;
+                }
             }
-            break;
-        }
-        // subset_bytes outlives subset_face, which reads from it directly.
-        std::unique_ptr<FT_FaceRec, decltype(&FT_Done_Face)> subset_face(
-            load_font_face(ft_lib, subset_bytes, face_index), FT_Done_Face);
-        if (!subset_face) {
-            if (!descriptor.getKey("/CIDSet").isNull()) {
-                descriptor.removeKey("/CIDSet");
+            if (differs) {
+                descriptor.replaceKey("/CIDSet", QPDFObjectHandle::newStream(&pdf, bits));
                 state.changed = true;
             }
-            return;
+        } else {
+            repair_cidset_stream(pdf, descriptor, face.get(), cid_to_gid, cid_identity, gid_to_cid,
+                                 state);
         }
-        std::map<uint32_t, uint32_t> subset_gid_to_cid;
-        if (FT_IS_CID_KEYED(subset_face.get())) {
-            for (FT_UInt gid = 0; gid < static_cast<FT_UInt>(subset_face->num_glyphs); ++gid) {
-                FT_UInt cid_value = 0;
-                if (FT_Get_CID_From_Glyph_Index(subset_face.get(), gid, &cid_value) == 0 &&
-                    cid_value <= 0xFFFF)
-                    subset_gid_to_cid[static_cast<uint32_t>(gid)] =
-                        static_cast<uint32_t>(cid_value);
-            }
-        }
-        repair_cidset_stream(pdf, descriptor, subset_face.get(), cid_to_gid, cid_identity,
-                             subset_gid_to_cid, state);
     }
 }
 
