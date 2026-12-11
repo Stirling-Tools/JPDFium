@@ -7,6 +7,7 @@ import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import stirling.software.jpdfium.doc.PdfAnnotations;
@@ -50,11 +51,11 @@ class FlattenMalformedWidgetTest {
     @Test
     void flattenAcceptsEmptyOffAppearance() throws Exception {
         try (PdfDocument doc = PdfDocument.open(uncheckedCheckbox())) {
-            assertDoesNotThrow(() -> doc.flatten());
+            assertDoesNotThrow((Executable) doc::flatten);
         }
         try (PdfDocument doc = PdfDocument.open(uncheckedCheckbox());
                 PdfPage page = doc.page(0)) {
-            assertDoesNotThrow(() -> page.flatten());
+            assertDoesNotThrow((Executable) page::flatten);
         }
     }
 

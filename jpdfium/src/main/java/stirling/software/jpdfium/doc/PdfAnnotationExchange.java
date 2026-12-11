@@ -653,7 +653,8 @@ public final class PdfAnnotationExchange {
         if (idx < 0) return 0;
         String rest = dict.substring(idx + key.length()).trim();
         StringBuilder num = new StringBuilder();
-        for (char c : rest.toCharArray()) {
+        for (int i = 0; i < rest.length(); i++) {
+            char c = rest.charAt(i);
             if (Character.isDigit(c) || c == '-') num.append(c);
             else break;
         }

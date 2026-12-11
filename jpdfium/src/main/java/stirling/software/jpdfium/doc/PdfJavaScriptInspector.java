@@ -77,6 +77,8 @@ public final class PdfJavaScriptInspector {
     /**
      * Get annotation-level JavaScript from form field additional actions.
      */
+    // The arena is closed in the finally below.
+    @SuppressWarnings("MustBeClosedChecker")
     public static List<JsAction> annotationScripts(MemorySegment rawDoc, List<MemorySegment> pages) {
         // Form fill environment is needed for annotation JS
         Arena arena = Arena.ofConfined();  // NOPMD - closed in the finally block

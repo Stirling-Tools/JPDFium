@@ -132,11 +132,11 @@ class DomainEntryStackTest {
     }
 
     /** Recurse to {@code target} leaf entries, verifying depth at each step. */
-    private void nestTo(int target) {
+    private static void nestTo(int target) {
         nest(target, 0);
     }
 
-    private void nest(int remaining, int observed) {
+    private static void nest(int remaining, int observed) {
         if (remaining == 0) {
             // Nested executeTeardown takes its fast path and inherits the
             // enclosing ORDINARY context, so an ordinary leaf is still

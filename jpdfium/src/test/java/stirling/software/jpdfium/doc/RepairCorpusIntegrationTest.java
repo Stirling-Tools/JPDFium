@@ -183,9 +183,9 @@ class RepairCorpusIntegrationTest {
     static Stream<Path> repairCorpusPdfs() throws IOException, URISyntaxException {
         URL dir = RepairCorpusIntegrationTest.class.getClassLoader().getResource("pdfs/repair");
         if (dir == null) return Stream.empty();
-        return Files.list(Path.of(dir.toURI()))
-                .filter(p -> p.toString().endsWith(".pdf"))
-                .sorted();
+        try (var files = Files.list(Path.of(dir.toURI()))) {
+            return files.filter(p -> p.toString().endsWith(".pdf")).sorted().toList().stream();
+        }
     }
 
     @ParameterizedTest(name = "{0}")

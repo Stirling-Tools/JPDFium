@@ -149,9 +149,7 @@ class PdfRendererTest {
 
             // forEachPage with index
             visited.set(0);
-            doc.forEachPage((page, idx) -> {
-                assertEquals(visited.getAndIncrement(), idx);
-            });
+            doc.forEachPage((page, idx) -> assertEquals(visited.getAndIncrement(), idx));
             assertEquals(pageCount, visited.get());
 
             // renderImages

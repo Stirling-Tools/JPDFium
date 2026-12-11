@@ -2,6 +2,8 @@ import com.diffplug.gradle.spotless.SpotlessExtension
 import com.github.spotbugs.snom.Confidence
 import com.github.spotbugs.snom.Effort
 import com.github.spotbugs.snom.SpotBugsTask
+import net.ltgt.gradle.errorprone.CheckSeverity
+import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 
 plugins {
@@ -12,6 +14,7 @@ plugins {
     pmd
     jacoco
     id("com.github.spotbugs")
+    id("net.ltgt.errorprone")
 }
 
 apply(plugin = "com.diffplug.spotless")
@@ -24,6 +27,11 @@ spotbugs {
     effort.set(Effort.MAX)
     reportLevel.set(Confidence.MEDIUM)
     excludeFilter.set(rootProject.file("config/spotbugs/excludes.xml"))
+}
+dependencies {
+    // Security patterns (SQL injection, weak crypto, unsafe deserialization)
+    // run as a SpotBugs plugin; findings go through the same excludes filter.
+    spotbugsPlugins("com.h3xstream.findsecbugs:findsecbugs-plugin:1.14.0")
 }
 tasks.withType<SpotBugsTask>().configureEach {
     reports {
@@ -71,7 +79,14 @@ pmd {
 
 tasks.withType<Pmd>().configureEach {
     exclude("**/stirling/software/jpdfium/panama/**")
-    classpath = files()
+}
+
+// Test sources run under a test-scoped ruleset: the main ruleset's
+// assertion-message and resource-ownership rules do not fit fixtures.
+tasks.withType<Pmd>().configureEach {
+    if (name == "pmdTest") {
+        ruleSetFiles = files(rootProject.file("config/pmd/ruleset-test.xml"))
+    }
 }
 
 configure<SpotlessExtension> {
@@ -109,6 +124,18 @@ tasks.withType<Javadoc> {
 tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"
     options.compilerArgs.addAll(listOf("-Xlint:all", "-Xlint:-restricted", "-Werror"))
+    // Error Prone bug patterns as compile errors; generated jextract
+    // bindings are excluded (regenerated, not hand-maintained).
+    options.errorprone {
+        disableWarningsInGeneratedCode.set(true)
+        excludedPaths.set(".*/panama/JpdfiumH.*")
+        // Deprecated compat APIs are intentional; records carry byte arrays
+        // by design; mixed-mutability returns are a deliberate API shape.
+        check("InlineMeSuggester", CheckSeverity.OFF)
+        check("ArrayRecordComponent", CheckSeverity.OFF)
+        check("MixedMutabilityReturnType", CheckSeverity.OFF)
+            check("StringSplitter", CheckSeverity.OFF)
+    }
 }
 
 tasks.matching { it.name.lowercase().contains("jmh") }.configureEach {
@@ -122,6 +149,7 @@ dependencies {
     // accessors to precompiled script plugins in Gradle 9, so the coordinate
     // stays a literal here. The version is the single source of truth in
     // gradle/libs.versions.toml (`junit`) - keep the two in step.
+    errorprone("com.google.errorprone:error_prone_core:2.52.0")
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

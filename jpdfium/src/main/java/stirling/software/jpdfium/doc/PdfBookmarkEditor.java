@@ -416,8 +416,8 @@ public final class PdfBookmarkEditor {
             List<OutlineNode> topLevel,
             int totalCount,
             long appendOffset) {
-        int firstTop = topLevel.get(0).objNum;
-        int lastTop = topLevel.get(topLevel.size() - 1).objNum;
+        int firstTop = topLevel.getFirst().objNum;
+        int lastTop = topLevel.getLast().objNum;
 
         xrefEntries.add(new long[] {outlinesObjNum, appendOffset + appendix.length()});
         appendix.append(outlinesObjNum).append(" 0 obj\n");
@@ -548,8 +548,8 @@ public final class PdfBookmarkEditor {
                     }
                 }
                 if (!directChildren.isEmpty()) {
-                    node.firstChildObjNum = directChildren.get(0).objNum;
-                    node.lastChildObjNum = directChildren.get(directChildren.size() - 1).objNum;
+                    node.firstChildObjNum = directChildren.getFirst().objNum;
+                    node.lastChildObjNum = directChildren.getLast().objNum;
                     node.count = countDescendants(bookmark.children());
                 }
             }
@@ -666,7 +666,7 @@ public final class PdfBookmarkEditor {
 
     private static void deleteQuietly(Path path) {
         if (path != null) {
-            try { Files.deleteIfExists(path); } catch (IOException _) {}
+            try { Files.deleteIfExists(path); } catch (IOException _) { /* best-effort temp cleanup */ }
         }
     }
 
@@ -718,11 +718,11 @@ public final class PdfBookmarkEditor {
             }
 
             public Builder addChild(String title, int pageIndex) {
-                List<Bookmark> currentLevel = stack.get(stack.size() - 1);
+                List<Bookmark> currentLevel = stack.getLast();
                 if (currentLevel.isEmpty()) {
                     return add(title, pageIndex);
                 }
-                Bookmark parent = currentLevel.get(currentLevel.size() - 1);
+                Bookmark parent = currentLevel.getLast();
                 Bookmark child = new Bookmark(title, pageIndex, new ArrayList<>(), ActionType.GOTO, Optional.empty(), Optional.empty());
                 parent.children().add(child);
                 stack.add(parent.children());
@@ -731,7 +731,7 @@ public final class PdfBookmarkEditor {
 
             public Builder parent() {
                 if (stack.size() > 1) {
-                    stack.remove(stack.size() - 1);
+                    stack.removeLast();
                 }
                 return this;
             }

@@ -315,6 +315,8 @@ class ObjectPreservationTest {
         }
     }
 
+    // Page-index destinations assigned by position; a switch would obscure the mapping.
+    @SuppressWarnings("IfChainToSwitch")
     private static byte[] createFivePageBookmarkedPdf() throws Exception {
         try (PDDocument document = new PDDocument()) {
             PDDocumentOutline outline = new PDDocumentOutline();

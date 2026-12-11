@@ -439,6 +439,7 @@ public final class PdfPage implements AutoCloseable {
      * page before the session completes. Only one session may be active per
      * page at a time.
      */
+    @SuppressWarnings("PMD.CloseResource")
     public ProgressiveSession startProgressiveRender(MemorySegment targetBitmap, int width, int height, int flags) {
         ensureOpen();
         JpdfiumLib.checkRenderIntoArgs(targetBitmap, width, height);
@@ -489,6 +490,7 @@ public final class PdfPage implements AutoCloseable {
      * retained sessions; the segment overloads are legacy synchronous
      * caller-thread operations.
      */
+    @SuppressWarnings({"ReferenceEquality", "PMD.CloseResource"}) // Throwable identity check is the point; lease transfers to the session
     public ProgressiveSession startProgressiveRender(
             PdfiumBuffers.SharedRenderBuffer buffer, int flags) {
         if (buffer == null) throw new IllegalArgumentException("buffer must not be null");
@@ -541,6 +543,8 @@ public final class PdfPage implements AutoCloseable {
      * {@link #startProgressiveRender(MemorySegment, int, int, int)}; {@link #step()}
      * advances the render and {@link #close()} releases native state. Not thread-safe.
      */
+    // cancelArena is released by close(); ownership stays with the session.
+    @SuppressWarnings("MustBeClosedChecker")
     public static final class ProgressiveSession implements AutoCloseable {
         private final PdfPage owner;
         private final MemorySegment rawPage;
@@ -714,7 +718,7 @@ public final class PdfPage implements AutoCloseable {
          *                      progressive close runs instead of depending on
          *                      the native abandon backstop
          */
-        private void retireAll(Retirement retirement, boolean ownerClosing) {
+            private void retireAll(Retirement retirement, boolean ownerClosing) {
             try {  // NOPMD - custom native teardown order
                 // A stale owner already had its native page freed by the
                 // structural operation that invalidated it, so there is

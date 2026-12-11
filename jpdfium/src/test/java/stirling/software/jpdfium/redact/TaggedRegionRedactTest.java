@@ -145,6 +145,8 @@ class TaggedRegionRedactTest {
     }
 
 
+    // Identity comparison intended: the figure object itself must be the kid.
+    @SuppressWarnings("ReferenceEquality")
     private static void assertCoverAnnouncedAfterMcid0(byte[] pdf) throws IOException {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             PDStructureTreeRoot root = doc.getDocumentCatalog().getStructureTreeRoot();

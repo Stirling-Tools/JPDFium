@@ -75,9 +75,9 @@ public final class PdfReadingOrder {
 
         // Sort by reading order: top-to-bottom, left-to-right, headers first, footnotes last
         result.sort(Comparator
-                .<TextBlock, Integer>comparing(b -> regionPriority(b.region()))
-                .thenComparing(b -> -b.y())  // higher y = higher on page in PDF coords
-                .thenComparing(TextBlock::x));
+                .<TextBlock>comparingInt(b -> regionPriority(b.region()))
+                .thenComparingDouble(b -> -b.y())  // higher y = higher on page in PDF coords
+                .thenComparingDouble(TextBlock::x));
 
         // Assign order indices
         List<TextBlock> ordered = new ArrayList<>();

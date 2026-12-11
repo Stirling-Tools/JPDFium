@@ -15,6 +15,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.Set;
@@ -99,8 +100,8 @@ final class NativeDownloader {
         } catch (IllegalArgumentException e) {
             throw new NativeLoadException("Invalid natives repository URL: " + repo, e);
         }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
-        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         boolean loopback = host.equals("localhost") || host.equals("127.0.0.1")
                 || host.equals("::1") || host.equals("[::1]");
         if (!scheme.equals("https") && !(scheme.equals("http") && loopback)) {
@@ -307,39 +308,40 @@ final class NativeDownloader {
             // compromised mirror) to non-loopback HTTP would deliver native
             // code over cleartext. Legitimate Maven repositories serve
             // artifacts without redirects; a 3xx fails closed below.
-            HttpClient client = HttpClient.newBuilder()
+            try (HttpClient client = HttpClient.newBuilder()
                     .followRedirects(HttpClient.Redirect.NEVER)
                     .connectTimeout(CONNECT_TIMEOUT)
-                    .build();
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(REQUEST_TIMEOUT)
-                    .GET()
-                    .build();
-            // Stream the body (do not use ofFile): the status must be checked
-            // before a single byte is written, and the byte count must be
-            // bounded while streaming so a huge artifact or error body cannot
-            // exhaust the cache filesystem. Timeouts alone do not limit bytes.
-            HttpResponse<InputStream> response =
-                    client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream body = response.body()) {
-                if (response.statusCode() != 200) {
-                    throw new NativeLoadException("Natives download failed with HTTP "
-                            + response.statusCode() + ": " + url);
-                }
-                try (var out = Files.newOutputStream(staging,
-                        StandardOpenOption.CREATE,
-                        StandardOpenOption.TRUNCATE_EXISTING,
-                        StandardOpenOption.WRITE)) {
-                    byte[] buf = new byte[8192];
-                    long total = 0;
-                    int n;
-                    while ((n = body.read(buf)) != -1) {
-                        total += n;
-                        if (total > MAX_DOWNLOAD_BYTES) {
-                            throw new NativeLoadException("Refusing oversized natives download (> "
-                                    + MAX_DOWNLOAD_BYTES + " bytes): " + url);
+                    .build()) {
+                HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(REQUEST_TIMEOUT)
+                        .GET()
+                        .build();
+                // Stream the body (do not use ofFile): the status must be checked
+                // before a single byte is written, and the byte count must be
+                // bounded while streaming so a huge artifact or error body cannot
+                // exhaust the cache filesystem. Timeouts alone do not limit bytes.
+                HttpResponse<InputStream> response =
+                        client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream body = response.body()) {
+                    if (response.statusCode() != 200) {
+                        throw new NativeLoadException("Natives download failed with HTTP "
+                                + response.statusCode() + ": " + url);
+                    }
+                    try (var out = Files.newOutputStream(staging,
+                            StandardOpenOption.CREATE,
+                            StandardOpenOption.TRUNCATE_EXISTING,
+                            StandardOpenOption.WRITE)) {
+                        byte[] buf = new byte[8192];
+                        long total = 0;
+                        int n;
+                        while ((n = body.read(buf)) != -1) {
+                            total += n;
+                            if (total > MAX_DOWNLOAD_BYTES) {
+                                throw new NativeLoadException("Refusing oversized natives download (> "
+                                        + MAX_DOWNLOAD_BYTES + " bytes): " + url);
+                            }
+                            out.write(buf, 0, n);
                         }
-                        out.write(buf, 0, n);
                     }
                 }
             }

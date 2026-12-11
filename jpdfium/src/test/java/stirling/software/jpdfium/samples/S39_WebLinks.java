@@ -140,6 +140,7 @@ public class S39_WebLinks {
                 throw new JPDFiumException("FPDFPage_GenerateContent failed");
             }
                 } catch (Throwable _) {
+                    // Counting links below does not depend on regenerated content.
                 }
 
                 int afterCount = PdfWebLinks.countLinkAnnotations(page.rawHandle());

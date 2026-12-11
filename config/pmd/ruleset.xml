@@ -27,6 +27,8 @@
         <exclude name="NonExhaustiveSwitch"/>
         <exclude name="ForLoopVariableCount"/>
         <exclude name="LooseCoupling"/>
+        <!-- @SuppressWarnings annotations here also serve Error Prone; PMD cannot see those uses. -->
+        <exclude name="UnnecessaryWarningSuppression"/>
     </rule>
     <rule ref="category/java/codestyle.xml">
         <exclude name="OnlyOneReturn"/>

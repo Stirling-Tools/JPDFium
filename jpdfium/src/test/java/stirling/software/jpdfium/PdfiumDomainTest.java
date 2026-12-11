@@ -97,6 +97,7 @@ class PdfiumDomainTest {
                 try {
                     session.close();
                 } catch (Exception ignored) {
+                    // Session already closed above; teardown is best-effort.
                 }
             }
             assertEquals(sessionsBefore, PdfiumRuntime.liveResources().sessions(),

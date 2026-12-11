@@ -103,7 +103,7 @@ public class DebugFormRead {
                             long valWritten = (long) AnnotationBindings.FPDFAnnot_GetFormFieldValue.invokeExact(
                                     formHandle, annot, buf, valNeeded);
                             String val = FfmHelper.fromWideString(buf, valNeeded);
-                            System.out.printf(" val=\"%s\"", val);
+                            System.out.printf(" val=\"%s\" written=%d", val, valWritten);
                         }
                     }
 
@@ -122,7 +122,7 @@ public class DebugFormRead {
                             long expWritten = (long) AnnotationBindings.FPDFAnnot_GetFormFieldExportValue.invokeExact(
                                     formHandle, annot, buf, expNeeded);
                             String exp = FfmHelper.fromWideString(buf, expNeeded);
-                            System.out.printf(" exportVal=\"%s\"", exp);
+                            System.out.printf(" exportVal=\"%s\" written=%d", exp, expWritten);
                         }
                     }
 
@@ -139,7 +139,7 @@ public class DebugFormRead {
                             MemorySegment asBuf = arena.allocate(asNeeded);
                             long asWritten = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
                                     annot, keyBuf, asBuf, asNeeded);
-                            System.out.printf(" AS=\"%s\"", FfmHelper.fromWideString(asBuf, asNeeded));
+                            System.out.printf(" AS=\"%s\" written=%d", FfmHelper.fromWideString(asBuf, asNeeded), asWritten);
                         } else {
                             System.out.printf(" AS=(empty,needed=%d)", asNeeded);
                         }
@@ -164,7 +164,7 @@ public class DebugFormRead {
                                         MemorySegment buf2 = arena2.allocate(optNeeded);
                                         long optWritten = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
                                                 formHandle, annot, o, buf2, optNeeded);
-                                        System.out.printf("%s,", FfmHelper.fromWideString(buf2, optNeeded));
+                                        System.out.printf("%s(w=%d),", FfmHelper.fromWideString(buf2, optNeeded), optWritten);
                                     }
                                 }
                             }
@@ -202,7 +202,7 @@ public class DebugFormRead {
                                     MemorySegment buf = arena.allocate(optNeeded);
                                     long optWritten = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
                                             formHandle, annot, o, buf, optNeeded);
-                                    System.out.printf("%s,", FfmHelper.fromWideString(buf, optNeeded));
+                                    System.out.printf("%s(w=%d),", FfmHelper.fromWideString(buf, optNeeded), optWritten);
                                 }
                             } else {
                                 System.out.printf("(empty:%d),", optNeeded);

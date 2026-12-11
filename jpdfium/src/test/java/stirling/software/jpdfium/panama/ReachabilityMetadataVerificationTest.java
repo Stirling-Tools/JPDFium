@@ -140,7 +140,7 @@ class ReachabilityMetadataVerificationTest {
         }
     }
 
-    private Path findMetadataRepositoryCopy() {
+    private static Path findMetadataRepositoryCopy() {
         Path p = Path.of("..", "reachability-metadata", "metadata", "com.stirling", "jpdfium",
                 "1.2.0", "reachability-metadata.json");
         if (Files.exists(p)) return p;
@@ -148,7 +148,7 @@ class ReachabilityMetadataVerificationTest {
                 "reachability-metadata.json");
     }
 
-    private Path findSourceDir() {
+    private static Path findSourceDir() {
         Path p = Path.of("src/main/java");
         if (Files.exists(p)) return p;
         p = Path.of("jpdfium/src/main/java");
@@ -175,7 +175,7 @@ class ReachabilityMetadataVerificationTest {
         }
     }
 
-    private Set<Signature> parseSignatures(String json, String sectionName) {
+    private static Set<Signature> parseSignatures(String json, String sectionName) {
         Set<Signature> signatures = new HashSet<>();
         int foreignIdx = json.indexOf("\"foreign\"");
         if (foreignIdx == -1) return signatures;

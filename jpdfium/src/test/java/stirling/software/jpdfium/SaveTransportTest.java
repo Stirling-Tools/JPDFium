@@ -13,6 +13,8 @@ import stirling.software.jpdfium.panama.OutputTransaction;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -34,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.abort;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -93,7 +96,9 @@ class SaveTransportTest {
         assertTrue(viaChannel.length > 0);
         // Byte-identical: both paths serialize the same untouched document, so
         // equal length alone would let a corrupt payload of the same size pass.
-        assertArrayEquals(expected, viaChannel,
+        // PDFium regenerates the trailer /ID on every save; mask the pair,
+        // spacing-agnostic. Everything else must be byte-identical.
+        assertEquals(maskDocumentId(expected), maskDocumentId(viaChannel),
                 "channel spool must carry the same bytes as saveBytes for minimal.pdf");
     }
 
@@ -337,5 +342,20 @@ class SaveTransportTest {
             Files.deleteIfExists(linkDir);
             Files.deleteIfExists(realDir);
         }
+    }
+
+    private static final Pattern DOCUMENT_ID =
+            Pattern.compile("/ID\\s*\\[\\s*<[0-9A-Fa-f]{32}>\\s*<[0-9A-Fa-f]{32}>\\s*\\]");
+
+    private static String maskDocumentId(byte[] pdf) {
+        String text = new String(pdf, StandardCharsets.ISO_8859_1);
+        Matcher m = DOCUMENT_ID.matcher(text);
+        if (m.find()) {
+            return m.replaceAll("/ID[<id><id>]");
+        }
+        // Stub-bridge saves preserve input bytes and may carry no /ID at
+        // all; a present but malformed /ID is a broken trailer, not a mask.
+        assertFalse(text.contains("/ID"), "malformed trailer /ID");
+        return text;
     }
 }

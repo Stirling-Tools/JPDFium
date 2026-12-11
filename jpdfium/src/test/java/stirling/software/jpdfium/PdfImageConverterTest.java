@@ -22,6 +22,16 @@ class PdfImageConverterTest {
     }
 
     @Test
+    void clampDpiRaisesZeroCeilingToOne() {
+        // With a tiny max_dimension the computed ceiling is 0; the clamp
+        // must fall back to 1 DPI instead of throwing on inverted bounds.
+        assertEquals(1, PdfImageConverter.clampDpi(72, 0));
+        assertEquals(1, PdfImageConverter.clampDpi(72, -5));
+        assertEquals(72, PdfImageConverter.clampDpi(72, 300));
+        assertEquals(150, PdfImageConverter.clampDpi(300, 150));
+    }
+
+    @Test
     void imageToBytesThrowsWhenNoWriterExists() {
         BufferedImage img = new BufferedImage(10, 10, BufferedImage.TYPE_INT_ARGB);
         assertThrows(IOException.class, () ->

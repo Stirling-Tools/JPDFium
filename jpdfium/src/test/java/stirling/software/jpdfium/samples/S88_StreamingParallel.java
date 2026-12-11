@@ -546,7 +546,7 @@ public class S88_StreamingParallel {
             }
             String summary = String.format("p%d: %d annots (%dH,%dW,%dO)",
                     pageIndex, annots.size(), highlights, widgets, other);
-            summary.hashCode(); // prevent elimination
+            if (summary.hashCode() == Integer.MIN_VALUE) { System.out.println(summary); }
         };
     }
 
@@ -564,7 +564,7 @@ public class S88_StreamingParallel {
             // Java-side CSV generation - parallel
             for (Table t : tables) {
                 String csv = t.toCsv();
-                csv.hashCode(); // prevent elimination
+                if (csv.hashCode() == Integer.MIN_VALUE) { System.out.println(csv); }
             }
         };
     }
@@ -587,7 +587,7 @@ public class S88_StreamingParallel {
             // Java-side aggregation - parallel
             String result = String.format("p%d: blank=%b crop=%s",
                     pageIndex, isBlank, cropBounds != null ? "found" : "none");
-            result.hashCode(); // prevent elimination
+            if (result.hashCode() == Integer.MIN_VALUE) { System.out.println(result); }
         };
     }
 
@@ -611,7 +611,7 @@ public class S88_StreamingParallel {
             double density = charCount / (size.width() * size.height());
             String stats = String.format("p%d: %d chars, density=%.4f",
                     pageIndex, charCount, density);
-            stats.hashCode(); // prevent elimination
+            if (stats.hashCode() == Integer.MIN_VALUE) { System.out.println(stats); }
         };
     }
 
@@ -888,7 +888,8 @@ public class S88_StreamingParallel {
 
     private static void stopMonitor(Thread monitor) {
         monitor.interrupt();
-        try { monitor.join(500); } catch (InterruptedException ignored) {}
+        try { monitor.join(500); } catch (InterruptedException ignored) { // best-effort stop
+        }
     }
 
     private static long totalGcCount() {
@@ -917,9 +918,11 @@ public class S88_StreamingParallel {
 
     private static void forceGc() {
         System.gc();
-        try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+        try { Thread.sleep(200); } catch (InterruptedException ignored) { // timing only
+        }
         System.gc();
-        try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+        try { Thread.sleep(200); } catch (InterruptedException ignored) { // timing only
+        }
     }
 
     private static double safeDivide(long a, long b) {

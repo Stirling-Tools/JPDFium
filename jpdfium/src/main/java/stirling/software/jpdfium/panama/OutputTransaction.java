@@ -245,6 +245,7 @@ public final class OutputTransaction implements AutoCloseable {
             try {
                 Files.deleteIfExists(p);
             } catch (IOException ignored) {
+                // best-effort temp cleanup
             }
         }
     }

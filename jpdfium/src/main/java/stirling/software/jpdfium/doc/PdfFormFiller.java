@@ -239,8 +239,11 @@ public final class PdfFormFiller {
         return new FillResult(List.copyOf(filledList), List.copyOf(skippedList), flattenedPages);
     }
 
+    // The arena is closed by the FormEnv owner (see closeFormEnvironment).
+    @SuppressWarnings("MustBeClosedChecker")
     record FormEnv(MemorySegment formHandle, Arena arena) {}
 
+    @SuppressWarnings("MustBeClosedChecker") // arena ownership transfers to FormEnv
     static FormEnv initFormEnvironment(MemorySegment rawDoc) {
         Arena formArena = Arena.ofConfined();
         MemorySegment formInfo = formArena.allocate(256);
@@ -556,7 +559,7 @@ public final class PdfFormFiller {
             return Optional.of(checkboxValues.get(fieldName));
         }
         if (mapValues.containsKey(fieldName)) {
-            return Optional.ofNullable(BooleanString.parse(mapValues.get(fieldName)));
+            return Optional.of(BooleanString.parse(mapValues.get(fieldName)));
         }
         return Optional.empty();
     }

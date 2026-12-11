@@ -17,7 +17,7 @@ import java.util.Map;
  *   <li>Lookaheads and lookbehinds</li>
  *   <li>Unicode word boundaries ({@code \b})</li>
  *   <li>Script-aware {@code \w} (matches accented, CJK, Cyrillic characters)</li>
- *   <li>Named capture groups ({@code (?P&lt;name&gt;...)})</li>
+ *   <li>Named capture groups ({@code (?P<name>...)})</li>
  *   <li>Luhn post-validation for credit card numbers</li>
  * </ul>
  *

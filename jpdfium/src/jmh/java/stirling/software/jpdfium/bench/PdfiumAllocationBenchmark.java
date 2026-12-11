@@ -46,6 +46,7 @@ public class PdfiumAllocationBenchmark {
     private int renderHeight;
 
     @Setup(Level.Trial)
+    @SuppressWarnings("MustBeClosedChecker") // arena/doc are trial state, closed in @TearDown
     public void setup() throws Exception {
         arena = Arena.ofShared();
         byte[] bytes;

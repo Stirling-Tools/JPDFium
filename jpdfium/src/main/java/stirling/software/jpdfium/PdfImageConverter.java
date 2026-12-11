@@ -238,7 +238,7 @@ public final class PdfImageConverter {
         try (PdfPage page = doc.page(pageIndex)) {
             PageSize size = page.size();
             float longer = Math.max(size.width(), size.height());
-            int dpi = (int) Math.max(1.0, Math.round(72.0 * maxSize / Math.max(1.0f, longer)));
+            int dpi = (int) Math.max(1.0, (double) Math.round(72.0 * maxSize / Math.max(1.0f, longer)));
             BufferedImage img = pageToImage(page, dpi, false);
             img = resizeToFit(img, maxSize, maxSize);
             return imageToBytes(img, format, 85);
@@ -525,7 +525,12 @@ public final class PdfImageConverter {
         if (w <= 0 || h <= 0) return dpi;
         int maxDpiW = (int) (MAX_IMAGE_DIMENSION * 72.0 / w);
         int maxDpiH = (int) (MAX_IMAGE_DIMENSION * 72.0 / h);
-        return Math.max(1, Math.min(dpi, Math.min(maxDpiW, maxDpiH)));
+        return clampDpi(dpi, Math.min(maxDpiW, maxDpiH));
+    }
+
+    /** Clamp {@code dpi} to [{@code 1}, {@code ceiling}], raising a non-positive ceiling to 1. */
+    static int clampDpi(int dpi, int ceiling) {
+        return Math.clamp(dpi, 1, Math.max(1, ceiling));
     }
 
     private static BufferedImage renderPageToImage(PdfDocument doc, int pageIndex, int dpi, boolean transparent) {

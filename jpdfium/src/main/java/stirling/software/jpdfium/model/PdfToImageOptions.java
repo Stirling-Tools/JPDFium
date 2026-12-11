@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 
 /**
  * Options for converting PDF pages to images.
@@ -22,6 +23,7 @@ import java.util.TreeSet;
  */
 public final class PdfToImageOptions {
 
+    private static final Pattern PATTERN = Pattern.compile("[,;]");
     private final ImageFormat format;
     private final int dpi;
     private final Set<Integer> pages;
@@ -135,7 +137,7 @@ public final class PdfToImageOptions {
         }
 
         Set<Integer> indices = new TreeSet<>();
-        String[] parts = range.split("[,;]");
+        String[] parts = PATTERN.split(range);
         for (String part : parts) {
             String token = part.trim();
             if (token.isEmpty()) {

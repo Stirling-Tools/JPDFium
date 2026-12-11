@@ -69,16 +69,16 @@ public final class VisualDiff {
                 if (pb == pa) {
                     // Dim unchanged pixels so the red changed pixels stand out.
                     int dimmed = (pb & 0xFF000000)
-                               | (((pb >> 16) & 0xFF) / 3 << 16)
-                               | (((pb >>  8) & 0xFF) / 3 <<  8)
-                               | (((pb)       & 0xFF) / 3);
+                               | ((((pb >> 16) & 0xFF) / 3) << 16)
+                               | ((((pb >>  8) & 0xFF) / 3) << 8)
+                               | ((pb       & 0xFF) / 3);
                     diff.setRGB(x, y, dimmed);
                 } else {
                     diff.setRGB(x, y, 0xFFFF0000);
                     changed++;
                     int rDiff = Math.abs(((pb >> 16) & 0xFF) - ((pa >> 16) & 0xFF));
                     int gDiff = Math.abs(((pb >>  8) & 0xFF) - ((pa >>  8) & 0xFF));
-                    int bDiff = Math.abs(((pb)       & 0xFF) - ((pa)       & 0xFF));
+                    int bDiff = Math.abs((pb       & 0xFF) - (pa       & 0xFF));
                     maxDiff = Math.max(maxDiff, Math.max(rDiff, Math.max(gDiff, bDiff)));
                 }
             }
@@ -122,7 +122,7 @@ public final class VisualDiff {
 
                 int rDiff = Math.abs(((pb >> 16) & 0xFF) - ((pa >> 16) & 0xFF));
                 int gDiff = Math.abs(((pb >>  8) & 0xFF) - ((pa >>  8) & 0xFF));
-                int bDiff = Math.abs(((pb)       & 0xFF) - ((pa)       & 0xFF));
+                int bDiff = Math.abs((pb       & 0xFF) - (pa       & 0xFF));
                 if (Math.max(rDiff, Math.max(gDiff, bDiff)) > channelThreshold) {
                     count++;
                 }

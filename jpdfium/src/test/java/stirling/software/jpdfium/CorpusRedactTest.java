@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -58,9 +59,6 @@ class CorpusRedactTest {
 
     /** Render DPI for visual comparison. 72 keeps the test fast. */
     private static final int DPI = 72;
-
-    /** Per-channel pixel threshold for anti-aliasing tolerance. */
-    private static final int PIXEL_THRESHOLD = 4;
 
     /** Max pages to test per PDF (keeps runtime bounded). */
     private static final int MAX_PAGES_PER_PDF = 3;
@@ -181,7 +179,7 @@ class CorpusRedactTest {
     }
 
 
-    private void testSinglePdf(Path pdf) throws Exception {
+    private static void testSinglePdf(Path pdf) throws Exception {
         String stem = TestResources.fileName(pdf).replace(".pdf", "");
         Path pdfOutDir = REPORT_DIR.resolve(stem);
         Files.createDirectories(pdfOutDir);
@@ -261,7 +259,7 @@ class CorpusRedactTest {
             PageAnalysis pa = analyzePage(
                     originals[i], redacted[i],
                     textBefore[i], textAfter[i],
-                    i, pdfOutDir, stem);
+                    i, pdfOutDir);
             report.pageAnalyses.add(pa);
 
             if (pa.charLossFraction > MAX_CHAR_LOSS_FRACTION && pa.charsBefore > 10) {
@@ -307,7 +305,7 @@ class CorpusRedactTest {
     private static PageAnalysis analyzePage(
             BufferedImage before, BufferedImage after,
             String jsonBefore, String jsonAfter,
-            int pageIndex, Path outDir, String pdfName) throws IOException {
+            int pageIndex, Path outDir) throws IOException {
 
         PageAnalysis pa = new PageAnalysis();
         pa.pageIndex = pageIndex;
@@ -377,7 +375,9 @@ class CorpusRedactTest {
                 if (Character.isValidCodePoint(cp)) {
                     sb.appendCodePoint(cp);
                 }
-            } catch (NumberFormatException ignored) {}
+            } catch (NumberFormatException ignored) {
+                // malformed codepoint value: skip
+            }
             idx = end;
         }
         return sb.toString();
@@ -428,7 +428,7 @@ class CorpusRedactTest {
             html.append("</head>\n<body>\n");
             html.append("<h1>Corpus Redaction Test Report</h1>\n");
 
-            String timestamp = LocalDateTime.now().format(
+            String timestamp = LocalDateTime.now(ZoneId.systemDefault()).format(
                     DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
             int passed = 0;
             int warned = 0;
@@ -468,7 +468,7 @@ class CorpusRedactTest {
 
             // Sort: failures first, then warnings, then passes
             List<PdfReport> sorted = new ArrayList<>(reports);
-            sorted.sort(Comparator.comparingInt(a -> a.severity.ordinal()));
+            sorted.sort(Comparator.comparingInt(a -> a.severity.rank));
 
             for (PdfReport r : sorted) {
                 String sevClass = r.severity.name().toLowerCase(Locale.ROOT);
@@ -598,7 +598,15 @@ class CorpusRedactTest {
             """;
 
 
-    enum Severity { FAIL, WARN, PASS, SKIP }
+    enum Severity {
+        FAIL(0), WARN(1), PASS(2), SKIP(3);
+
+        final int rank;
+
+        Severity(int rank) {
+            this.rank = rank;
+        }
+    }
 
     static class PdfReport {
         final String name;

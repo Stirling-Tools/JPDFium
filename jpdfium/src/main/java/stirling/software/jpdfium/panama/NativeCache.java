@@ -2,6 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Serial;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -55,6 +57,7 @@ final class NativeCache {
     // Obsolete content hashes are only removed once clearly stale.
     static final long OBSOLETE_MIN_AGE_MILLIS = 7L * 24L * 60L * 60L * 1000L;
 
+    private static final Pattern NEWLINE = Pattern.compile("\n");
     private static final int SHA256_HEX_LENGTH = 64;
     private static final int KEY_LENGTH = 32;
     private static final String VERIFIED_MARKER = ".verified";
@@ -84,6 +87,7 @@ final class NativeCache {
 
     /** A resource does not match its published checksum: never load it. */
     static final class IntegrityException extends IOException {
+        @Serial
         private static final long serialVersionUID = 1L;
 
         IntegrityException(String message) {
@@ -236,14 +240,14 @@ final class NativeCache {
 
     static Map<String, String> parseChecksums(String text) {
         Map<String, String> result = new LinkedHashMap<>();
-        for (String raw : text.split("\n")) {
+        for (String raw : NEWLINE.split(text)) {
             String line = raw.trim();
             if (line.isEmpty() || line.charAt(0) == '#') continue;
             int split = line.indexOf(' ');
             if (split != SHA256_HEX_LENGTH) continue;
             String name = line.substring(split).trim();
             if (name.isEmpty()) continue;
-            result.put(name, line.substring(0, SHA256_HEX_LENGTH).toLowerCase());
+            result.put(name, line.substring(0, SHA256_HEX_LENGTH).toLowerCase(Locale.ROOT));
         }
         return result;
     }
@@ -252,7 +256,7 @@ final class NativeCache {
     static Path resolveCacheRoot(String override, String osName, String userHome,
                                  String localAppData, String xdgCacheHome) {
         if (override != null && !override.isBlank()) return Path.of(override);
-        String os = osName == null ? "" : osName.toLowerCase();
+        String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
         if (os.contains("win")) {
             if (localAppData != null && !localAppData.isBlank()) {
                 return Path.of(localAppData, "jpdfium", "native");
@@ -291,7 +295,7 @@ final class NativeCache {
                 String name = Objects.requireNonNull(
                         entry.getFileName(), "cache entry has no name").toString();
                 if (!Files.isDirectory(entry) || name.equals(currentKey)
-                        || name.startsWith(".")) {
+                        || (!name.isEmpty() && name.charAt(0) == '.')) {
                     continue;
                 }
                 if (!isOlderThan(entry, minAgeMillis)) continue;
@@ -366,6 +370,7 @@ final class NativeCache {
                 }
             });
         } catch (IOException _) {
+            // best-effort unlock; a later sweep retries
         }
     }
 
@@ -437,6 +442,7 @@ final class NativeCache {
         try {
             lock.channel().close();
         } catch (IOException _) {
+            // best-effort channel close
         }
     }
 

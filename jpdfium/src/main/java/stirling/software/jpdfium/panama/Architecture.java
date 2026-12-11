@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.panama;
 
+import java.util.Locale;
+
 /**
  * CPU architecture types for native library loading.
  */
@@ -21,7 +23,7 @@ public enum Architecture {
      * Detect the current architecture from system properties.
      */
     public static Architecture detect() {
-        String arch = System.getProperty("os.arch").toLowerCase();
+        String arch = System.getProperty("os.arch").toLowerCase(Locale.ROOT);
         if (arch.equals("aarch64") || arch.equals("arm64")) {
             return ARM64;
         }

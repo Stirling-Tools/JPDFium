@@ -69,10 +69,8 @@ final class OwnerTransport {
     private final AtomicLong callbackReentries = new AtomicLong();
     private final ThreadLocal<Boolean> onOwner = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private final Predicate<String> admissionCheck;
-    private final String name;
 
     OwnerTransport(String name, int capacity, Predicate<String> admissionCheck) {
-        this.name = name;
         this.admissionCheck = admissionCheck;
         this.queue = new ArrayBlockingQueue<>(capacity);
         this.owner = Thread.ofPlatform()
@@ -138,7 +136,7 @@ final class OwnerTransport {
             throw failure("PDFium runtime refuses " + operation + " (" + why + ")");
         }
 
-        var future = new FutureTask<T>(body::get);
+        var future = new FutureTask<>(body::get);
         Task task = new Task(future);
         if (!queue.offer(task)) {
             // Never fall back to running on this thread: that would execute

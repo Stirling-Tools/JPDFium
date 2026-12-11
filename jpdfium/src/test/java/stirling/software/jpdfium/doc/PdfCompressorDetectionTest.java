@@ -78,21 +78,21 @@ class PdfCompressorDetectionTest {
     void missingMetadataObjectIsNotAClaim() {
         // /Metadata points at object 9, which does not exist, so nothing can be
         // read: the file must not be treated as PDF/A (no fail-open).
-        byte[] pdf = ("%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Metadata 9 9 R >>\nendobj\n%%EOF")
+        byte[] pdf = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Metadata 9 9 R >>\nendobj\n%%EOF"
                 .getBytes(StandardCharsets.ISO_8859_1);
         assertEquals(-1, PdfCompressor.pdfaPart(pdf));
     }
 
     @Test
     void byteRangeWithTypeSigIsSignedByBytes() {
-        byte[] pdf = ("%PDF-1.7\n5 0 obj\n<< /Type /Sig /ByteRange [0 1 2 3] >>\nendobj\n%%EOF")
+        byte[] pdf = "%PDF-1.7\n5 0 obj\n<< /Type /Sig /ByteRange [0 1 2 3] >>\nendobj\n%%EOF"
                 .getBytes(StandardCharsets.ISO_8859_1);
         assertTrue(PdfCompressor.looksSignedByBytes(pdf));
     }
 
     @Test
     void byteRangeWithSubFilterIsSignedByBytes() {
-        byte[] pdf = ("%PDF-1.7\n5 0 obj\n<< /ByteRange [0 1 2 3] /SubFilter /adbe.pkcs7.detached >>")
+        byte[] pdf = "%PDF-1.7\n5 0 obj\n<< /ByteRange [0 1 2 3] /SubFilter /adbe.pkcs7.detached >>"
                 .getBytes(StandardCharsets.ISO_8859_1);
         assertTrue(PdfCompressor.looksSignedByBytes(pdf));
     }

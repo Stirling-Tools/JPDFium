@@ -73,7 +73,7 @@ public final class PdfPageSplitter {
                 continue;
             }
 
-            int currentIdx = origIdx + (splitCount); // account for already-inserted pages
+            int currentIdx = origIdx + splitCount; // account for already-inserted pages
 
             float pageWidth;
             float pageHeight;

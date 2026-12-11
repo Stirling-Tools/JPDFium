@@ -39,6 +39,7 @@ public final class VipsFuzzTarget {
 
     private VipsFuzzTarget() {}
 
+    @SuppressWarnings("EnumOrdinal") // fuzz input selects a format by index on purpose
     public static void fuzzerTestOneInput(byte[] data) {
         if (!AVAILABLE || data.length < 8) {
             return;
