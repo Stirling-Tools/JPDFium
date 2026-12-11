@@ -418,7 +418,7 @@ static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newB
 static int32_t font_normalize_qpdf(DocWrapper* w, int32_t page_index, bool do_fix_tounicode,
                                    bool do_repair_widths, int32_t* fonts_processed,
                                    int32_t* tuc_fixed, int32_t* w_fixed, int32_t* type1_converted,
-                                   int32_t* resubset, char** result_json);
+                                   int32_t* resubset);
 #endif
 
 static FT_Library ft_lib = nullptr;
@@ -644,10 +644,6 @@ int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const cha
 // UTF-16BE hex for a PDF /ToUnicode destination. Non-BMP codepoints become a
 // surrogate pair, which is what a UCS-2 CMap consumer expects.
 static std::string pdf_utf16be_hex(uint32_t codepoint) {
-    // FreeType cmap values are untrusted. Never emit a lone surrogate or an
-    // out-of-range scalar into a /ToUnicode CMap.
-    if (codepoint > 0x10FFFFU || (codepoint >= 0xD800U && codepoint <= 0xDFFFU))
-        codepoint = 0xFFFDU;
     char buf[16];
     if (codepoint <= 0xFFFF) {
         std::snprintf(buf, sizeof(buf), "%04X", codepoint);
@@ -1026,6 +1022,15 @@ static std::string build_tounicode_cmap(std::map<uint32_t, std::vector<uint32_t>
     return out;
 }
 
+static bool pdf_width_from_glyph(FT_Face face, FT_UInt gid, int& out_width) {
+    if (!face || gid == 0 || face->units_per_EM == 0) return false;
+    FT_Fixed advance = 0;
+    if (FT_Get_Advance(face, gid, FT_LOAD_NO_SCALE, &advance) != 0) return false;
+    const long long units = face->units_per_EM;
+    out_width = static_cast<int>((static_cast<long long>(advance) * 1000 + units / 2) / units);
+    return true;
+}
+
 // A /ToUnicode CMap counts as present only when it actually maps a code. Some
 // producers emit the boilerplate prologue with no bfchar/bfrange entries.
 static bool cmapSectionHasMapping(std::string const& body) {
@@ -1050,16 +1055,11 @@ static bool cmapHasMappings(std::string const& text) {
     for (auto const& section :
          {std::pair<char const*, char const*>("beginbfchar", "endbfchar"),
           std::pair<char const*, char const*>("beginbfrange", "endbfrange")}) {
-        // Scan every section, not just the first: a leading empty block must
-        // not hide later mappings of the same kind.
-        size_t search = 0;
-        while ((search = text.find(section.first, search)) != std::string::npos) {
-            const size_t begin = search;
-            const size_t end = text.find(section.second, begin);
-            if (end == std::string::npos) break;
-            if (cmapSectionHasMapping(text.substr(begin, end - begin))) return true;
-            search = end + std::strlen(section.second);
-        }
+        size_t begin = text.find(section.first);
+        if (begin == std::string::npos) continue;
+        size_t end = text.find(section.second, begin);
+        if (end == std::string::npos) continue;
+        if (cmapSectionHasMapping(text.substr(begin, end - begin))) return true;
     }
     return false;
 }
@@ -1072,15 +1072,6 @@ struct FontNormalizeState {
     int32_t resubset = 0;
     bool changed = false;
 };
-
-static bool isCidKeyedFace(FT_Face face) {
-    if (!face) return false;
-    if (FT_IS_CID_KEYED(face)) return true;
-    // SFNT-wrapped CFF in /CIDFontType0 keeps FT_IS_CID_KEYED false; ask
-    // FreeType about the internal CID data instead.
-    FT_Bool internal = 0;
-    return FT_Get_CID_Is_Internally_CID_Keyed(face, &internal) == 0 && internal != 0;
-}
 
 // Synthesize a missing or boilerplate-only /ToUnicode CMap from the resolved
 // glyph-to-Unicode mapping when the mapping is unambiguous.
@@ -1105,9 +1096,6 @@ static void repair_font_tounicode(QPDF& pdf, QPDFObjectHandle& font, FT_Face fac
             has_tounicode = false;
         }
     }
-    // Scope: synthesize only missing or boilerplate-only maps. Existing
-    // producer maps are left intact even when they are partial; rewriting them
-    // would replace producer sequences and is tracked separately.
     if (has_tounicode) return;
 
     auto reverse_cid_unicode = [&](uint32_t gid) -> uint32_t {
@@ -1137,7 +1125,7 @@ static void repair_font_tounicode(QPDF& pdf, QPDFObjectHandle& font, FT_Face fac
                 code_to_unicode.clear();
             }
         } else if (cid_identity) {
-            if (isCidKeyedFace(face)) {
+            if (FT_IS_CID_KEYED(face)) {
                 for (auto const& entry : gid_to_cid) {
                     uint32_t unicode = reverse_cid_unicode(entry.first);
                     if (unicode)
@@ -1145,12 +1133,9 @@ static void repair_font_tounicode(QPDF& pdf, QPDFObjectHandle& font, FT_Face fac
                 }
             } else {
                 for (auto const& entry : gid_to_unicode) {
-                    if (entry.first > 0xFFFF) continue;
-                    // For ambiguous GIDs resolve through the glyph name rather
-                    // than trusting whichever cmap entry happened to be first.
-                    const uint32_t unicode = reverse_cid_unicode(entry.first);
-                    if (unicode)
-                        code_to_unicode.emplace(entry.first, std::vector<uint32_t>{unicode});
+                    if (entry.first <= 0xFFFF &&
+                        (!ambiguous_gids.contains(entry.first) || FT_HAS_GLYPH_NAMES(face)))
+                        code_to_unicode.emplace(entry.first, std::vector<uint32_t>{entry.second});
                 }
             }
         }
@@ -1160,18 +1145,14 @@ static void repair_font_tounicode(QPDF& pdf, QPDFObjectHandle& font, FT_Face fac
         for (uint32_t code = 0; code <= 0xFF; ++code) {
             uint32_t gid = simple_glyphs[code].gid;
             std::vector<uint32_t> sequence;
-            // The PDF encoding is authoritative. Prefer the Unicode scalar it
-            // resolved (e.g. /uni03A9 or WinAnsi 0xA0) before consulting the
-            // embedded program name, which may map Omega to U+2126 or the
-            // nonbreaking-space glyph to ASCII space.
-            if (simple_glyphs[code].unicode != 0) {
-                sequence.push_back(simple_glyphs[code].unicode);
-            } else if (gid != 0 && FT_HAS_GLYPH_NAMES(face)) {
+            if (gid != 0 && FT_HAS_GLYPH_NAMES(face)) {
                 char glyph_name[256];
                 if (FT_Get_Glyph_Name(face, gid, glyph_name, sizeof(glyph_name)) == 0 &&
                     glyph_name[0])
                     sequence = unicodeSequenceForGlyphName(glyph_name);
             }
+            if (sequence.empty() && simple_glyphs[code].unicode != 0)
+                sequence.push_back(simple_glyphs[code].unicode);
             if (!sequence.empty()) code_to_unicode.emplace(code, std::move(sequence));
         }
     }
@@ -1180,6 +1161,174 @@ static void repair_font_tounicode(QPDF& pdf, QPDFObjectHandle& font, FT_Face fac
         font.replaceKey("/ToUnicode", QPDFObjectHandle::newStream(
                                           &pdf, build_tounicode_cmap(code_to_unicode, cid)));
         ++state.tuc_fixed;
+        state.changed = true;
+    }
+}
+
+// Recompute and repair /Widths on a simple (8-bit) font from FreeType glyph advances,
+// preserving existing producer widths for unmapped codes in subsetted faces.
+static void repair_simple_font_widths(QPDFObjectHandle& target, FT_Face face,
+                                      SimpleEncoding const& simple_encoding, bool simple_any_gid,
+                                      std::vector<SimpleGlyph> const& simple_glyphs,
+                                      FontNormalizeState& state) {
+    if (simple_encoding.unsupportedEncoding || !simple_any_gid) return;
+    int first_char = 0;
+    int last_char = 255;
+    QPDFObjectHandle existing_first = target.getKey("/FirstChar");
+    QPDFObjectHandle existing_last = target.getKey("/LastChar");
+    if (existing_first.isInteger()) {
+        long long value = std::clamp(existing_first.getIntValue(), 0LL, 255LL);
+        first_char = static_cast<int>(value);
+    }
+    if (existing_last.isInteger()) {
+        long long value =
+            std::clamp(existing_last.getIntValue(), static_cast<long long>(first_char), 255LL);
+        last_char = static_cast<int>(value);
+    }
+
+    std::vector<QPDFObjectHandle> width_objects;
+    std::vector<int> resolved_widths;
+    std::vector<bool> resolved_codes;
+    width_objects.reserve(static_cast<size_t>(last_char - first_char + 1));
+    resolved_widths.reserve(static_cast<size_t>(last_char - first_char + 1));
+    resolved_codes.reserve(static_cast<size_t>(last_char - first_char + 1));
+    bool any_resolved = false;
+    QPDFObjectHandle existing_widths = target.getKey("/Widths");
+    const bool has_widths_array = existing_widths.isArray();
+    QPDFObjectHandle missing_width = target.getKey("/FontDescriptor").getKey("/MissingWidth");
+    if (!missing_width.isNumber()) missing_width = QPDFObjectHandle::newInteger(0);
+    for (int code = first_char; code <= last_char; ++code) {
+        int width = 0;
+        if (simple_glyphs[code].gid != 0 &&
+            pdf_width_from_glyph(face, simple_glyphs[code].gid, width)) {
+            any_resolved = true;
+            width_objects.push_back(QPDFObjectHandle::newInteger(width));
+            resolved_widths.push_back(width);
+            resolved_codes.push_back(true);
+            continue;
+        }
+        // A re-subset face no longer maps codes whose glyphs were dropped.
+        // Preserve the producer's exact width for unresolved codes instead of
+        // rounding it or zeroing it.
+        QPDFObjectHandle preserved = missing_width;
+        if (has_widths_array) {
+            const int index = code - first_char;
+            if (index >= 0 && index < existing_widths.getArrayNItems()) {
+                QPDFObjectHandle item = existing_widths.getArrayItem(index);
+                if (item.isNumber()) preserved = item;
+            }
+        }
+        width_objects.push_back(preserved);
+        resolved_widths.push_back(0);
+        resolved_codes.push_back(false);
+    }
+
+    bool differs = !has_widths_array ||
+                   existing_widths.getArrayNItems() != static_cast<int>(width_objects.size());
+    if (!differs) {
+        for (size_t i = 0; i < resolved_widths.size(); ++i) {
+            if (!resolved_codes[i]) continue;
+            // Accept real-valued widths within one PDF glyph unit of FreeType's rounded advance.
+            QPDFObjectHandle item = existing_widths.getArrayItem(static_cast<int>(i));
+            if (!item.isNumber() || std::abs(item.getNumericValue() - resolved_widths[i]) > 1.0) {
+                differs = true;
+                break;
+            }
+        }
+    }
+
+    if (differs && any_resolved) {
+        QPDFObjectHandle array = QPDFObjectHandle::newArray();
+        for (auto const& width : width_objects) array.appendItem(width);
+        target.replaceKey("/FirstChar", QPDFObjectHandle::newInteger(first_char));
+        target.replaceKey("/LastChar", QPDFObjectHandle::newInteger(last_char));
+        target.replaceKey("/Widths", array);
+        ++state.w_fixed;
+        state.changed = true;
+    }
+}
+
+// Synthesize a missing /W array on a horizontal CIDFont from FreeType glyph advances.
+static void repair_cid_font_widths(QPDFObjectHandle& font, QPDFObjectHandle& target, FT_Face face,
+                                   QPDFObjectHandle& cid_to_gid, bool cid_identity,
+                                   std::map<uint32_t, uint32_t> const& gid_to_cid,
+                                   FontNormalizeState& state) {
+    // Vertical writing uses /DW2 and /W2, not horizontal /W.
+    if (font.getKey("/Encoding").isNameAndEquals("/Identity-V")) return;
+    QPDFObjectHandle existing_w = target.getKey("/W");
+    if (existing_w.isArray() && existing_w.getArrayNItems() > 0) return;
+
+    QPDFObjectHandle dw = target.getKey("/DW");
+    const double default_dw = dw.isNumber() ? dw.getNumericValue() : 1000.0;
+    // /W is keyed by CID, not GID.
+    std::map<uint32_t, int> cid_to_width;
+    if (cid_to_gid.isStream()) {
+        try {
+            std::shared_ptr<Buffer> map = cid_to_gid.getStreamData(qpdf_dl_generalized);
+            if (map) {
+                const auto* bytes = static_cast<const uint8_t*>(map->getBuffer());
+                const size_t entries = map->getSize() / 2;
+                for (size_t c = 1; c < entries && c <= 0xFFFF; ++c) {
+                    const uint32_t gid =
+                        (static_cast<uint32_t>(bytes[2 * c]) << 8) | bytes[2 * c + 1];
+                    if (gid == 0) continue;
+                    int width = 0;
+                    if (pdf_width_from_glyph(face, gid, width) && width >= 0 && width != default_dw)
+                        cid_to_width[static_cast<uint32_t>(c)] = width;
+                }
+            }
+        } catch (...) {
+            cid_to_width.clear();
+        }
+    } else if (cid_identity) {
+        if (FT_IS_CID_KEYED(face)) {
+            for (auto const& entry : gid_to_cid) {
+                int width = 0;
+                // Raw CID-keyed CFF faces make FT_Get_Advance interpret the
+                // glyph argument as a CID, not a glyph index.
+                if (pdf_width_from_glyph(face, (FT_UInt)entry.second, width) && width >= 0 &&
+                    width != default_dw)
+                    cid_to_width[entry.second] = width;
+            }
+        } else {
+            const int max_gid = static_cast<int>(
+                std::min<FT_Long>(face->num_glyphs - 1, static_cast<FT_Long>(65535)));
+            for (int gid = 1; gid <= max_gid; ++gid) {
+                int width = 0;
+                if (pdf_width_from_glyph(face, (FT_UInt)gid, width) && width >= 0 &&
+                    width != default_dw)
+                    cid_to_width[static_cast<uint32_t>(gid)] = width;
+            }
+        }
+    }
+
+    if (cid_to_width.empty()) return;
+    std::vector<std::pair<uint32_t, int>> entries(cid_to_width.begin(), cid_to_width.end());
+    QPDFObjectHandle widths = QPDFObjectHandle::newArray();
+    size_t i = 0;
+    while (i < entries.size()) {
+        size_t j = i + 1;
+        bool same_width = true;
+        while (j < entries.size() && entries[j].first == entries[j - 1].first + 1) {
+            if (entries[j].second != entries[i].second) same_width = false;
+            ++j;
+        }
+        if (j - i >= 2 && same_width) {
+            widths.appendItem(QPDFObjectHandle::newInteger(entries[i].first));
+            widths.appendItem(QPDFObjectHandle::newInteger(entries[j - 1].first));
+            widths.appendItem(QPDFObjectHandle::newInteger(entries[i].second));
+        } else {
+            widths.appendItem(QPDFObjectHandle::newInteger(entries[i].first));
+            QPDFObjectHandle run = QPDFObjectHandle::newArray();
+            for (size_t k = i; k < j; ++k)
+                run.appendItem(QPDFObjectHandle::newInteger(entries[k].second));
+            widths.appendItem(run);
+        }
+        i = j;
+    }
+    if (widths.getArrayNItems() > 0) {
+        target.replaceKey("/W", widths);
+        ++state.w_fixed;
         state.changed = true;
     }
 }
@@ -1246,9 +1395,8 @@ static void process_font(QPDF& pdf, QPDFObjectHandle font, bool do_fix_tounicode
     const bool has_unicode_charmap = FT_Select_Charmap(face.get(), FT_ENCODING_UNICODE) == 0;
     std::map<uint32_t, uint32_t> gid_to_unicode;
     std::set<uint32_t> ambiguous_gids;
-    auto is_intended_alias = [](uint32_t a, uint32_t b) {
-        return (a == 0x20 && b == 0xA0) || (a == 0xA0 && b == 0x20) || (a == 0x2D && b == 0xAD) ||
-               (a == 0xAD && b == 0x2D);
+    auto is_space_scalar = [](uint32_t value) {
+        return value == 0x20 || value == 0xA0 || value == 0xAD || value == 0x2D;
     };
     if (has_unicode_charmap) {
         FT_UInt gid = 0;
@@ -1256,7 +1404,8 @@ static void process_font(QPDF& pdf, QPDFObjectHandle font, bool do_fix_tounicode
         while (gid != 0) {
             uint32_t unicode = static_cast<uint32_t>(codepoint);
             auto [it, inserted] = gid_to_unicode.emplace(static_cast<uint32_t>(gid), unicode);
-            if (!inserted && it->second != unicode && !is_intended_alias(it->second, unicode))
+            if (!inserted && it->second != unicode && !is_space_scalar(it->second) &&
+                !is_space_scalar(unicode))
                 ambiguous_gids.insert(static_cast<uint32_t>(gid));
             codepoint = FT_Get_Next_Char(face.get(), codepoint, &gid);
         }
@@ -1272,7 +1421,7 @@ static void process_font(QPDF& pdf, QPDFObjectHandle font, bool do_fix_tounicode
         if (cid_to_gid.isStream()) {
             // Explicit mapping stream; decoded by the ToUnicode/width helpers.
         } else if (cid_to_gid.isNull() || cid_to_gid.isNameAndEquals("/Identity")) {
-            if (isCidKeyedFace(face.get())) {
+            if (FT_IS_CID_KEYED(face.get())) {
                 if (!cid_subtype.isNameAndEquals("/CIDFontType0")) return;
                 for (FT_UInt gid = 0; gid < static_cast<FT_UInt>(face->num_glyphs); ++gid) {
                     FT_UInt cid_value = 0;
@@ -1316,14 +1465,21 @@ static void process_font(QPDF& pdf, QPDFObjectHandle font, bool do_fix_tounicode
         repair_font_tounicode(pdf, font, face.get(), cid, cid_to_gid, cid_identity, gid_to_cid,
                               gid_to_unicode, ambiguous_gids, simple_any_gid, simple_glyphs, state);
     }
-    (void)do_repair_widths;
-    (void)simple_encoding;
+    if (do_repair_widths && face->units_per_EM > 0) {
+        if (!cid) {
+            repair_simple_font_widths(target, face.get(), simple_encoding, simple_any_gid,
+                                      simple_glyphs, state);
+        } else {
+            repair_cid_font_widths(font, target, face.get(), cid_to_gid, cid_identity, gid_to_cid,
+                                   state);
+        }
+    }
 }
 
 static int32_t font_normalize_qpdf(DocWrapper* w, int32_t page_index, bool do_fix_tounicode,
                                    bool do_repair_widths, int32_t* fonts_processed,
                                    int32_t* tuc_fixed, int32_t* w_fixed, int32_t* type1_converted,
-                                   int32_t* resubset, char** result_json) {
+                                   int32_t* resubset) {
     if (!w || !w->core || !w->core->doc || !fonts_processed || !tuc_fixed || !w_fixed ||
         !type1_converted || !resubset)
         return JPDFIUM_ERR_INVALID;
@@ -1335,11 +1491,6 @@ static int32_t font_normalize_qpdf(DocWrapper* w, int32_t page_index, bool do_fi
 
     const int page_count = FPDF_GetPageCount(w->core->doc);
     if (page_index < -1 || page_index >= page_count) return JPDFIUM_ERR_INVALID;
-
-    // Width repair is not implemented in this revision. Preserve the
-    // historical no-op instead of serializing a complete document through the
-    // 256 MiB compile-time buffer just to return zero.
-    if (do_repair_widths && !do_fix_tounicode) return JPDFIUM_OK;
 
     std::vector<uint8_t> pdf_bytes;
     if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdf_bytes); rc != JPDFIUM_OK) return rc;
@@ -1405,22 +1556,7 @@ static int32_t font_normalize_qpdf(DocWrapper* w, int32_t page_index, bool do_fi
         *type1_converted = state.type1_converted;
         *resubset = state.resubset;
 
-        // Reserve the caller-visible result before the destructive reload.
-        std::unique_ptr<char, decltype(&std::free)> report(nullptr, &std::free);
-        if (result_json) {
-            char buf[256];
-            std::snprintf(buf, sizeof(buf),
-                          "{\"fonts_processed\":%d,\"tounicode_fixed\":%d,"
-                          "\"widths_repaired\":%d,\"type1_converted\":%d,\"resubset\":%d}",
-                          *fonts_processed, *tuc_fixed, *w_fixed, *type1_converted, *resubset);
-            report.reset(strdup(buf));
-            if (!report) return JPDFIUM_ERR_NATIVE;
-        }
-        if (state.changed) {
-            const int32_t reload = docwrapper_reload(w, qpdf_write(pdf));
-            if (reload != JPDFIUM_OK) return reload;
-        }
-        if (result_json) *result_json = report.release();
+        if (state.changed) return docwrapper_reload(w, qpdf_write(pdf));
         return JPDFIUM_OK;
     } catch (QPDFExc const& e) {
         return e.getErrorCode() == qpdf_e_password ? JPDFIUM_ERR_PASSWORD : JPDFIUM_ERR_INVALID;
@@ -1444,7 +1580,7 @@ int32_t jpdfium_font_fix_tounicode(int64_t doc, int32_t page_index, int32_t* fon
         int32_t type1 = 0;
         int32_t resubset = 0;
         return font_normalize_qpdf(w, page_index, true, false, &processed, fixed, &widths, &type1,
-                                   &resubset, nullptr);
+                                   &resubset);
 #else
         (void)page_index;
         return JPDFIUM_ERR_NOT_FOUND;
@@ -1467,7 +1603,7 @@ int32_t jpdfium_font_repair_widths(int64_t doc, int32_t page_index, int32_t* fon
         int32_t type1 = 0;
         int32_t resubset = 0;
         return font_normalize_qpdf(w, page_index, false, true, &processed, &tounicode, fixed,
-                                   &type1, &resubset, nullptr);
+                                   &type1, &resubset);
 #else
         (void)page_index;
         return JPDFIUM_ERR_NOT_FOUND;
@@ -1488,15 +1624,21 @@ int32_t jpdfium_font_normalize_page(int64_t doc, int32_t page_index, char** json
         int32_t processed = 0, tuc_fixed = 0, w_fixed = 0;
         int32_t type1_converted = 0, resubset = 0;
 #ifdef JPDFIUM_HAS_QPDF
-        return font_normalize_qpdf(w, page_index, true, true, &processed, &tuc_fixed, &w_fixed,
-                                   &type1_converted, &resubset, json);
+        int32_t rc = font_normalize_qpdf(w, page_index, true, true, &processed, &tuc_fixed,
+                                         &w_fixed, &type1_converted, &resubset);
+        if (rc != JPDFIUM_OK) return rc;
 #else
         (void)page_index;
-        *json = strdup(
-            "{\"fonts_processed\":0,\"tounicode_fixed\":0,\"widths_repaired\":0,"
-            "\"type1_converted\":0,\"resubset\":0}");
-        return *json ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
+        return JPDFIUM_ERR_NOT_FOUND;
 #endif
+
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "{\"fonts_processed\":%d,\"tounicode_fixed\":%d,"
+                 "\"widths_repaired\":%d,\"type1_converted\":%d,\"resubset\":%d}",
+                 processed, tuc_fixed, w_fixed, type1_converted, resubset);
+        *json = strdup(buf);
+        return *json ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
 
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
