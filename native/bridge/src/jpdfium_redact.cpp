@@ -271,6 +271,10 @@ static void paintCover(FPDF_PAGE page, const RedactArea& area, uint32_t argb,
 }
 
 namespace {
+// Defined below with the other flatten/redact guards; declared here so the
+// redact entry points above that definition can fail closed on trap pages.
+bool pageAllowsGenerateContent(PageWrapper* pw);
+
 // A REDACT annotation a commit applies, with the area it covers.
 struct CommitMark {
     FPDF_ANNOTATION annot = nullptr;
@@ -532,6 +536,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
     }
 
     try {
+        if (!pageAllowsGenerateContent(pw)) return JPDFIUM_ERR_NATIVE;
         ScopedCoverPage coverPage(pw->page);
         FPDF_TEXTPAGE tp = FPDFText_LoadPage(pw->page);
         if (!tp) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
@@ -764,6 +769,12 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
         const int subtype = FPDFAnnot_GetSubtype(annot);
         const bool isWidget = subtype == FPDF_ANNOT_WIDGET || subtype == FPDF_ANNOT_XFAWIDGET;
         const bool hasAP = FPDFAnnot_HasKey(annot, "AP") != 0;
+        // State-dictionary appearances without /AS crash PDFium flatten;
+        // fail closed here where the dictionary form cannot be inspected.
+        if (isWidget && hasAP && FPDFAnnot_HasKey(annot, "AS") == 0) {
+            FPDFPage_CloseAnnot(annot);
+            return true;
+        }
         if (isWidget && hasAP) {
             const unsigned long apLen =
                 FPDFAnnot_GetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr, 0);
@@ -807,9 +818,13 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     return ok && !writer.overflowed;
 }
 
-bool appearanceValueSafe(QPDFObjectHandle value) {
+bool appearanceValueSafe(QPDFObjectHandle value, QPDFObjectHandle const& annot) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
+    // State-dictionary appearances need the annotation's /AS state: without
+    // it PDFium's flatten dereferences a null object (fuzz crash
+    // 43314b97: widget /AP /N dictionary with no /AS).
+    if (!annot.hasKey("/AS") || !annot.getKey("/AS").isName()) return false;
     const std::set<std::string> keys = value.getKeys();
     if (keys.empty()) return false;
     for (const std::string& key : keys) {
@@ -826,7 +841,7 @@ bool pageAppearanceSafe(QPDFObjectHandle const& page) {
         QPDFObjectHandle ap = annot.getKey("/AP");
         if (!ap.isDictionary()) return false;
         for (const char* key : {"/N", "/R", "/D"}) {
-            if (ap.hasKey(key) && !appearanceValueSafe(ap.getKey(key))) return false;
+            if (ap.hasKey(key) && !appearanceValueSafe(ap.getKey(key), annot)) return false;
         }
     }
     return true;
@@ -852,6 +867,81 @@ std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
     } catch (...) {
         return std::nullopt;
     }
+}
+
+// PDFium's content generator constructs a CPDF_Page whose ctor CHECK-traps
+// (SIGTRAP) unless the page dict is a page-tree leaf: /Type /Page, or no
+// /Kids key and /Type not /Pages. Malformed trees can make FPDF_LoadPage
+// hand back a non-leaf node; GenerateContent must refuse those pages.
+std::optional<std::vector<bool>> pageLeafPages(FPDF_DOCUMENT doc) {
+    std::vector<uint8_t> bytes;
+    if (!doc || !saveFpdfBytes(doc, bytes) || bytes.empty()) return std::nullopt;
+    try {
+        QPDF pdf;
+        pdf.setSuppressWarnings(true);
+        pdf.setAttemptRecovery(true);
+        pdf.processMemoryFile("jpdfium-leaf-guard", reinterpret_cast<const char*>(bytes.data()),
+                              bytes.size());
+        // Walk the raw /Pages tree ourselves: QPDF::getAllPages() normalizes
+        // leaf /Type entries to /Page, which would hide exactly the
+        // non-leaf dicts the PDFium CHECK traps on.
+        std::vector<bool> leaf;
+        std::set<std::string> visited;
+        QPDFObjectHandle root = pdf.getTrailer().getKey("/Root");
+        QPDFObjectHandle pages = root.isDictionary() ? root.getKey("/Pages") : QPDFObjectHandle();
+        std::function<void(QPDFObjectHandle, int)> walk = [&](QPDFObjectHandle node, int depth) {
+            if (depth > 1024 || !node.isDictionary()) return;
+            const std::string id = node.getObjGen().unparse();
+            if (!id.empty() && !visited.insert(id).second) return;
+            const std::string type = node.hasKey("/Type") && node.getKey("/Type").isName()
+                                         ? node.getKey("/Type").getName()
+                                         : "";
+            const bool hasKids = node.hasKey("/Kids");
+            if (type == "/Page" || (type != "/Pages" && !hasKids)) {
+                leaf.push_back(true);
+                return;
+            }
+            if (hasKids && node.getKey("/Kids").isArray()) {
+                for (int i = 0; i < node.getKey("/Kids").getArrayNItems(); ++i)
+                    walk(node.getKey("/Kids").getArrayItem(i), depth + 1);
+            }
+        };
+        walk(pages, 0);
+        return leaf;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+#endif
+
+#ifdef JPDFIUM_HAS_QPDF
+bool pageAllowsGenerateContent(PageWrapper* pw) {
+    if (!pw || !pw->core || !pw->core->doc) return true;
+    DocCore& core = *pw->core;
+    // Recompute on generation change, and also when the page count moved
+    // without a generation bump (page insertion paths do not bump it).
+    if (!core.generateContentLeafVerdicts ||
+        core.generateContentVerdictGeneration != core.generation ||
+        static_cast<int32_t>(core.generateContentLeafVerdicts->size()) !=
+            FPDF_GetPageCount(core.doc)) {
+        core.generateContentLeafVerdicts = pageLeafPages(core.doc);
+        core.generateContentVerdictGeneration = core.generation;
+    }
+    // Verdicts unavailable (save or qpdf parse failed, typical for heavily
+    // mutated inputs): fail closed for unencrypted documents (security
+    // handler revision <= 0). Encrypted documents cannot be parsed by qpdf
+    // without the password, so they keep the previous fail-open behavior.
+    if (!core.generateContentLeafVerdicts) return FPDF_GetSecurityHandlerRevision(core.doc) > 0;
+    const std::vector<bool>& verdicts = *core.generateContentLeafVerdicts;
+    // On malformed trees the qpdf and PDFium page walks can disagree on
+    // which dict is page N, so a per-index verdict is not trustworthy:
+    // allow only when every page is a leaf and the counts agree.
+    if (static_cast<int32_t>(verdicts.size()) != FPDF_GetPageCount(core.doc)) return false;
+    return std::all_of(verdicts.begin(), verdicts.end(), [](bool leaf) { return leaf; });
+}
+#else
+bool pageAllowsGenerateContent(PageWrapper*) {
+    return true;
 }
 #endif
 
@@ -1032,6 +1122,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
     }
 
     try {
+        if (!pageAllowsGenerateContent(pw)) return JPDFIUM_ERR_NATIVE;
         ScratchGuard scratchGuard;
         ScopedCoverPage coverPage(pw->page);
         FPDF_TEXTPAGE tp = FPDFText_LoadPage(pw->page);
@@ -1482,6 +1573,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
     }
 
     try {
+        if (!pageAllowsGenerateContent(pw)) return JPDFIUM_ERR_NATIVE;
         // Collect all REDACT annotations and rects
         int total = FPDFPage_GetAnnotCount(pw->page);
         std::vector<CommitMark> redactAnnots;

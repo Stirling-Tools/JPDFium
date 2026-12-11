@@ -94,7 +94,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build pkg-config \
-            libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev \
+            libpcre2-dev libfreetype6-dev libicu-dev \
             libqpdf-dev libpugixml-dev libunibreak-dev \
             lld patchelf binutils
       - name: Fetch prebuilt PDFium (pinned)

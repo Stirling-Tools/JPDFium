@@ -375,7 +375,7 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
     delete ft;
 }
 
-// Font Normalization Pipeline - FreeType + HarfBuzz hb-subset
+// Font Normalization Pipeline - FreeType + Rust subsetting (skera)
 
 #if defined(JPDFIUM_HAS_FREETYPE) && defined(JPDFIUM_HAS_HARFBUZZ)
 
@@ -387,10 +387,6 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
 
 #include <fpdf_edit.h>
 #include <fpdf_text.h>
-#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
-#include <hb-subset.h>
-#include <hb.h>
-#endif
 
 #include <set>
 
@@ -540,78 +536,20 @@ int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len, const int32_t
     }
 }
 
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-// Backend-specific packed entry point. Only exported when the Rust shaping
-// backend is selected, so Java falls back to the system HarfBuzz JSON path in
-// a system build even though the Rust static library is linked.
 JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64_t font_len,
                                                  const char* utf8_text, float font_size, void** out,
                                                  int32_t* count) {
     return jpdfium_rust_text_shape_packed(font_data, font_len, utf8_text, font_size,
                                           reinterpret_cast<jpdfium_shaped_glyph**>(out), count);
 }
-#endif
 
 int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const char* utf8_text,
                            float font_size, char** json) {
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
     if (!json) return JPDFIUM_ERR_INVALID;
     char* out = jpdfium_rust_text_shape(font_data, font_len, utf8_text, font_size);
     if (!out) return JPDFIUM_ERR_INVALID;
     *json = out;
     return JPDFIUM_OK;
-#else
-    try {
-        // 26.6 scale: reject sizes whose scaled value overflows the int cast.
-        if (!font_data || font_len <= 0 || !utf8_text || !json || !std::isfinite(font_size) ||
-            font_size <= 0 || font_size * 64.0 > (double)INT32_MAX)
-            return JPDFIUM_ERR_INVALID;
-        hb_blob_t* blob = hb_blob_create((const char*)font_data, (unsigned int)font_len,
-                                         HB_MEMORY_MODE_READONLY, nullptr, nullptr);
-        hb_face_t* face = hb_face_create(blob, 0);
-        hb_blob_destroy(blob);
-        // hb_face_create never fails: corrupt bytes yield an empty face whose
-        // every codepoint maps to glyph 0. Reject those, as font_covers_text does.
-        if (hb_face_get_glyph_count(face) == 0) {
-            hb_face_destroy(face);
-            return JPDFIUM_ERR_INVALID;
-        }
-        hb_font_t* font = hb_font_create(face);
-        hb_face_destroy(face);
-        // Advances come out in 26.6 fractional points at this scale.
-        hb_font_set_scale(font, (int)(font_size * 64), (int)(font_size * 64));
-
-        hb_buffer_t* buf = hb_buffer_create();
-        hb_buffer_add_utf8(buf, utf8_text, -1, 0, -1);
-        // Script/direction/language default from content; same as plain hb-shape.
-        // One buffer is one run: mixed direction/script must be split by the caller.
-        hb_buffer_guess_segment_properties(buf);
-        hb_shape(font, buf, nullptr, 0);
-
-        unsigned int count = 0;
-        hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buf, &count);
-        hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &count);
-
-        std::string out = "[";
-        char entry[128];
-        for (unsigned int i = 0; i < count; ++i) {
-            if (i) out += ",";
-            snprintf(entry, sizeof(entry),
-                     "{\"g\":%u,\"ax\":%d,\"ay\":%d,\"dx\":%d,\"dy\":%d,\"cluster\":%u}",
-                     infos[i].codepoint, pos[i].x_advance, pos[i].y_advance, pos[i].x_offset,
-                     pos[i].y_offset, infos[i].cluster);
-            out += entry;
-        }
-        out += "]";
-        hb_buffer_destroy(buf);
-        hb_font_destroy(font);
-        *json = strdup(out.c_str());
-        return JPDFIUM_OK;
-
-    } catch (...) {
-        return JPDFIUM_ERR_NATIVE;
-    }
-#endif
 }
 
 int32_t jpdfium_font_fix_tounicode(int64_t doc, int32_t page_index, int32_t* fonts_fixed) {
@@ -676,77 +614,8 @@ int32_t jpdfium_font_normalize_page(int64_t doc, int32_t page_index, char** json
 int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const uint32_t* codepoints,
                             int32_t num_codepoints, int32_t retain_gids, uint8_t** out_data,
                             int64_t* out_len) {
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
     return jpdfium_rust_font_subset(font_data, font_len, codepoints, num_codepoints, retain_gids,
                                     out_data, out_len);
-#else
-    try {
-        if (!font_data || font_len <= 0 || !codepoints || num_codepoints <= 0 || !out_data ||
-            !out_len) {
-            return JPDFIUM_ERR_INVALID;
-        }
-
-        // Create HarfBuzz blob from font data
-        hb_blob_t* blob = hb_blob_create((const char*)font_data, (unsigned int)font_len,
-                                         HB_MEMORY_MODE_READONLY, nullptr, nullptr);
-        hb_face_t* face = hb_face_create(blob, 0);
-        hb_blob_destroy(blob);
-
-        if (!face) return JPDFIUM_ERR_INVALID;
-
-        // Create subset input
-        hb_subset_input_t* input = hb_subset_input_create_or_fail();
-        if (!input) {
-            hb_face_destroy(face);
-            return JPDFIUM_ERR_NATIVE;
-        }
-
-        // Add requested codepoints
-        hb_set_t* unicode_set = hb_subset_input_unicode_set(input);
-        for (int32_t i = 0; i < num_codepoints; i++) {
-            hb_set_add(unicode_set, codepoints[i]);
-        }
-
-        // Set flags
-        if (retain_gids) {
-            hb_subset_input_set_flags(input, HB_SUBSET_FLAGS_RETAIN_GIDS);
-        }
-
-        // Perform subsetting
-        hb_face_t* subset_face = hb_subset_or_fail(face, input);
-        hb_subset_input_destroy(input);
-        hb_face_destroy(face);
-
-        if (!subset_face) return JPDFIUM_ERR_NATIVE;
-
-        // Extract result
-        hb_blob_t* result_blob = hb_face_reference_blob(subset_face);
-        unsigned int result_len;
-        const char* result_data = hb_blob_get_data(result_blob, &result_len);
-
-        *out_len = result_len;
-        if (result_len == 0) {
-            hb_blob_destroy(result_blob);
-            hb_face_destroy(subset_face);
-            return JPDFIUM_ERR_NATIVE;
-        }
-        *out_data = (uint8_t*)malloc(result_len);
-        if (!*out_data) {
-            hb_blob_destroy(result_blob);
-            hb_face_destroy(subset_face);
-            return JPDFIUM_ERR_ALLOC;
-        }
-        memcpy(*out_data, result_data, result_len);
-
-        hb_blob_destroy(result_blob);
-        hb_face_destroy(subset_face);
-
-        return JPDFIUM_OK;
-
-    } catch (...) {
-        return JPDFIUM_ERR_NATIVE;
-    }
-#endif
 }
 
 #else  // !FREETYPE || !HARFBUZZ
@@ -792,11 +661,8 @@ int32_t jpdfium_font_subset(const uint8_t*, int64_t, const uint32_t*, int32_t, i
 
 #if defined(JPDFIUM_HAS_HARFBUZZ) && defined(JPDFIUM_HAS_ICU)
 
-#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
-#include <hb.h>
 #include <unicode/ubidi.h>
 #include <unicode/unistr.h>
-#endif
 
 int32_t jpdfium_redact_glyph_aware(int64_t page, const char** words, int32_t word_count,
                                    uint32_t argb, float padding, uint32_t flags,
@@ -806,7 +672,7 @@ int32_t jpdfium_redact_glyph_aware(int64_t page, const char** words, int32_t wor
 
         // Real implementation pipeline:
         // 1. Extract text with FPDFText_GetCharBox() for per-character bounding boxes
-        // 2. If JPDFIUM_GLYPH_LIGATURE_AWARE: use HarfBuzz hb_shape() for cluster mapping
+        // 2. If JPDFIUM_GLYPH_LIGATURE_AWARE: use shaped clusters for cluster mapping
         // 3. If JPDFIUM_GLYPH_BIDI_AWARE: ICU BiDi for visual order resolution
         // 4. If JPDFIUM_GLYPH_GRAPHEME_SAFE: grapheme cluster boundaries
         // 5. Match words against extracted text

@@ -9,7 +9,7 @@ echo "==> musl.sh [$PLATFORM] bootstrapping Alpine toolchain"
 apk add --no-cache bash build-base clang lld cmake ninja pkgconf \
   meson python3 git curl tar xz gcompat libstdc++ linux-headers \
   sudo patchelf coreutils file binutils \
-  pcre2-dev freetype-dev harfbuzz-dev icu-dev icu icu-data-full \
+  pcre2-dev freetype-dev icu-dev icu icu-data-full \
   qpdf-dev pugixml-dev libunibreak-dev zlib-dev libjpeg-turbo-dev \
   rust cargo github-cli \
   py3-pip py3-httplib2 py3-six
@@ -122,10 +122,9 @@ for step in "$@"; do
             ;;
         natives)
             echo "==> musl.sh [$PLATFORM] natives"
-            # qpdf native-crypto + harfbuzz-no-glib drop ~8 MB of crypto/glib
-            # deps from the bundle; both skip gracefully on failure.
+            # qpdf native-crypto drops openssl deps from the bundle and
+            # skips gracefully on failure.
             bash native/build-qpdf-native-crypto.sh
-            bash native/build-harfbuzz-no-glib.sh
             bash native/build-real.sh
             JPDFIUM_TARGET_PLATFORM="$PLATFORM" bash native/build-minimal-icu.sh
             stage_and_bundle "$PLATFORM"

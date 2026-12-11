@@ -112,7 +112,6 @@ jobs:
       - name: Install build deps (Linux)
         if: (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'freebsd-')) && matrix.libc != 'musl'
         # Azure apt mirror + 3x retry + mingw-w64 (for Windows ICU cross-build)
-        # + meson (for harfbuzz-no-glib rebuild).
         run: |
           sudo sed -i \
             -e 's|http://ports\.ubuntu\.com|http://azure.ports.ubuntu.com|g' \
@@ -121,8 +120,8 @@ jobs:
             /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
           for attempt in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y \
-              build-essential cmake ninja-build pkg-config meson \
-              libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev icu-devtools \
+              build-essential cmake ninja-build pkg-config \
+              libpcre2-dev libfreetype6-dev libicu-dev icu-devtools \
               libqpdf-dev libpugixml-dev libunibreak-dev \
               mingw-w64 binutils-mingw-w64 \
               lld zstd \
@@ -144,7 +143,7 @@ jobs:
           HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
         run: |
           brew install cmake ninja \
-            pcre2 freetype harfbuzz icu4c qpdf pugixml libunibreak \
+            pcre2 freetype icu4c qpdf pugixml libunibreak \
             pkg-config
           {
             echo "PKG_CONFIG_PATH=$(brew --prefix icu4c)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig"
@@ -208,8 +207,8 @@ jobs:
           # brew needs it writable regardless of which path above installed it.
           sudo chown -R "$(whoami):admin" /usr/local/share/man 2>/dev/null || true
           # Build tools only generate files; native bottles are fine.
-          brew install cmake meson ninja
-          # qpdf and harfbuzz are rebuilt from source below, so brew only
+          brew install cmake ninja
+          # qpdf is rebuilt from source below, so brew only
           # needs the bridge deps plus qpdf's zlib/libjpeg inputs.
           if arch -x86_64 /usr/local/bin/brew list --versions \
               pcre2 freetype icu4c pugixml libunibreak pkg-config zlib jpeg-turbo \
@@ -267,7 +266,7 @@ jobs:
           fi
           bash native/vcpkg-install.sh \
             pkgconf:$TRIPLET \
-            pcre2:$TRIPLET freetype:$TRIPLET harfbuzz:$TRIPLET \
+            pcre2:$TRIPLET freetype:$TRIPLET \
             icu:$TRIPLET qpdf:$TRIPLET pugixml:$TRIPLET \
             libunibreak:$TRIPLET
           # CMakeLists.txt uses pkg_check_modules for these libs (same code path
@@ -320,7 +319,7 @@ jobs:
               if ! PKG_CONFIG_DIR='' \
                    PKG_CONFIG_LIBDIR="$SYSROOT/usr/libdata/pkgconfig:$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/local/libdata/pkgconfig" \
                    pkg-config --exists \
-                     libpcre2-8 libpcre2-32 harfbuzz harfbuzz-subset icu-uc libqpdf pugixml 2>/dev/null; then
+                     libpcre2-8 libpcre2-32 icu-uc libqpdf pugixml 2>/dev/null; then
                 echo "freebsd_missing=true" >> "$GITHUB_OUTPUT"
                 echo "freebsd cross dependencies are missing from $SYSROOT; skipping freebsd natives"
                 exit 0
@@ -360,10 +359,6 @@ jobs:
       - name: Build qpdf with native crypto (Linux + macOS)
         if: matrix.libc != 'musl' && (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'darwin-'))
         run: bash native/build-qpdf-native-crypto.sh
-
-      - name: Build harfbuzz without GLib (Linux + macOS)
-        if: matrix.libc != 'musl' && (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'darwin-'))
-        run: bash native/build-harfbuzz-no-glib.sh
 
       - if: matrix.libc != 'musl' && steps.fetch.outputs.freebsd_missing != 'true'
         env:
@@ -457,7 +452,7 @@ jobs:
           FREEBSD_SYSROOT: ${{ github.workspace }}/native/freebsd-sysroot
           WINDOWS_ALLOW_UNSIGNED: '1'
         run: |
-          # Bridge's own dynamic deps - pcre2-8, freetype, harfbuzz, icu, qpdf,
+          # Bridge's own dynamic deps - pcre2-8, freetype, icu, qpdf,
           # pugixml, libunibreak + transitive deps. bundle-runtime-deps.sh
           # walks the bridge's import table per-platform (ldd / otool / dumpbin)
           # and copies only what's actually referenced, skipping system libs.
