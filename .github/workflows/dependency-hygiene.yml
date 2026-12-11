@@ -31,7 +31,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
       - name: Gradle dependency updates report
         run: |
           ./gradlew dependencyUpdates --no-daemon || true
@@ -70,7 +70,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
       - name: Verify lockfiles
         run: |
           ./gradlew resolveAndLockAll :buildSrc:resolveAndLockAll --write-locks --no-daemon
