@@ -3,24 +3,29 @@
 #include <fpdf_edit.h>
 #include <fpdf_formfill.h>
 #include <fpdf_ppo.h>
+#include <fpdf_save.h>
 #include <fpdfview.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <unordered_map>
 #include <vector>
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_staging.h"
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__x86_64__) || defined(_M_X64)
@@ -782,15 +787,98 @@ int32_t prepare_replacement_page(DocWrapper* dw, int32_t insertAt, UniquePage& p
 
         // Import the finished page at insertAt. On failure the destination is
         // untouched and the scratch document is closed.
+        const int pagesBeforeImport = FPDF_GetPageCount(dw->core->doc);
         if (!FPDF_ImportPages(dw->core->doc, scratch.get(), "1", insertAt)) {
             return JPDFIUM_ERR_NATIVE;
         }
         scratch.reset();
+        // A malformed tree (e.g. the page object doubling as the /Pages
+        // root) can make the import restructure the document instead of
+        // appending one page. Refuse to commit on top of that: callers
+        // delete the original page next, which would destroy the catalog.
+        // The import already changed the document, so this is a committed
+        // mutation that callers must invalidate page state for.
+        if (FPDF_GetPageCount(dw->core->doc) != pagesBeforeImport + 1) {
+            return JPDFIUM_ERR_CONTENT_MUTATED;
+        }
         return JPDFIUM_OK;
 
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
+}
+
+// Serialize + reopen round-trip through a temp file. In-memory page
+// loading cannot see commit damage where the deleted original page object
+// doubled as a structural object (catalog or /Pages root): the cached
+// page map still loads pages, but the saved trailer points at the deleted
+// object. The verification copy is streamed to disk (no in-memory size
+// cap, so large file-backed documents verify too) and saved with security
+// removed, so reopening it needs no password; the live document's
+// encryption is untouched. When maySkip is set, returns true when
+// verification is unavailable (temp file cannot be created) rather than
+// failing a valid operation; explicit verifiers pass false so success
+// always means the verification actually ran.
+bool documentRoundTrips(FPDF_DOCUMENT doc, bool maySkip) {
+    struct FileWriter : FPDF_FILEWRITE {
+        FILE* file = nullptr;
+        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
+            auto* writer = static_cast<FileWriter*>(self);
+            return std::fwrite(data, 1, size, writer->file) == size ? 1 : 0;
+        }
+    };
+    std::error_code ec;
+    std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+    if (ec) dir = ".";
+    // Exclusive, owner-only create (the copy carries security removed):
+    // a predictable name in a shared temp dir would let another local user
+    // pre-plant a symlink or read the plaintext during verification.
+    jpdfium_staging::StagedFile staged;
+    try {
+        jpdfium_staging::OpenUniqueSibling((dir / "jpdfium-verify.pdf").string(), &staged);
+    } catch (...) {
+        return maySkip;  // verification unavailable
+    }
+    // Scoped cleanup so a throw below (e.g. NativePath allocation) cannot
+    // leak the open descriptor or strand the temp file. The cleanup uses
+    // only C stdio so it cannot throw. Explicit paths below release the
+    // guard after their checked fclose/remove.
+    struct StagedGuard {
+        FILE* file = nullptr;
+        std::string path;
+        ~StagedGuard() {
+            if (file) std::fclose(file);
+            if (!path.empty()) std::remove(path.c_str());
+        }
+    };
+    StagedGuard guard{staged.file, staged.path};
+    staged.file = nullptr;
+    const std::filesystem::path path = jpdfium_staging::NativePath(staged.path);
+    FILE* file = guard.file;
+    FileWriter writer;
+    writer.version = 1;
+    writer.WriteBlock = FileWriter::Write;
+    writer.file = file;
+    const bool saved =
+        FPDF_SaveAsCopy(doc, &writer, FPDF_NO_INCREMENTAL | FPDF_REMOVE_SECURITY) != 0;
+    const bool closed = std::fclose(file) == 0;
+    guard.file = nullptr;  // fclose already attempted; guard must not retry
+    if (!saved || !closed) {
+        std::filesystem::remove(path, ec);
+        guard.path.clear();
+        return false;
+    }
+    FPDF_DOCUMENT reopened = FPDF_LoadDocument(staged.path.c_str(), nullptr);
+    bool ok = false;
+    if (reopened) {
+        ok = FPDF_GetPageCount(reopened) == FPDF_GetPageCount(doc);
+        // Close before removing: on Windows the open handle would block
+        // deletion and strand a complete security-removed copy.
+        FPDF_CloseDocument(reopened);
+    }
+    std::filesystem::remove(path, ec);
+    guard.path.clear();
+    return ok;
 }
 
 // Replaces the page at `pageIndex` in place, importing the finished replacement before the
@@ -799,11 +887,23 @@ int32_t rasterize_page_into(DocWrapper* dw, int32_t pageIndex, UniquePage& page,
                             const RasterTarget& target) {
     try {
         const int32_t rc = prepare_replacement_page(dw, pageIndex + 1, page, bmp, target);
+        if (rc == JPDFIUM_ERR_CONTENT_MUTATED) {
+            // The import committed a structural change before failing;
+            // invalidate stale page handles before reporting it.
+            ++dw->core->generation;
+            return rc;
+        }
         if (rc != JPDFIUM_OK) return rc;
 
         // Commit: the replacement now occupies the slot the original is leaving.
         FPDFPage_Delete(dw->core->doc, pageIndex);
         ++dw->core->generation;
+        // The replacement must now occupy the slot. On a malformed tree
+        // where the original page object doubled as a structural object
+        // (catalog or /Pages root), deleting it can destroy the document
+        // instead; fail loudly here rather than reporting success and
+        // letting a later save emit unreadable bytes.
+        if (!documentRoundTrips(dw->core->doc, true)) return JPDFIUM_ERR_CONTENT_MUTATED;
         return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
@@ -883,6 +983,14 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
             if (!frame) return JPDFIUM_ERR_NATIVE;
             const int32_t rc =
                 prepare_replacement_page(dw, FPDF_GetPageCount(core.doc), page, frame, *target);
+            if (rc == JPDFIUM_ERR_CONTENT_MUTATED) {
+                // Import committed a structural change: do not roll back by
+                // index on a restructured tree. Invalidate page state and
+                // report the committed mutation.
+                committed = true;
+                ++core.generation;
+                return rc;
+            }
             if (rc != JPDFIUM_OK) return rc;
             ++appended.count;
         }
@@ -893,6 +1001,14 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
         for (int i = count - 1; i >= 0; --i) FPDFPage_Delete(core.doc, i);
         committed = true;
         for (int i = 0; i < count; ++i) ++core.generation;
+        // Same structural-object hazard as the single-page path: if an
+        // original page doubled as the catalog//Pages root, deleting it
+        // destroyed the document. Report the committed damage instead of
+        // success. (The replacements are already in place and are not
+        // rolled back past the commit point above.)
+        if (count > 0 && !documentRoundTrips(core.doc, true)) {
+            return JPDFIUM_ERR_CONTENT_MUTATED;
+        }
         return JPDFIUM_OK;
     } catch (...) {
         return committed ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NATIVE;
@@ -937,9 +1053,9 @@ int32_t jpdfium_doc_rebuild_clean(int64_t docHandle) JPDFIUM_NOEXCEPT {
     }
 }
 
-int32_t jpdfium_page_replace_with_jpeg(int64_t docHandle, int32_t pageIndex,
-                                       const uint8_t* jpegData, int64_t jpegLen, float wPt,
-                                       float hPt) JPDFIUM_NOEXCEPT {
+namespace {
+int32_t pageReplaceWithJpegImpl(int64_t docHandle, int32_t pageIndex, const uint8_t* jpegData,
+                                int64_t jpegLen, float wPt, float hPt, bool verify) {
     try {
         DocWrapper* dw = decodeDoc(docHandle);
         if (!dw || !dw->core->doc || !jpegData || jpegLen <= 0 || !std::isfinite(wPt) ||
@@ -983,13 +1099,50 @@ int32_t jpdfium_page_replace_with_jpeg(int64_t docHandle, int32_t pageIndex,
         if (!FPDFPage_GenerateContent(newPage.get())) return JPDFIUM_ERR_NATIVE;
         newPage.reset();
 
+        const int pagesBeforeImport = FPDF_GetPageCount(dw->core->doc);
         if (!FPDF_ImportPages(dw->core->doc, scratch.get(), "1", pageIndex + 1)) {
             return JPDFIUM_ERR_NATIVE;
         }
         scratch.reset();
+        // See prepare_replacement_page: refuse to commit when the import
+        // restructured a malformed tree instead of appending one page.
+        if (FPDF_GetPageCount(dw->core->doc) != pagesBeforeImport + 1) {
+            ++dw->core->generation;
+            return JPDFIUM_ERR_CONTENT_MUTATED;
+        }
 
         FPDFPage_Delete(dw->core->doc, pageIndex);
         ++dw->core->generation;
+        if (verify && !documentRoundTrips(dw->core->doc, true)) return JPDFIUM_ERR_CONTENT_MUTATED;
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
+}
+}  // namespace
+
+int32_t jpdfium_page_replace_with_jpeg(int64_t docHandle, int32_t pageIndex,
+                                       const uint8_t* jpegData, int64_t jpegLen, float wPt,
+                                       float hPt) JPDFIUM_NOEXCEPT {
+    return pageReplaceWithJpegImpl(docHandle, pageIndex, jpegData, jpegLen, wPt, hPt, true);
+}
+
+// No-verify variant for batch callers: verify once afterwards through
+// jpdfium_doc_verify_roundtrip instead of saving the whole document per page.
+int32_t jpdfium_page_replace_with_jpeg_nv(int64_t docHandle, int32_t pageIndex,
+                                          const uint8_t* jpegData, int64_t jpegLen, float wPt,
+                                          float hPt) JPDFIUM_NOEXCEPT {
+    return pageReplaceWithJpegImpl(docHandle, pageIndex, jpegData, jpegLen, wPt, hPt, false);
+}
+
+int32_t jpdfium_doc_verify_roundtrip(int64_t docHandle) JPDFIUM_NOEXCEPT {
+    try {
+        DocWrapper* dw = decodeDoc(docHandle);
+        if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
+        if (!documentRoundTrips(dw->core->doc, false)) {
+            ++dw->core->generation;
+            return JPDFIUM_ERR_CONTENT_MUTATED;
+        }
         return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;

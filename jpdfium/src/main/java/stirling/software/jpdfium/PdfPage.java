@@ -1232,7 +1232,15 @@ public final class PdfPage implements AutoCloseable {
                 float hPt = sz.height();
                 byte[] jpegBytes = PdfDocument.encodeJpeg(renderAt(dpi).toBufferedImage(), 0.85f);
                 close();
-                ownerDoc.replacePageWithJpeg(pageIndex, jpegBytes, wPt, hPt);
+                try {
+                    ownerDoc.replacePageWithJpeg(pageIndex, jpegBytes, wPt, hPt);
+                } catch (JPDFiumException e) {
+                    if (e.isContentMutated()) {
+                        ownerDoc.invalidateOpenPages();
+                        ownerDoc.markContentModified();
+                    }
+                    throw e;
+                }
                 ownerDoc.invalidateOpenPages();
                 ownerDoc.markContentModified();
             }

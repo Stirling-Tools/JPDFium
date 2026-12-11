@@ -2,11 +2,14 @@ package stirling.software.jpdfium.redact;
 
 import java.util.regex.Pattern;
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.common.PDMetadata;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.redact.pii.XmpRedactor;
 
 import java.io.ByteArrayInputStream;
@@ -18,6 +21,7 @@ import java.util.zip.InflaterInputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -288,6 +292,36 @@ class SanitizeStageRedactTest {
             // /Info metadata is preserved by default (no unwanted structure rewrite).
             assertTrue(indexOf(saved, "/Info".getBytes(StandardCharsets.US_ASCII), 0) >= 0,
                     "default save must preserve document metadata");
+        }
+    }
+
+    @Test
+    void undecodableMetadataStreamRefusesSave() throws Exception {
+        // A present but undecodable catalog /Metadata stream must refuse the
+        // sanitized save. Treating the decode failure as "nothing to scrub"
+        // would ship the unscrubbed XMP this stage exists to remove.
+        byte[] input;
+        Path pdf = testPdf("redact-test-sanitize-remnants.pdf");
+        try (PDDocument doc = Loader.loadPDF(pdf.toFile())) {
+            COSStream undecodable = new COSStream();
+            undecodable.setItem(COSName.FILTER, COSName.FLATE_DECODE);
+            try (var out = undecodable.createRawOutputStream()) {
+                out.write("this is not zlib data".getBytes(StandardCharsets.US_ASCII));
+            }
+            doc.getDocumentCatalog().setMetadata(new PDMetadata(undecodable));
+            var baos = new ByteArrayOutputStream();
+            doc.save(baos);
+            input = baos.toByteArray();
+        }
+        try (var doc = PdfDocument.open(input)) {
+            doc.setSanitizeOnSave(true);
+            try (var page = doc.page(0)) {
+                int n = page.redactWordsEx(new String[]{"SECRET"}, 0xFF000000, 0f,
+                        false, false, true, false);
+                assertTrue(n >= 1, "SECRET must match on the page");
+            }
+            assertThrows(JPDFiumException.class, doc::saveBytes,
+                    "undecodable /Metadata must refuse the save, not ship unscrubbed XMP");
         }
     }
 }

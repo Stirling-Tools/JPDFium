@@ -33,6 +33,19 @@ public final class PdfFuzzTarget {
                 }
             }
             document.metadata();
+            // Saved bytes must re-open. A save that cannot be parsed back
+            // is a finding even without a crash.
+            if (pages > 0) {
+                byte[] saved = document.saveBytes();
+                try (PdfDocument reopened = PdfDocument.open(saved)) {
+                    reopened.pageCount();
+                } catch (JPDFiumException | IllegalArgumentException reopenFailed) {
+                    // The input document opened fine, so saved bytes that do
+                    // not re-open are a finding, not malformed input. Without
+                    // this conversion the outer catch would swallow it.
+                    throw new AssertionError("saved bytes must re-open", reopenFailed);
+                }
+            }
         } catch (JPDFiumException | IllegalArgumentException expected) {
             // Malformed input and invalid documents take this path.
         } finally {

@@ -36,6 +36,11 @@ if(JPDFIUM_SANITIZE AND NOT MSVC)
     endif()
   endforeach()
   if(_jpdfium_san_flags)
+    # Fuzz builds: make UBSan fatal at compile time too. Recover mode prints
+    # the report and continues with exit 0.
+    if(JPDFIUM_BUILD_FUZZERS AND "undefined" IN_LIST JPDFIUM_SANITIZERS)
+      list(APPEND _jpdfium_san_flags "-fno-sanitize-recover=undefined")
+    endif()
     add_compile_options(${_jpdfium_san_flags} -fno-omit-frame-pointer)
     add_link_options(${_jpdfium_san_flags})
     # Shared sanitizer runtime for SHARED libs loaded into an uninstrumented
@@ -1146,6 +1151,22 @@ if(JPDFIUM_BUILD_FUZZERS)
         endif()
     else()
         target_link_libraries(jpdfium_filter_fuzz PRIVATE jpdfium_stub)
+    endif()
+
+    # Fast parse-only target. jpdfium_fuzz spends its budget on repair,
+    # zopfli and redact and runs at about 1-3 exec/s.
+    add_executable(jpdfium_parse_fuzz bridge/fuzz/jpdfium_parse_fuzz.cpp)
+    target_include_directories(jpdfium_parse_fuzz PRIVATE bridge/include)
+    target_compile_options(jpdfium_parse_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
+                           -fno-omit-frame-pointer -g)
+    target_link_options(jpdfium_parse_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
+    if(JPDFIUM_USE_PDFIUM)
+        target_link_libraries(jpdfium_parse_fuzz PRIVATE jpdfium)
+        if(PDFIUM_LINK_MODE STREQUAL "component")
+            target_link_options(jpdfium_parse_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
+        endif()
+    else()
+        target_link_libraries(jpdfium_parse_fuzz PRIVATE jpdfium_stub)
     endif()
 
     # Feature-level targets keep document mutation and redaction paths out of

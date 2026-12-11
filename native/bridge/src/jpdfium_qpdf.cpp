@@ -3626,7 +3626,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
                 attempt->processFile(source_path, iter->c_str());
                 source = std::move(attempt);
                 break;
-            } catch (const QPDFExc&) {
+            } catch (const std::exception&) {
+                // qpdf throws std::runtime_error from some parse paths too.
+                // Retry the remaining password candidates on any failure.
                 if (iter + 1 == candidates.end()) throw;
             }
         }

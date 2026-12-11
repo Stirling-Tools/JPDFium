@@ -84,13 +84,17 @@ jobs:
             -DJPDFIUM_BUILD_TESTS=OFF \
             -DJPDFIUM_SANITIZE=address,undefined \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build native/build-fuzz --parallel --target jpdfium_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz
+          cmake --build native/build-fuzz --parallel --target jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz
           test -x native/build-fuzz/jpdfium_fuzz || {
             echo "ERROR: jpdfium_fuzz binary was not produced"
             exit 1
           }
           test -x native/build-fuzz/jpdfium_lifecycle_fuzz || {
             echo "ERROR: jpdfium_lifecycle_fuzz binary was not produced"
+            exit 1
+          }
+          test -x native/build-fuzz/jpdfium_parse_fuzz || {
+            echo "ERROR: jpdfium_parse_fuzz binary was not produced"
             exit 1
           }
           test -x native/build-fuzz/jpdfium_codec_fuzz || {
@@ -123,6 +127,7 @@ jobs:
         with:
           path: |
             native/build-fuzz/corpus
+            native/build-fuzz/parse-corpus
             native/build-fuzz/lifecycle-corpus
             native/build-fuzz/codec-corpus
             native/build-fuzz/font-corpus
@@ -137,6 +142,7 @@ jobs:
       - name: Seed corpus with real PDFs
         run: |
           mkdir -p native/build-fuzz/corpus native/build-fuzz/artifacts
+          mkdir -p native/build-fuzz/parse-corpus
           mkdir -p native/build-fuzz/lifecycle-corpus native/build-fuzz/codec-corpus
           mkdir -p native/build-fuzz/font-corpus native/build-fuzz/stream-corpus
           mkdir -p native/build-fuzz/filter-corpus
@@ -172,6 +178,7 @@ jobs:
           # directories keep their coverage and crash artifacts independent.
           cp -a native/build-fuzz/corpus/. native/build-fuzz/document-ops-corpus/
           cp -a native/build-fuzz/corpus/. native/build-fuzz/redact-corpus/
+          cp -a native/build-fuzz/corpus/. native/build-fuzz/parse-corpus/
 
           # The lifecycle harness needs JPLF-framed seeds
           # (magic "JPLF" + u32LE pdf length + pdf bytes + opcode tail), not bare
@@ -179,9 +186,21 @@ jobs:
           # instruction, which would make the lifecycle target a no-op. Frame a
           # deterministic spread of the same fixtures so the smoke gate actually
           # exercises open/close/stale/invalidate operations. Opcodes are the
-          # fixed tail each step reads (open page, size, render, text, close).
+          # fixed tail each step reads, as (opcode, slot) pairs: open slot 0,
+          # render, undersized render, progressive start/continue, text,
+          # redact mark+commit, save variants, page-to-image (invalidates),
+          # text on the stale slot, close; then open slot 1, strip metadata
+          # (invalidates), close. The pairs must open a page before they
+          # render, mutate, or extract text from it.
+          # Frame a stride sample across all subdirectories. The first 40
+          # sorted paths are all under general/.
+          mapfile -d '' lifecycle_seeds < <(find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 | sort -z)
+          total=${#lifecycle_seeds[@]}
+          step=$(( (total + 39) / 40 ))
+          [ "$step" -ge 1 ] || step=1
           LC=0
-          while IFS= read -r -d '' pdf; do
+          for ((i = 0; i < total && LC < 40; i += step)); do
+            pdf="${lifecycle_seeds[$i]}"
             {
               printf 'JPLF'
               len=$(wc -c < "$pdf" | tr -d ' ')
@@ -190,11 +209,10 @@ jobs:
                 "$(( len & 0xff ))" "$(( (len >> 8) & 0xff ))" \
                 "$(( (len >> 16) & 0xff ))" "$(( (len >> 24) & 0xff ))")"
               cat "$pdf"
-              printf '\x01\x02\x03\x04\x05\x00\x06\x07\x00\x08\x00\x09\x00\x0a\x00'
+              printf '\x00\x00\x02\x00\x03\x00\x04\x00\x05\x00\x08\x00\x09\x00\x0a\x00\x07\x00\x08\x00\x01\x00\x00\x01\x06\x00\x01\x01'
             } > "native/build-fuzz/lifecycle-corpus/$(printf '%04d' "$LC").jplf"
             LC=$((LC + 1))
-            [ "$LC" -ge 40 ] && break
-          done < <(find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 | sort -z)
+          done
           echo "framed $LC lifecycle seeds"
           [ "$LC" -gt 0 ] || {
             echo "ERROR: no lifecycle seeds framed - the lifecycle fuzzer would be a no-op"
@@ -258,6 +276,14 @@ jobs:
             exit 1
           fi
           tail -n 5 /tmp/lifecycle-smoke.log
+          if ! native/build-fuzz/jpdfium_parse_fuzz -runs=1 -print_final_stats=1 \
+                native/build-fuzz/parse-corpus > /tmp/parse-smoke.log 2>&1; then
+            echo "::error::parse fuzzer failed (see log below)"
+            tail -n 40 /tmp/parse-smoke.log
+            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+            exit 1
+          fi
+          tail -n 5 /tmp/parse-smoke.log
           if ! native/build-fuzz/jpdfium_codec_fuzz -runs=1 -print_final_stats=1 \
                 native/build-fuzz/codec-corpus > /tmp/codec-smoke.log 2>&1; then
             echo "::error::codec fuzzer failed (see log below)"
@@ -317,7 +343,36 @@ jobs:
           fi
           CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
           export LD_LIBRARY_PATH="$CLANG_RUNTIME:$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          native/build-fuzz/jpdfium_fuzz \
+          # libFuzzer exits 70 when a unit times out, even with
+          # -ignore_timeouts=1, so timeouts are recorded in the exit code
+          # after the run. On PRs they are policy-ignored (see
+          # IGNORE_TIMEOUTS above); tolerate exit 70 there and keep it
+          # fatal on scheduled/manual runs. Crashes stay fatal.
+          run_timed() {
+            local rc=0
+            "$@" || rc=$?
+            if [ "$rc" -eq 70 ] && [ "$IGNORE_TIMEOUTS" = "1" ]; then
+              echo "::warning::fuzzer timeout ignored under PR timeout policy"
+              return 0
+            fi
+            return "$rc"
+          }
+          PARSE_DURATION=$(( DURATION / 2 ))
+          [ "$PARSE_DURATION" -ge 60 ] || PARSE_DURATION=60
+          run_timed native/build-fuzz/jpdfium_parse_fuzz \
+            -max_total_time="$PARSE_DURATION" \
+            -max_len=4194304 \
+            -timeout=60 \
+            -ignore_timeouts=$IGNORE_TIMEOUTS \
+            -fork=1 \
+            -ignore_ooms=0 \
+            -use_value_profile=1 \
+            -dict=native/bridge/fuzz/pdf.dict \
+            -rss_limit_mb=4096 \
+            -print_final_stats=1 \
+            -artifact_prefix=native/build-fuzz/artifacts/ \
+            native/build-fuzz/parse-corpus
+          run_timed native/build-fuzz/jpdfium_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=120 \
@@ -328,7 +383,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/corpus
-          native/build-fuzz/jpdfium_lifecycle_fuzz \
+          run_timed native/build-fuzz/jpdfium_lifecycle_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=90 \
@@ -339,7 +394,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/lifecycle-corpus
-          native/build-fuzz/jpdfium_codec_fuzz \
+          run_timed native/build-fuzz/jpdfium_codec_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=90 \
@@ -350,7 +405,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/codec-corpus
-          native/build-fuzz/jpdfium_font_fuzz \
+          run_timed native/build-fuzz/jpdfium_font_fuzz \
             -max_total_time="$DURATION" \
             -max_len=8388608 \
             -timeout=90 \
@@ -360,7 +415,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/font-corpus
-          native/build-fuzz/jpdfium_stream_fuzz \
+          run_timed native/build-fuzz/jpdfium_stream_fuzz \
             -max_total_time="$DURATION" \
             -max_len=8388608 \
             -timeout=90 \
@@ -370,7 +425,7 @@ jobs:
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
             native/build-fuzz/stream-corpus
-          native/build-fuzz/jpdfium_filter_fuzz \
+          run_timed native/build-fuzz/jpdfium_filter_fuzz \
             -max_total_time="$DURATION" \
             -max_len=1048576 \
             -timeout=90 \
@@ -388,7 +443,7 @@ jobs:
               redact) target=jpdfium_redact_fuzz ;;
             esac
             corpus="native/build-fuzz/${feature}-corpus"
-            "native/build-fuzz/$target" \
+            run_timed "native/build-fuzz/$target" \
               -max_total_time="$DURATION" \
               -max_len=4194304 \
               -timeout=90 \
@@ -401,14 +456,19 @@ jobs:
               "$corpus"
           done
 
+      # Also upload on success when ignored timeouts left reproducers behind:
+      # the step stays green on PRs (exit 70 tolerated), but the slow inputs
+      # must not vanish with the runner.
       - name: Upload crash artifacts
-        if: failure()
+        if: failure() || hashFiles('native/build-fuzz/artifacts/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-fuzz-artifacts-${{ github.run_id }}
+          retention-days: 30
           path: |
             native/build-fuzz/artifacts/
             native/build-fuzz/corpus/
+            native/build-fuzz/parse-corpus/
             native/build-fuzz/document-ops-corpus/
             native/build-fuzz/redact-corpus/
           if-no-files-found: warn

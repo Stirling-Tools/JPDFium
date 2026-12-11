@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import stirling.software.jpdfium.panama.NativeLoader;
 import stirling.software.jpdfium.panama.RepairLib;
 
@@ -87,6 +88,20 @@ class PdfRepairTest {
         String diag = PdfRepair.inspect(MINIMAL_PDF);
         assertNotNull(diag);
         assertFalse(diag.isBlank());
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "jpdfium.integration", matches = "true")
+    void inspectReportsFatalOnExceptionEscapeRegression() throws Exception {
+        // Regression fixture: repair inspect used to catch only QPDFExc, so
+        // the std::runtime_error qpdf throws for this input escaped across
+        // the C ABI and terminated the process. It must now come back as a
+        // fatal diagnostic instead.
+        var url = PdfRepairTest.class.getResource("/pdfs/repair/repair-inspect-exception-escape.pdf");
+        assertNotNull(url, "repair-inspect-exception-escape.pdf must be on the test classpath");
+        String diag = PdfRepair.inspect(Files.readAllBytes(Path.of(url.toURI())));
+        assertTrue(diag.contains("\"status\":\"fatal\""), "expected fatal diagnostic, got: " + diag);
+        assertTrue(diag.contains("\"xref_valid\":false"), "expected invalid xref flag, got: " + diag);
     }
 
     @Test

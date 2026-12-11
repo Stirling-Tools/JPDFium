@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -104,14 +105,28 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             int32_t annotIndex = 0;
             if (jpdfium_annot_create_redact(page, 4.0f, 4.0f, 40.0f, 12.0f, 0xFF000000,
                                             &annotIndex) == JPDFIUM_OK) {
+                // Contract: the created annot is counted at the returned
+                // index, and removing that index removes exactly that annot.
+                // Exact +1 counting is not asserted: on widget-heavy pages
+                // the pinned PDFium surfaces a pre-existing widget annot as
+                // REDACT once CreateAnnot touches the annot list, so one
+                // create can raise the count by more than one.
+                char* createdJson = nullptr;
                 int32_t afterCreate = 0;
                 if (jpdfium_annot_count_redacts(page, &afterCreate) != JPDFIUM_OK ||
-                    afterCreate != annotCount + 1)
+                    afterCreate < annotCount + 1 ||
+                    jpdfium_annot_get_redacts_json(page, &createdJson) != JPDFIUM_OK ||
+                    !createdJson)
                     abort();
+                char indexToken[32];
+                snprintf(indexToken, sizeof(indexToken), "\"idx\":%d,", annotIndex);
+                const bool createdListed = strstr(createdJson, indexToken) != nullptr;
+                freeJson(createdJson);
+                if (!createdListed) abort();
                 if (jpdfium_annot_remove_redact(page, annotIndex) != JPDFIUM_OK) abort();
                 int32_t afterRemove = 0;
                 if (jpdfium_annot_count_redacts(page, &afterRemove) != JPDFIUM_OK ||
-                    afterRemove != annotCount)
+                    afterRemove != afterCreate - 1)
                     abort();
             }
             if (ops[3] & 1) jpdfium_annot_clear_redacts(page);
@@ -123,6 +138,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         }
     }
 
+    // Save through the sanitize-on-save path so the redaction sanitize
+    // stage (including its content/form scans) is fuzz-covered.
+    jpdfium_doc_set_sanitize_on_save(doc, 1);
     uint8_t* saved = nullptr;
     int64_t savedLen = 0;
     if (jpdfium_doc_save_bytes(doc, &saved, &savedLen) == JPDFIUM_OK) freeBuffer(saved);

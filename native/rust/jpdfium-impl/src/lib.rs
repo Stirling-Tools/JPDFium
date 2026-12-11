@@ -154,6 +154,11 @@ pub unsafe extern "C" fn jpdfium_rust_compress_pdf(
 
 fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut doc = Document::load_from(Cursor::new(input))?;
+    // lopdf loads some documents (e.g. encrypted ones it cannot decode) as
+    // an empty object set whose trailer still points at missing objects.
+    // Saving that shell succeeds but produces a file no reader can open,
+    // so refuse here instead of emitting it as a successful compression.
+    doc.catalog()?;
 
     // lopdf's decompress() uses flate2 internally for all FlateDecode streams.
     doc.decompress();
@@ -248,6 +253,9 @@ fn repair_lopdf_impl(input: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>
     // lopdf's tolerant XRef parser handles many corruptions.
     // Immediately saving rebuilds the XRef table correctly from object offsets.
     let mut doc = Document::load_from(Cursor::new(input))?;
+    // See compress_pdf_impl: never save an empty shell whose trailer
+    // references missing objects and report it as a successful repair.
+    doc.catalog()?;
     let mut output = Vec::new();
     doc.save_to(&mut Cursor::new(&mut output))?;
     Ok(output)

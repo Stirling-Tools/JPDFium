@@ -89,6 +89,14 @@ struct ContentScan {
     // decided later per font (from its ToUnicode CMap, or /Subtype /Type0):
     // strings are consumed as 1-byte codes or 2-byte big-endian pairs.
     std::map<std::string, std::vector<std::string>> fontStrings;
+    // Form XObject resource names invoked via Do in any scanned content
+    // stream (union across scopes, widening only). Used to refuse saves
+    // only for undecodable forms that are actually reached.
+    std::set<std::string> invokedForms;
+    // Undecodable form XObjects by object id -> every resource alias seen
+    // for it. Refusal is deferred until all scans of the page complete so
+    // nested invocations and later aliases are accounted for.
+    std::map<std::string, std::set<std::string>> undecodableForms;
 };
 
 // Used codes for one font: 1-byte codes, or aligned big-endian 2-byte pairs
@@ -132,6 +140,9 @@ void scanContentStream(const std::string& data, ContentScan& out) {
             if (w == "Tf") {
                 // PDF syntax: <fontname> <size> Tf.
                 curFont = lastNonNumber;
+            } else if (w == "Do") {
+                // PDF syntax: <formname> Do.
+                out.invokedForms.insert(lastNonNumber);
             }
             lastNonNumber = w;
         } else if (tt == QPDFTokenizer::tt_name) {
@@ -158,9 +169,24 @@ std::shared_ptr<Buffer> streamData(QPDFObjectHandle obj) {
     if (!obj.isStream()) return nullptr;
     try {
         return obj.getStreamData(qpdf_dl_generalized);
-    } catch (const QPDFExc&) {
+    } catch (const std::exception&) {
+        // qpdf throws std::runtime_error from stream decoding too. Treat
+        // every decode failure alike. Callers already null-check.
         return nullptr;
     }
+}
+
+// Strict variant for callers where a skipped stream would silently
+// produce wrong results (content scans feeding the ToUnicode filter,
+// annotation-contents literal checks, metadata scrubbing): a present
+// stream that cannot be decoded refuses the save instead of being
+// treated as empty. Non-streams keep the lenient nullptr contract.
+std::shared_ptr<Buffer> streamDataRequired(QPDFObjectHandle obj, const char* what) {
+    auto buf = streamData(obj);
+    if (!buf && obj.isStream()) {
+        throw std::runtime_error(std::string("undecodable ") + what);
+    }
+    return buf;
 }
 
 // ---- ToUnicode CMap parsing (bfchar / bfrange) ----
@@ -426,17 +452,38 @@ void scanResourceScope(QPDFObjectHandle res, ContentScan& globalScan,
         for (auto [name, xo] : xos.ditems()) {
             if (!xo.isStream()) continue;
             std::string id = xo.getObjGen().unparse();
-            if (visitedObjs.count(id)) continue;
+            const std::string key = (!name.empty() && name[0] == '/') ? name.substr(1) : name;
+            if (visitedObjs.count(id)) {
+                // Alias of an already-scanned form: if it was undecodable,
+                // this name may be the invoked one - record it for the
+                // deferred refusal check.
+                auto recorded = globalScan.undecodableForms.find(id);
+                if (recorded != globalScan.undecodableForms.end()) recorded->second.insert(key);
+                continue;
+            }
             visitedObjs.insert(id);
-            auto buf = streamData(xo);
             QPDFObjectHandle xoDict = xo.isStream() ? xo.getDict() : xo;
-            if (buf) {
+            // Image XObjects carry no content stream to scan, and strict
+            // decoding rejects valid DCTDecode data; skip before decoding.
+            const bool isImage = xoDict.hasKey("/Subtype") && xoDict.getKey("/Subtype").isName() &&
+                                 xoDict.getKey("/Subtype").getName() == "/Image";
+            if (isImage) continue;
+            auto buf = streamData(xo);
+            if (!buf) {
+                // Undecodable stream: record it (with this alias) and
+                // defer the refusal decision until every invocation in
+                // the page has been scanned; an unreferenced corrupt
+                // form must not block the save.
+                globalScan.undecodableForms[id].insert(key);
+                continue;
+            }
+            {
                 // Form content resolves font names through the FORM's own
                 // resources when present, else the enclosing scope's.
                 QPDFObjectHandle formRes =
                     xoDict.hasKey("/Resources") ? xoDict.getKey("/Resources") : res;
                 auto scanBuf = [&](QPDFObjectHandle s) {
-                    auto b = streamData(s);
+                    auto b = streamDataRequired(s, "form content stream");
                     if (b)
                         scanContentStream(std::string(reinterpret_cast<const char*>(b->getBuffer()),
                                                       b->getSize()),
@@ -451,12 +498,9 @@ void scanResourceScope(QPDFObjectHandle res, ContentScan& globalScan,
                     }
                 } else {
                     // Form XObjects may omit /Subtype entirely (writers rely
-                    // on the resource being invoked via Do). Only image
-                    // streams are excluded from the content scan.
-                    bool isImage = xoDict.hasKey("/Subtype") &&
-                                   xoDict.getKey("/Subtype").isName() &&
-                                   xoDict.getKey("/Subtype").getName() == "/Image";
-                    if (!isImage) scanBuf(xo);
+                    // on the resource being invoked via Do); images were
+                    // already excluded above.
+                    scanBuf(xo);
                 }
                 scanResourceScope(formRes, globalScan, visitedObjs, depth + 1);
             }
@@ -538,7 +582,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             QPDFObjectHandle meta = trailer.hasKey("/Metadata")
                                         ? trailer.getKey("/Metadata")
                                         : trailer.getKey("/Root").getKey("/Metadata");
-            auto buf = streamData(meta);
+            auto buf = streamDataRequired(meta, "/Metadata stream");
             if (buf) {
                 std::string xml(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
                 scrubXmpXml(xml, lits);
@@ -618,7 +662,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                         if (a.hasKey("/Contents")) {
                             QPDFObjectHandle v = a.getKey("/Contents");
                             if (v.isString()) text += v.getUTF8Value();
-                            auto buf = streamData(v);
+                            auto buf = streamDataRequired(v, "annotation contents stream");
                             if (buf)
                                 text.append(reinterpret_cast<const char*>(buf->getBuffer()),
                                             buf->getSize());
@@ -637,7 +681,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             if (page.hasKey("/Contents")) {
                 QPDFObjectHandle contents = page.getKey("/Contents");
                 auto scanOne = [&](QPDFObjectHandle s) {
-                    auto buf = streamData(s);
+                    auto buf = streamDataRequired(s, "content stream");
                     if (buf)
                         scanContentStream(
                             std::string(reinterpret_cast<const char*>(buf->getBuffer()),
@@ -654,6 +698,16 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             if (page.hasKey("/Resources")) {
                 std::set<std::string> visited;
                 scanResourceScope(page.getKey("/Resources"), pageScans[pi], visited, 0);
+                // Deferred refusal: an undecodable form that any scanned
+                // content (including nested form content) invokes refuses
+                // the save; unreferenced corrupt forms are skipped.
+                for (const auto& entry : pageScans[pi].undecodableForms) {
+                    for (const std::string& alias : entry.second) {
+                        if (pageScans[pi].invokedForms.count(alias) > 0) {
+                            throw std::runtime_error("undecodable invoked form XObject stream");
+                        }
+                    }
+                }
                 std::set<std::string> fontVisited;
                 propagateFormFontsToPage(page.getKey("/Resources"), page.getKey("/Resources"),
                                          fontVisited, 0);

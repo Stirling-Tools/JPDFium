@@ -264,6 +264,12 @@ JPDFIUM_EXPORT int32_t jpdfium_doc_rebuild_clean(int64_t doc) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT int32_t jpdfium_page_replace_with_jpeg(int64_t doc, int32_t pageIndex,
                                                       const uint8_t* jpegData, int64_t jpegLen,
                                                       float wPt, float hPt) JPDFIUM_NOEXCEPT;
+// Batch variants: replace pages without per-page round-trip verification, then
+// verify once via jpdfium_doc_verify_roundtrip (ERR_CONTENT_MUTATED on failure).
+JPDFIUM_EXPORT int32_t jpdfium_page_replace_with_jpeg_nv(int64_t doc, int32_t pageIndex,
+                                                         const uint8_t* jpegData, int64_t jpegLen,
+                                                         float wPt, float hPt) JPDFIUM_NOEXCEPT;
+JPDFIUM_EXPORT int32_t jpdfium_doc_verify_roundtrip(int64_t doc) JPDFIUM_NOEXCEPT;
 
 // Document-wide flatten over a file-backed document handle.
 //
