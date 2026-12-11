@@ -204,7 +204,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                             std::vector<FPDF_PAGEOBJECT>* paintedCovers, const FS_RECTF* cropRect,
                             bool skipTextObjects, bool* refusedUnmodified) {
     if (matches.empty()) return JPDFIUM_OK;
-
     const CoverAnchors coverAnchors =
         cropRect ? CoverAnchors{}
                  : snapshotCoverAnchors(doc, page, textPage, pageIndex, core.get());
@@ -532,7 +531,16 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         m.e = static_cast<float>(fx);
         m.f = static_cast<float>(fy);
         outFrag.matrix = m;
-        outFrag.fontSize = static_cast<float>(FPDFText_GetFontSize(textPage, anchor));
+        // FPDFText_GetFontSize (and every other font-derived text API) dereferences
+        // the char font without a null check, so chars whose text state font
+        // failed to load crash the process. The loose char box is computed
+        // without the font; its height over the matrix y-scale estimates the
+        // em size closely enough for fragment placement.
+        FS_RECTF looseBox{};
+        if (!FPDFText_GetLooseCharBox(textPage, anchor, &looseBox)) return std::nullopt;
+        const double yScale = std::hypot(static_cast<double>(m.c), static_cast<double>(m.d));
+        if (yScale <= 0) return std::nullopt;
+        outFrag.fontSize = static_cast<float>((looseBox.top - looseBox.bottom) / yScale);
         return outFrag;
     };
 
@@ -674,7 +682,12 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                 double det = static_cast<double>(m.a) * m.d - static_cast<double>(m.b) * m.c;
                 if (std::abs(det) < 1e-9) return false;
                 double ia = m.d / det, ib = -m.b / det;
-                double fontSize = FPDFText_GetFontSize(textPage, run[0]);
+                FS_RECTF looseBox{};
+                if (!FPDFText_GetLooseCharBox(textPage, run[0], &looseBox)) return false;
+                const double yScale =
+                    std::hypot(static_cast<double>(m.c), static_cast<double>(m.d));
+                if (yScale <= 0) return false;
+                double fontSize = (looseBox.top - looseBox.bottom) / yScale;
                 double scale = fontSize / ft.upem;
                 for (size_t i = 1; i < run.size(); i++) {
                     double ox1, oy1, ox2, oy2;
