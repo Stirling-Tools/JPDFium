@@ -783,7 +783,7 @@ namespace {
 
 bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct Writer : FPDF_FILEWRITE {
-        std::vector<uint8_t>* out;
+        std::vector<uint8_t>* out = nullptr;
         bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* writer = static_cast<Writer*>(self);
@@ -807,7 +807,7 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     return ok && !writer.overflowed;
 }
 
-bool appearanceValueSafe(QPDFObjectHandle value) {
+bool appearanceValueSafe(const QPDFObjectHandle& value) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
     const std::set<std::string> keys = value.getKeys();
@@ -966,7 +966,7 @@ FS_RECTF rectOf(const TextMatch& m) {
 
 constexpr size_t kRedactApplyChunk = 16;
 
-enum class BatchApply { Applied, NothingApplied, Partial };
+enum class BatchApply : std::uint8_t { Applied, NothingApplied, Partial };
 
 BatchApply applyMatchesTogether(FPDF_PAGE page, const std::vector<TextMatch>& matches,
                                 std::vector<FS_RECTF>& appliedRects) {
@@ -1005,7 +1005,8 @@ BatchApply applyMatchesInChunks(FPDF_PAGE page, const std::vector<TextMatch>& ma
     std::vector<TextMatch> part;
     for (size_t start = 0; start < matches.size(); start += kRedactApplyChunk) {
         const size_t end = std::min(matches.size(), start + kRedactApplyChunk);
-        part.assign(matches.begin() + start, matches.begin() + end);
+        part.assign(matches.begin() + static_cast<std::ptrdiff_t>(start),
+                    matches.begin() + static_cast<std::ptrdiff_t>(end));
         BatchApply r = applyMatchesTogether(page, part, appliedRects);
         if (r == BatchApply::Applied) continue;
         if (r == BatchApply::NothingApplied && start == 0) return r;
@@ -1303,35 +1304,38 @@ int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page || !json) return JPDFIUM_ERR_INVALID;
 
-    int total = FPDFPage_GetAnnotCount(pw->page);
-    std::ostringstream os;
-    os << '[';
-    bool first = true;
+    try {
+        int total = FPDFPage_GetAnnotCount(pw->page);
+        std::ostringstream os;
+        os << '[';
+        bool first = true;
 
-    for (int i = 0; i < total; ++i) {
-        FPDF_ANNOTATION a = FPDFPage_GetAnnot(pw->page, i);
-        if (!a) continue;
+        for (int i = 0; i < total; ++i) {
+            UniqueAnnot a(FPDFPage_GetAnnot(pw->page, i));
+            if (!a) continue;
 
-        if (FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_REDACT) {
-            FS_RECTF rect;
-            if (FPDFAnnot_GetRect(a, &rect)) {
-                if (!first) os << ',';
-                first = false;
-                os << "{\"idx\":" << i << ",\"x\":" << rect.left << ",\"y\":" << rect.bottom
-                   << ",\"w\":" << (rect.right - rect.left) << ",\"h\":" << (rect.top - rect.bottom)
-                   << '}';
+            if (FPDFAnnot_GetSubtype(a.get()) == FPDF_ANNOT_REDACT) {
+                FS_RECTF rect;
+                if (FPDFAnnot_GetRect(a.get(), &rect)) {
+                    if (!first) os << ',';
+                    first = false;
+                    os << "{\"idx\":" << i << ",\"x\":" << rect.left << ",\"y\":" << rect.bottom
+                       << ",\"w\":" << (rect.right - rect.left)
+                       << ",\"h\":" << (rect.top - rect.bottom) << '}';
+                }
             }
         }
-        FPDFPage_CloseAnnot(a);
-    }
-    os << ']';
+        os << ']';
 
-    std::string s = os.str();
-    char* out = static_cast<char*>(malloc(s.size() + 1));
-    if (!out) return JPDFIUM_ERR_NATIVE;
-    memcpy(out, s.c_str(), s.size() + 1);
-    *json = out;
-    return JPDFIUM_OK;
+        std::string s = os.str();
+        char* out = static_cast<char*>(malloc(s.size() + 1));
+        if (!out) return JPDFIUM_ERR_NATIVE;
+        memcpy(out, s.c_str(), s.size() + 1);
+        *json = out;
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
 }
 
 int32_t jpdfium_annot_remove_redact(int64_t page, int32_t annot_index) noexcept {

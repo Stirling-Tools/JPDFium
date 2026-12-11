@@ -2,8 +2,16 @@ package stirling.software.jpdfium.redact;
 
 import java.util.regex.Pattern;
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSArray;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDMetadata;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import stirling.software.jpdfium.PdfDocument;
@@ -180,6 +188,59 @@ class SanitizeStageRedactTest {
             assertTrue(text.contains("EMBEDDED") && text.contains("LINE"),
                     "embedded-font survivors lost: " + text);
         }
+    }
+
+    @Test
+    void deepDirectFieldValueIsStillBlanked() throws Exception {
+        // 15-deep chain of DIRECT field dicts (shared objgen 0 0, beyond
+        // the old recursion depth cap): the deepest /V must still be
+        // blanked, never silently skipped with a success report.
+        byte[] pdfBytes;
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage();
+            doc.addPage(page);
+            try (var cs = new PDPageContentStream(doc, page)) {
+                cs.beginText();
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                cs.showText("SECRET");
+                cs.endText();
+            }
+            COSDictionary current = new COSDictionary();
+            current.setItem(COSName.getPDFName("V"), new COSString("DEEPSECRET"));
+            for (int i = 0; i < 15; i++) {
+                COSDictionary parent = new COSDictionary();
+                COSArray kids = new COSArray();
+                kids.add(current);
+                parent.setItem(COSName.getPDFName("Kids"), kids);
+                current = parent;
+            }
+            COSDictionary acroForm = new COSDictionary();
+            COSArray fields = new COSArray();
+            fields.add(current);
+            acroForm.setItem(COSName.getPDFName("Fields"), fields);
+            doc.getDocumentCatalog().getCOSObject().setItem(COSName.getPDFName("AcroForm"), acroForm);
+            var baos = new ByteArrayOutputStream();
+            doc.save(baos);
+            pdfBytes = baos.toByteArray();
+        }
+
+        byte[] redacted;
+        String report;
+        try (var doc = PdfDocument.open(pdfBytes)) {
+            doc.setSanitizeOnSave(true);
+            try (var page = doc.page(0)) {
+                int n = page.redactWordsEx(new String[]{"SECRET"}, 0xFF000000, 0f,
+                        false, false, true, false);
+                assertTrue(n >= 1, "SECRET must match on the page");
+            }
+            redacted = doc.saveBytes();
+            report = doc.sanitizeReport();
+        }
+
+        assertTrue(report != null && report.contains("\"fields_blanked\":1"),
+                "deep field value not blanked: " + report);
+        assertEquals(0, countOccurrences(inflatedView(redacted), "DEEPSECRET"),
+                "deep field value still present in saved output");
     }
 
     @Test
