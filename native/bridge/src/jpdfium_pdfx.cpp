@@ -241,6 +241,30 @@ std::string Name(QPDFObjectHandle h) {
     return h.isName() ? h.getName() : std::string();
 }
 
+// Chromium 445740322: a non-finite or unbounded tiling-pattern step overflows
+// the renderer's tile raster dimensions. Clamp the step magnitude to what PDF
+// rasterisers accept.
+void ClampPatternSteps(QPDFObjectHandle pattern) {
+    // Tiling patterns are streams; isDictionary() is false for them.
+    QPDFObjectHandle dict = pattern.isStream() ? pattern.getDict() : pattern;
+    if (!dict.isDictionary()) return;
+    QPDFObjectHandle type = dict.getKey("/PatternType");
+    if (!type.isInteger() || type.getIntValueAsInt() != 1) return;
+    for (const char* key : {"/XStep", "/YStep"}) {
+        QPDFObjectHandle value = dict.getKey(key);
+        if (!value.isNumber()) continue;
+        double original = value.getNumericValue();
+        // Negative steps are valid (renderers use the magnitude); keep the sign.
+        double step = original;
+        if (!std::isfinite(step) || step == 0.0) {
+            step = 1.0;
+        } else if (std::abs(step) > 32767.0) {
+            step = std::copysign(32767.0, step);
+        }
+        if (step != original) dict.replaceKey(key, QPDFObjectHandle::newReal(step, 4));
+    }
+}
+
 ColourSpaceInfo Replaced(Kind kind, const char* device) {
     ColourSpaceInfo info;
     info.kind = kind;
@@ -1293,6 +1317,7 @@ void Converter::ProcessResources(Resources& res, int depth) {
     if (patterns.isDictionary()) {
         for (const std::string& key : patterns.getKeys()) {
             QPDFObjectHandle pat = patterns.getKey(key);
+            ClampPatternSteps(pat);
             if (pat.isStream()) ProcessContentHolder(pat, res.dict, depth + 1);
         }
     }
