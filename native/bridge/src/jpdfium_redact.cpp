@@ -807,7 +807,7 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     return ok && !writer.overflowed;
 }
 
-bool appearanceValueSafe(const QPDFObjectHandle& value) {
+bool appearanceValueSafe(const QPDFObjectHandle& value, const QPDFObjectHandle& annot) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
     const std::set<std::string> keys = value.getKeys();
@@ -815,7 +815,14 @@ bool appearanceValueSafe(const QPDFObjectHandle& value) {
     for (const std::string& key : keys) {
         if (!value.getKey(key).isStream()) return false;
     }
-    return true;
+    // A dictionary-valued appearance is state-keyed: flatten selects the
+    // current state through the annotation's /AS name and dereferences the
+    // selected stream without a null check, so a missing or non-name /AS
+    // crashes inside PDFium. The name need not resolve to an entry of this
+    // dictionary (real-world button widgets carry /AS values that only
+    // appear in the sibling /D dictionary, and PDFium falls back safely).
+    if (!annot.hasKey("/AS")) return false;
+    return annot.getKey("/AS").isName();
 }
 
 bool pageAppearanceSafe(QPDFObjectHandle const& page) {
@@ -826,7 +833,7 @@ bool pageAppearanceSafe(QPDFObjectHandle const& page) {
         QPDFObjectHandle ap = annot.getKey("/AP");
         if (!ap.isDictionary()) return false;
         for (const char* key : {"/N", "/R", "/D"}) {
-            if (ap.hasKey(key) && !appearanceValueSafe(ap.getKey(key))) return false;
+            if (ap.hasKey(key) && !appearanceValueSafe(ap.getKey(key), annot)) return false;
         }
     }
     return true;
