@@ -1700,8 +1700,13 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
 
     struct BufWriter : FPDF_FILEWRITE {
         std::vector<uint8_t> buf;
+        bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
+            if (!inMemorySaveFits(bw->buf.size(), size)) {
+                bw->overflowed = true;
+                return 0;
+            }
             try {
                 auto* src = static_cast<const uint8_t*>(data);
                 bw->buf.insert(bw->buf.end(), src, src + size);
@@ -1714,10 +1719,12 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
     bw.version = 1;
     bw.WriteBlock = BufWriter::Write;
 
-    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_INCREMENTAL)) return JPDFIUM_ERR_IO;
+    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_INCREMENTAL)) {
+        return bw.overflowed ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
+    }
 
     size_t sz = bw.buf.size();
-    uint8_t* out = static_cast<uint8_t*>(malloc(sz));
+    uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
     if (!out) return JPDFIUM_ERR_NATIVE;
     memcpy(out, bw.buf.data(), sz);
     *data = out;
