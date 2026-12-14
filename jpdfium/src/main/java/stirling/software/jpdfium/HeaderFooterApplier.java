@@ -6,6 +6,7 @@ import stirling.software.jpdfium.model.PageSize;
 
 import java.lang.foreign.MemorySegment;
 import java.time.LocalDate;
+import java.time.ZoneId;
 
 /**
  * Apply headers, footers, and Bates numbering to PDF documents.
@@ -100,7 +101,7 @@ public final class HeaderFooterApplier {
         return template
                 .replace("{page}", String.valueOf(pageNum))
                 .replace("{pages}", String.valueOf(totalPages))
-                .replace("{date}", LocalDate.now().toString());
+                .replace("{date}", LocalDate.now(ZoneId.systemDefault()).toString());
     }
 
     private static void addText(MemorySegment rawDoc, MemorySegment rawPage,

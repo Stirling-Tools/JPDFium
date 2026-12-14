@@ -278,8 +278,7 @@ final class IccCmykTransform {
 
     private static int clampByte(int v) {
         if (v <= 0) return 0;
-        if (v >= 255) return 255;
-        return v;
+        return Math.min(v, 255);
     }
 
     private static int clamp255(float v) {

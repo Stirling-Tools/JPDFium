@@ -179,6 +179,7 @@ class CorpusGeneratedTest {
                     sb.appendCodePoint(cp);
                 }
             } catch (NumberFormatException ignored) {
+                // Malformed escape in generated JSON: skip this code point.
             }
             idx = end;
         }
@@ -230,6 +231,7 @@ class CorpusGeneratedTest {
                 }
             }
         } catch (IOException ignored) {
+            // RSS is best-effort diagnostics; -1 means unavailable.
         }
         return -1;
     }

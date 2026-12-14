@@ -61,7 +61,7 @@ public final class PdfTocGenerator {
 
                 if (maxSize >= minHeadingFontSize) {
                     String text = line.text().strip();
-                    if (!text.isEmpty() && text.length() > 1) {
+                    if (text.length() > 1) {
                         float y = allChars.getFirst().y();
                         entries.add(new TocEntry(p, text, maxSize, y));
                     }

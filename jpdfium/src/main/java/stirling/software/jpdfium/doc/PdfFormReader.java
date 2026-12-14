@@ -185,6 +185,7 @@ public final class PdfFormReader {
      * Holds a FORMHANDLE together with the Arena that backs its FPDF_FORMFILLINFO struct.
      * The arena must stay open while PDFium holds a pointer to formInfo.
      */
+    @SuppressWarnings("MustBeClosedChecker") // closed by closeFormResource
     private record FormResource(MemorySegment formHandle, Arena arena) implements AutoCloseable {
         @Override
         public void close() {
@@ -195,6 +196,7 @@ public final class PdfFormReader {
         }
     }
 
+    @SuppressWarnings("MustBeClosedChecker") // arena ownership transfers to FormResource
     private static FormResource initFormResource(MemorySegment rawDoc) {
         Arena arena = Arena.ofConfined();
         try {

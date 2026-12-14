@@ -34,6 +34,7 @@ public final class PdfPageReorder {
      * @param from 0-based index of the page to move
      * @param to   0-based target index
      */
+    @SuppressWarnings("ListRemoveAmbiguous") // from is a position, not a value
     public static void movePage(PdfDocument doc, int from, int to) {
         int n = doc.pageCount();
         validateIndex(from, n);
@@ -42,7 +43,7 @@ public final class PdfPageReorder {
 
         List<Integer> order = new ArrayList<>();
         for (int i = 0; i < n; i++) order.add(i);
-        int page = order.remove(from);
+        int page = order.remove(from); // index-based: from is a position
         order.add(to, page);
         applyOrder(doc, order);
     }

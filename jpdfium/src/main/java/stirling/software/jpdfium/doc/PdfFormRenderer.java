@@ -48,6 +48,7 @@ public final class PdfFormRenderer {
      * @return the page as straight RGBA bytes plus its pixel dimensions
      * @throws FormFillException if the form environment or the widget draw fails
      */
+    @SuppressWarnings("PMD.UseTryWithResources")
     public static RenderResult renderPage(PdfDocument document, int pageIndex, int dpi) {
         if (dpi <= 0) {
             throw new IllegalArgumentException("dpi must be > 0, got " + dpi);

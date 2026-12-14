@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PdfImageIOTest {
 
-    private BufferedImage createSampleImage() {
+    private static BufferedImage createSampleImage() {
         BufferedImage img = new BufferedImage(100, 80, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = img.createGraphics();
         try {

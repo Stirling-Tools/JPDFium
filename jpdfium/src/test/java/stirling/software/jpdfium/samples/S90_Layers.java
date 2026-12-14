@@ -98,6 +98,7 @@ public class S90_Layers {
             try (PdfDocument doc = PdfDocument.open(
                     outDir.resolve(SampleBase.stem(input) + "-layered.pdf"))) {
                 List<Layer> layers = PdfLayers.list(doc);
+                System.out.printf("  layers found: %d%n", layers.size());
 
                 // Hide annotations layer
                 PdfLayers.setVisible(doc, "Annotations", false);

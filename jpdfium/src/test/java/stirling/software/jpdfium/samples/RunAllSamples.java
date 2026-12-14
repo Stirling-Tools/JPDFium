@@ -233,10 +233,12 @@ public class RunAllSamples {
                         .forEach(p -> {
                             try {
                                 Files.deleteIfExists(p);
-                            } catch (IOException _) { }
+                            } catch (IOException _) { // best-effort cleanup
+                            }
                         });
             }
-        } catch (IOException _) { }
+        } catch (IOException _) { // cleanup is best-effort
+        }
     }
 
     @FunctionalInterface

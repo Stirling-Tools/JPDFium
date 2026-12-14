@@ -58,7 +58,7 @@ class StreamMetadataRedactionTest {
         return xml.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static COSStream metadata(PDDocument doc) throws Exception {
+    private static COSStream metadata() throws Exception {
         COSStream stream = new COSStream();
         stream.setItem(COSName.TYPE, COSName.getPDFName("Metadata"));
         stream.setItem(COSName.SUBTYPE, COSName.getPDFName("XML"));
@@ -76,7 +76,7 @@ class StreamMetadataRedactionTest {
 
             PDImageXObject image = LosslessFactory.createFromImage(
                     doc, new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB));
-            COSStream imageMetadata = metadata(doc);
+            COSStream imageMetadata = metadata();
             image.getCOSObject().setItem(COSName.METADATA, imageMetadata);
             // A second key to the same stream: rewriting only /Metadata would
             // leave this alias holding the unredacted packet.
@@ -86,7 +86,7 @@ class StreamMetadataRedactionTest {
             PDFormXObject form = new PDFormXObject(doc);
             form.setBBox(new PDRectangle(10, 10));
             form.setResources(new PDResources());
-            form.getCOSObject().setItem(COSName.METADATA, metadata(doc));
+            form.getCOSObject().setItem(COSName.METADATA, metadata());
             resources.put(COSName.getPDFName("Fm1"), form);
 
             page.setResources(resources);

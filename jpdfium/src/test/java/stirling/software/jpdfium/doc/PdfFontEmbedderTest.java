@@ -369,6 +369,8 @@ class PdfFontEmbedderTest {
     }
 
     @Test
+    // Distinct descriptor objects are the point: identity comparison intended.
+    @SuppressWarnings("ReferenceEquality")
     void fontsSharingADescriptorEachGetTheirOwnProgram() throws Exception {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
         byte[] input;
@@ -801,11 +803,11 @@ class PdfFontEmbedderTest {
                 String entries = toUnicodeEntries.strip();
                 String body = entries.contains("beginbfchar") || entries.contains("beginbfrange")
                         ? entries
-                        : ("%d beginbfchar\n%s\nendbfchar")
+                        : "%d beginbfchar\n%s\nendbfchar"
                                 .formatted(entries.split("\\s*\n\\s*").length, entries);
                 COSStream toUnicode = new COSStream();
                 try (OutputStream out = toUnicode.createOutputStream()) {
-                    out.write(("""
+                    out.write("""
                             /CIDInit /ProcSet findresource begin
                             12 dict begin
                             begincmap
@@ -820,7 +822,7 @@ class PdfFontEmbedderTest {
                             CMapName currentdict /CMap defineresource pop
                             end
                             end
-                            """.formatted(body)).getBytes(StandardCharsets.US_ASCII));
+                            """.formatted(body).getBytes(StandardCharsets.US_ASCII));
                 }
                 font.setItem(COSName.TO_UNICODE, toUnicode);
             }

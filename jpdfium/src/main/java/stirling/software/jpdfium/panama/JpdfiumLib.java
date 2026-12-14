@@ -591,6 +591,7 @@ public final class JpdfiumLib {
                         try {
                             Files.deleteIfExists(Path.of(absPath));
                         } catch (IOException ignored) {
+                            // best-effort delete of the oversized output
                         }
                         throw new JPDFiumException("save output " + size
                                 + " bytes exceeds limit " + maxBytes);

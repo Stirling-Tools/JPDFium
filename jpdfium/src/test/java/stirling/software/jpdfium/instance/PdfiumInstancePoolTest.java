@@ -22,6 +22,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.BeforeAll;
@@ -164,7 +165,7 @@ class PdfiumInstancePoolTest {
         PdfiumInstance only = single.acquire();
         ExecutorService threads = Executors.newFixedThreadPool(2);
         try {
-            Future<?> untimed = threads.submit(() -> single.acquire());
+            Future<?> untimed = threads.submit((Callable<PdfiumInstance>) single::acquire);
             Future<?> timed = threads.submit(() -> single.acquire(Duration.ofMinutes(5)));
             while (single.waiting() < 2) {
                 Thread.onSpinWait();

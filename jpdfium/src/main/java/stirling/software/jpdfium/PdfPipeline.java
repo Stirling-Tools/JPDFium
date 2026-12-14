@@ -247,6 +247,7 @@ public final class PdfPipeline {
     /**
      * Parallel split-process-merge staged through temp files, so heap is one chunk per worker.
      */
+    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
     private static PdfDocument processParallelFromFile(Path input, ProcessingMode mode, PageOperation op) {
         // One handle serves both the page-count probe and the per-chunk
         // extraction, so the input is parsed a single time.
@@ -317,27 +318,24 @@ public final class PdfPipeline {
                 collectVoidResults(futures);
 
                 List<PdfDocument> documentsToMerge = new ArrayList<>();
+                RuntimeException closeFailure;
+                Throwable primary = null;
                 try {
                     for (Path resultFile : resultFiles) {
                         documentsToMerge.add(PdfDocument.open(resultFile));
                     }
                     merged = PdfMerge.merge(documentsToMerge);
+                } catch (RuntimeException | Error e) {
+                    primary = e;
+                    throw e;
                 } finally {
-                    RuntimeException closeFailure = null;
-                    for (PdfDocument document : documentsToMerge) {
-                        try {
-                            document.close();
-                        } catch (RuntimeException e) {
-                            if (closeFailure == null) {
-                                closeFailure = e;
-                            } else {
-                                closeFailure.addSuppressed(e);
-                            }
-                        }
+                    closeFailure = closeAllCollectingFailure(documentsToMerge);
+                    if (primary != null && closeFailure != null) {
+                        primary.addSuppressed(closeFailure);
                     }
-                    if (closeFailure != null) {
-                        throw closeFailure;
-                    }
+                }
+                if (closeFailure != null) {
+                    throw closeFailure;
                 }
                 shutdownAttempted = true;
                 try {
@@ -373,6 +371,39 @@ public final class PdfPipeline {
         }
     }
 
+    /**
+     * Closes every resource in order. The first failure becomes the result
+     * (later failures are suppressed onto it) so a caller with a primary
+     * failure can attach this as suppressed instead of losing either.
+     * Package-private for regression testing of the merge-cleanup boundary:
+     * {@code PdfDocument.close()} failures cannot be injected through the
+     * public API, so tests drive this helper with fault-injecting closeables.
+     */
+    @SuppressWarnings("PMD.CloseResource") // every element is closed in the loop below
+    static RuntimeException closeAllCollectingFailure(Iterable<? extends AutoCloseable> closeables) {
+        RuntimeException failure = null;
+        for (AutoCloseable closeable : closeables) {
+            try {
+                closeable.close();
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            } catch (Exception e) {
+                RuntimeException wrapped = new JPDFiumException("close failed", e);
+                if (failure == null) {
+                    failure = wrapped;
+                } else {
+                    failure.addSuppressed(wrapped);
+                }
+            }
+        }
+        return failure;
+    }
+
+    @SuppressWarnings("PMD.CloseResource")
     private static PdfDocument processParallel(byte[] sourceBytes, ProcessingMode mode, PageOperation op) {
         int totalPages;
         try (PdfDocument probe = PdfDocument.open(sourceBytes)) {
@@ -525,10 +556,8 @@ public final class PdfPipeline {
         // All futures completed, so no task can still own doc: closing in a
         // finally retires ownership even when shutdown itself throws
         // (notably on caller interruption during awaitTermination).
-        try {
+        try (doc) {
             shutdownAndReport(executor, "forEachParallel");
-        } finally {
-            doc.close();
         }
     }
 
@@ -538,6 +567,8 @@ public final class PdfPipeline {
      * <p>Daemon so it can never keep the JVM alive; the document is already
      * detached from the caller by the time this runs.
      */
+    // Deliberately deprioritized: the reaper only closes a drained pool.
+    @SuppressWarnings("ThreadPriorityCheck")
     private static void closeAfterPoolDrains(ExecutorService executor, PdfDocument doc, String op) {
         Thread reaper = Thread.ofPlatform().daemon().name("jpdfium-" + op + "-doc-reaper").start(() -> {
             boolean interrupted = false;
@@ -559,6 +590,7 @@ public final class PdfPipeline {
      * Native calls serialize internally via the PdfiumRuntime execution domain; no caller locking here
      * (holding a monitor across a downcall pins vthread carriers).
      */
+    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
     private static byte[] processChunkBytes(byte[] chunkBytes, ProcessingMode mode, PageOperation op) {
         PdfDocument doc = PdfDocument.open(chunkBytes);
         try {
@@ -580,6 +612,7 @@ public final class PdfPipeline {
     }
 
     /** File-backed twin of {@link #processChunkBytes}: chunk in from disk, result back to disk. */
+    @SuppressWarnings("PMD.CloseResource") // doc is reassigned by flushViaTempFile; closed in finally
     private static void processChunkFile(Path chunkFile, Path resultFile,
                                          ProcessingMode mode, PageOperation op) {
         PdfDocument doc = PdfDocument.open(chunkFile);

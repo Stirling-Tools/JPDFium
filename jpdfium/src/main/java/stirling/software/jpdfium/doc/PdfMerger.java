@@ -87,6 +87,7 @@ public final class PdfMerger {
      * @param docs open documents to merge
      * @return merged PDF byte array
      */
+    @SuppressWarnings("PMD.CloseResource")
     public static byte[] mergeDocuments(PdfDocument... docs) {
         if (docs == null || docs.length == 0) {
             return null;

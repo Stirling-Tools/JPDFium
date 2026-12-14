@@ -79,6 +79,8 @@ public final class RenderOptions {
         }
     }
 
+    // The shared arena moves into the returned view as its releaser.
+    @SuppressWarnings("MustBeClosedChecker")
     RenderedPageView renderView(MemorySegment rawPage, float pageWidth, float pageHeight) {
         int w = Math.round(pageWidth * dpi / POINTS_PER_INCH);
         int h = Math.round(pageHeight * dpi / POINTS_PER_INCH);

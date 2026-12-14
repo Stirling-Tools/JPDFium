@@ -68,14 +68,14 @@ class ImageCodecRedactTest {
     @Test
     void flateRgbDropsNoPixelAndGainsNoSoftMask() throws Exception {
         Redacted r = redact(imagePdf(RGB8 + " /Filter /FlateDecode", deflate(quadrantRgb(100, 1)), null));
-        r.assertQuarters(0, GREEN, RED, BLUE, YELLOW);
+        r.assertQuarters(0, RED, BLUE, YELLOW);
         r.assertEncoding("DeviceRGB", 8, false);
     }
 
     @Test
     void jpegKeepsItsUncoveredPixels() throws Exception {
         Redacted r = redact(imagePdf(RGB8 + " /Filter /DCTDecode", jpeg(), null));
-        r.assertQuarters(40, GREEN, RED, BLUE, YELLOW);
+        r.assertQuarters(40, RED, BLUE, YELLOW);
         r.assertEncoding("DeviceRGB", 8, false);
     }
 
@@ -85,14 +85,14 @@ class ImageCodecRedactTest {
         // public API offers no way to write CMYK back.
         Redacted r = redact(imagePdf("/ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode"
                 + " /Decode [1 0 1 0 1 0 1 0]", resource("quad-cmyk.jpg"), null));
-        r.assertQuarters(60, GREEN, RED, 0x2E3092, YELLOW);
+        r.assertQuarters(60, RED, 0x2E3092, YELLOW);
         r.assertEncoding("DeviceRGB", 8, false);
     }
 
     @Test
     void jpeg2000KeepsItsUncoveredPixels() throws Exception {
         Redacted r = redact(imagePdf("/BitsPerComponent 8 /Filter /JPXDecode", resource("quad.jp2"), null));
-        r.assertQuarters(0, GREEN, RED, BLUE, YELLOW);
+        r.assertQuarters(0, RED, BLUE, YELLOW);
         r.assertEncoding("DeviceRGB", 8, false);
     }
 
@@ -100,7 +100,7 @@ class ImageCodecRedactTest {
     void jbig2ScanStaysOneBit() throws Exception {
         Redacted r = redact(imagePdf("/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
                 resource("bilevel.jbig2"), null));
-        r.assertQuarters(0, WHITE, BLACK, WHITE, WHITE);
+        r.assertQuarters(0, BLACK, WHITE, WHITE);
         r.assertEncoding("DeviceGray", 1, false);
     }
 
@@ -109,7 +109,7 @@ class ImageCodecRedactTest {
         Redacted r = redact(imagePdf("/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode"
                 + " /DecodeParms << /K -1 /Columns 100 /Rows 100 /BlackIs1 true >>",
                 resource("bilevel.g4"), null));
-        r.assertQuarters(0, WHITE, BLACK, WHITE, WHITE);
+        r.assertQuarters(0, BLACK, WHITE, WHITE);
         r.assertEncoding("DeviceGray", 1, false);
     }
 
@@ -145,7 +145,7 @@ class ImageCodecRedactTest {
         assertFalse(containsStream(output, imageStream(input)), "the original image data must be gone");
         List<Redacted> images = drawnImages(output);
         assertEquals(1, images.size(), "expected exactly one image drawn on the page");
-        images.get(0).assertQuarters(0, 0x404040, 0x808080, 0xC0C0C0, 0xC0C0C0);
+        images.get(0).assertQuarters(0, 0x808080, 0xC0C0C0, 0xC0C0C0);
         images.get(0).assertEncoding("DeviceGray", 8, false);
     }
 
@@ -153,7 +153,7 @@ class ImageCodecRedactTest {
     void grayImageStaysGray() throws Exception {
         Redacted r = redact(imagePdf("/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
                 deflate(grayQuadrants()), null));
-        r.assertQuarters(0, 0x404040, 0x808080, 0xC0C0C0, 0xC0C0C0);
+        r.assertQuarters(0, 0x808080, 0xC0C0C0, 0xC0C0C0);
         r.assertEncoding("DeviceGray", 8, false);
     }
 
@@ -173,7 +173,7 @@ class ImageCodecRedactTest {
         // Stored at 8 bits: PDFium decodes to 8 bits and writes nothing deeper.
         Redacted r = redact(imagePdf("/ColorSpace /DeviceRGB /BitsPerComponent 16 /Filter /FlateDecode",
                 deflate(quadrantRgb(100, 2)), null));
-        r.assertQuarters(0, GREEN, RED, BLUE, YELLOW);
+        r.assertQuarters(0, RED, BLUE, YELLOW);
         r.assertEncoding("DeviceRGB", 8, false);
     }
 
@@ -184,7 +184,7 @@ class ImageCodecRedactTest {
         Arrays.fill(alpha, 99 * 100, 100 * 100, (byte) 0x80);  // last row half transparent
         Redacted r = redact(imagePdf(RGB8 + " /Filter /FlateDecode", deflate(quadrantRgb(100, 1)),
                 deflate(alpha)));
-        r.assertQuarters(0, GREEN, RED, BLUE, YELLOW);
+        r.assertQuarters(0, RED, BLUE, YELLOW);
         r.assertEncoding("DeviceRGB", 8, true);
     }
 
@@ -198,7 +198,7 @@ class ImageCodecRedactTest {
         }
         Redacted r = redact(imagePdf("/ColorSpace [/Indexed /DeviceRGB 3 <00C800FF00000000FFFFFF00>]"
                 + " /BitsPerComponent 8 /Filter /FlateDecode", deflate(indexes), null));
-        r.assertQuarters(0, GREEN, RED, BLUE, YELLOW);
+        r.assertQuarters(0, RED, BLUE, YELLOW);
     }
 
     @Test
@@ -207,7 +207,7 @@ class ImageCodecRedactTest {
         byte[] inline = concat(latin1("BI /W 50 /H 50 /CS /RGB /BPC 8 /F /Fl ID "), data, latin1(" EI"));
         Redacted r = redact(pdf(concat(latin1("q 200 0 0 200 100 100 cm "), inline, latin1(" Q")),
                 null, null, null), data, 50);
-        r.assertQuarters(0, GREEN, RED, BLUE, YELLOW);
+        r.assertQuarters(0, RED, BLUE, YELLOW);
     }
 
     @Test
@@ -364,7 +364,7 @@ class ImageCodecRedactTest {
         }
 
         /** The covered quarter is exactly black; the others keep |tolerance| of the source. */
-        void assertQuarters(int tolerance, int topLeft, int topRight, int bottomLeft, int bottomRight) {
+        void assertQuarters(int tolerance, int topRight, int bottomLeft, int bottomRight) {
             assertQuarter(image, 0, 0, BLACK, 0, "covered top-left quarter");
             assertQuarter(image, 1, 0, topRight, tolerance, "top-right quarter");
             assertQuarter(image, 0, 1, bottomLeft, tolerance, "bottom-left quarter");
