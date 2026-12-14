@@ -38,7 +38,9 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -383,6 +385,40 @@ class FontNormalizerTest {
     }
 
     @Test
+    void normalizeAllKeepsExistingCidSetWhenNotResubset() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        byte[] fullSet = new byte[64];
+        Arrays.fill(fullSet, (byte) 0xFF);
+        byte[] pdf = cidTrueTypePdf("LiberationSans", fullSet, "BT /F1 12 Tf 72 700 Td <0024> Tj ET");
+
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            FontNormalizer.normalizeAll(doc);
+            try (PDDocument loaded = Loader.loadPDF(doc.saveBytes())) {
+                COSDictionary descriptor = (COSDictionary) cidDescendant(loaded)
+                        .getDictionaryObject(COSName.FONT_DESC);
+                COSStream cidSet = (COSStream) descriptor.getDictionaryObject(COSName.CID_SET);
+                assertNotNull(cidSet, "/CIDSet must survive normalization");
+                try (InputStream in = cidSet.createInputStream()) {
+                    assertArrayEquals(fullSet, in.readAllBytes(),
+                            "/CIDSet must not be narrowed to the drawn CIDs");
+                }
+            }
+        }
+    }
+
+    @Test
+    void normalizeAllSurvivesDeeplyNestedContentArrays() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        String content = "BT /F1 12 Tf 72 700 Td " + "[".repeat(200_000) + " TJ ET";
+        byte[] pdf = cidTrueTypePdf("LiberationSans", new byte[] {(byte) 0x80}, content);
+
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            FontNormalizer.normalizeAll(doc);
+            assertTrue(doc.saveBytes().length > 0, "document must still save");
+        }
+    }
+
+    @Test
     void normalizePageFindsFontsInsideFormXObjectAndAnnotationAppearance() throws Exception {
         assumeTrue(NativeRuntime.isFull(), "needs real native library");
         byte[] pdf = formXObjectFontPdf();
@@ -707,6 +743,13 @@ class FontNormalizerTest {
      */
     private static byte[] cidTrueTypePdf(String baseFont, boolean withCidSet)
             throws IOException {
+        return cidTrueTypePdf(baseFont, withCidSet ? new byte[] {0} : null,
+                "BT /F1 12 Tf 72 700 Td <0024> Tj ET");
+    }
+
+    /** Builds an Identity-H CIDFontType2 PDF with an optional /CIDSet and custom page content. */
+    private static byte[] cidTrueTypePdf(String baseFont, byte[] cidSetBytes, String content)
+            throws IOException {
         byte[] program = liberationSansBytes();
         try (PDDocument doc = new PDDocument()) {
             PDPage page = new PDPage(PDRectangle.LETTER);
@@ -726,10 +769,10 @@ class FontNormalizerTest {
                     .getCOSObject();
             fontFile.setInt(COSName.LENGTH1, program.length);
             descriptor.setItem(COSName.FONT_FILE2, fontFile);
-            if (withCidSet) {
-                COSStream stale = new PDStream(doc,
-                        new ByteArrayInputStream(new byte[] {0})).getCOSObject();
-                descriptor.setItem(COSName.CID_SET, stale);
+            if (cidSetBytes != null) {
+                COSStream cidSet = new PDStream(doc,
+                        new ByteArrayInputStream(cidSetBytes)).getCOSObject();
+                descriptor.setItem(COSName.CID_SET, cidSet);
             }
 
             COSDictionary cidSystemInfo = new COSDictionary();
@@ -759,8 +802,7 @@ class FontNormalizerTest {
             resources.setItem(COSName.FONT, fonts);
             page.setResources(new PDResources(resources));
             page.setContents(new PDStream(doc, new ByteArrayInputStream(
-                    "BT /F1 12 Tf 72 700 Td <0024> Tj ET"
-                            .getBytes(StandardCharsets.US_ASCII))));
+                    content.getBytes(StandardCharsets.US_ASCII))));
 
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             doc.save(out);
