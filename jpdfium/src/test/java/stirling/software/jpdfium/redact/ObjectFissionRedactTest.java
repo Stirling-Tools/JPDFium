@@ -153,7 +153,7 @@ class ObjectFissionRedactTest {
             assertNotNull(result.document());
             assertEquals(3, result.pagesProcessed());
             assertTrue(result.durationMs() >= 0);
-            int matches = result.pageResults().stream().mapToInt(pr -> pr.matchesFound()).sum();
+            int matches = result.pageResults().stream().mapToInt(RedactResult.PageResult::matchesFound).sum();
             assertTrue(matches > 0, "expected Hello matches, got " + matches);
             assertTrue(result.pageResults().stream().allMatch(pr -> pr.wordsSearched() == 1));
         } finally {

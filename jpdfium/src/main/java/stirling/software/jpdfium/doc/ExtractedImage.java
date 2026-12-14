@@ -34,7 +34,9 @@ public record ExtractedImage(
             if (rawBytes != null && rawBytes.length > 0) {
                 try {
                     return ImageCodecs.decodeImage(rawBytes);
-                } catch (IOException | RuntimeException _) {}
+                } catch (IOException | RuntimeException _) {
+                    // fall through to the 1x1 placeholder below
+                }
             }
             return new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
         }

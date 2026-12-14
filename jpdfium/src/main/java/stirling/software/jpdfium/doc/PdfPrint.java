@@ -158,10 +158,11 @@ public final class PdfPrint {
     private static PdfDocument createEmptyDoc() {
         // Use the same minimal PDF approach as PdfSplit
         byte[] minPdf = buildMinimalPdf();
-        PdfDocument doc = PdfDocument.open(minPdf);
-        byte[] bytes = doc.saveBytes();
-        doc.close();
-        doc = PdfDocument.open(bytes);
+        byte[] bytes;
+        try (PdfDocument doc = PdfDocument.open(minPdf)) {
+            bytes = doc.saveBytes();
+        }
+        PdfDocument doc = PdfDocument.open(bytes);
         PdfPageEditor.deletePage(doc.rawHandle(), 0);
         return doc;
     }

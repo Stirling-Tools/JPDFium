@@ -83,7 +83,7 @@ public final class PdfAnalytics {
                             fontUsage.merge(ch.fontName(), 1, Integer::sum);
                         }
                     }
-                } catch (Exception _) {}
+                } catch (Exception _) { /* best-effort analytics: skip this page */ }
 
                 // Page object stats
                 MemorySegment rawPage = page.rawHandleForRead();

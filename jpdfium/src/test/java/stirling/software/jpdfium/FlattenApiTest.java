@@ -8,6 +8,7 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.doc.AnnotationType;
@@ -218,7 +219,7 @@ class FlattenApiTest {
     void pageFlattenDefault() {
         try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF);
              PdfPage page = doc.page(0)) {
-            assertDoesNotThrow(() -> page.flatten());
+            assertDoesNotThrow((Executable) page::flatten);
         }
     }
 
@@ -256,7 +257,7 @@ class FlattenApiTest {
     @Test
     void docFlattenNoArgs() {
         try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
-            assertDoesNotThrow(() -> doc.flatten());
+            assertDoesNotThrow((Executable) doc::flatten);
         }
     }
 

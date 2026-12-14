@@ -203,6 +203,7 @@ public final class PdfSplit {
     }
 
     /** Reject a split that silently dropped pages (malformed page trees, qpdf skip). */
+    @SuppressWarnings("PMD.CloseResource")
     private static void requireCompleteSplit(List<PdfDocument> parts, List<int[]> ranges) {
         int expected = 0;
         for (int[] range : ranges) expected += range[1] - range[0] + 1;
@@ -225,9 +226,10 @@ public final class PdfSplit {
      * no cleaner and own native handles plus temp files, so dropping them on
      * the floor would leak both.
      */
+    @SuppressWarnings("PMD.CloseResource")
     private static void closeAll(List<PdfDocument> parts) {
         for (PdfDocument part : parts) {
-            try { part.close(); } catch (Exception _) {}
+            try { part.close(); } catch (Exception _) { /* best-effort close of split parts */ }
         }
         parts.clear();
     }
@@ -310,7 +312,7 @@ public final class PdfSplit {
                     }
                     candidate.close();
                 } catch (Exception _) {
-                    if (candidate != null) try { candidate.close(); } catch (Exception _) {}
+                    if (candidate != null) try { candidate.close(); } catch (Exception _) { /* best-effort close of rejected candidate */ }
                 }
             }
         }
@@ -404,7 +406,7 @@ public final class PdfSplit {
                     }
                     candidate.close();
                 } catch (Exception _) {
-                    if (candidate != null) try { candidate.close(); } catch (Exception _) {}
+                    if (candidate != null) try { candidate.close(); } catch (Exception _) { /* best-effort close of rejected candidate */ }
                 }
             }
         }
@@ -595,7 +597,9 @@ public final class PdfSplit {
         if (path != null) {
             try {
                 Files.deleteIfExists(path);
-            } catch (IOException _) {}
+            } catch (IOException _) {
+                // best-effort temp cleanup
+            }
         }
     }
 

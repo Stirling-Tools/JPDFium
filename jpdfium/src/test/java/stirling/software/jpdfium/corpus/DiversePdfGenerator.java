@@ -459,7 +459,7 @@ public final class DiversePdfGenerator {
 
     private static void addCircle(PDPageContentStream cs, float cx, float cy, float r)
             throws IOException {
-        float k = 0.5522847498f * r;
+        float k = 0.5522848f * r;
         cs.moveTo(cx + r, cy);
         cs.curveTo(cx + r, cy + k, cx + k, cy + r, cx, cy + r);
         cs.curveTo(cx - k, cy + r, cx - r, cy + k, cx - r, cy);

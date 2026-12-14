@@ -22,4 +22,4 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      - uses: gradle/actions/wrapper-validation@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/wrapper-validation@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0

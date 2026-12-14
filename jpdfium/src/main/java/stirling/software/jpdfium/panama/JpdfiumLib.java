@@ -591,6 +591,7 @@ public final class JpdfiumLib {
                         try {
                             Files.deleteIfExists(Path.of(absPath));
                         } catch (IOException ignored) {
+                            // best-effort delete of the oversized output
                         }
                         throw new JPDFiumException("save output " + size
                                 + " bytes exceeds limit " + maxBytes);
@@ -1645,10 +1646,11 @@ public final class JpdfiumLib {
     }
 
     /**
-     * @param verify round-trip-verify the document after this replacement. Batch
-     *               callers pass false per page and verify once via
-     *               {@link #docVerifyRoundtrip(long)} instead of paying a full
-     *               document save/reopen per page.
+     * Replaces a page with JPEG data, optionally verifying the document round-trip.
+     *
+     * @param verify round-trip-verify the document after this replacement. Batch callers pass
+     *     false per page and verify once via {@link #docVerifyRoundtrip(long)} instead of paying
+     *     a full document save/reopen per page.
      */
     public static void pageReplaceWithJpeg(long doc, int pageIndex, byte[] jpegData, float wPt,
                                            float hPt, boolean verify) {

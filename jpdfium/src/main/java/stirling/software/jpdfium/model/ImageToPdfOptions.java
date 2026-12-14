@@ -43,7 +43,6 @@ public final class ImageToPdfOptions {
             return switch (s) {
                 case "fillpage", "fill", "fill_page" -> FILL_PAGE;
                 case "fittoimage", "fit_to_image", "image", "original" -> FIT_TO_IMAGE;
-                case "maintainaspectratio", "maintain_aspect_ratio", "fitpage", "fit_page", "fit" -> FIT_PAGE;
                 default -> FIT_PAGE;
             };
         }

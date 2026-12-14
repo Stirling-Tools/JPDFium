@@ -199,8 +199,8 @@ int main() {
     // remove-then-reuse keeps probing intact.
     {
         HandleRegistry sat;
-        check(!sat.contains(reinterpret_cast<const void*>(1)),
-              "tombstone address never validates on empty table");
+        const void* tombstone = reinterpret_cast<const void*>(static_cast<uintptr_t>(1));
+        check(!sat.contains(tombstone), "tombstone address never validates on empty table");
         constexpr size_t kSlots = HandleRegistry::kSlots;
         std::vector<void*> fill(kSlots);
         for (size_t i = 0; i < kSlots; i++) {
@@ -210,14 +210,14 @@ int main() {
         auto* extra = new int64_t(-1);
         sat.add(extra);  // table full -> overflow path, must still validate
         check(sat.contains(extra), "overflow entry validates past full table");
-        check(!sat.contains(reinterpret_cast<const void*>(1)),
+        check(!sat.contains(tombstone),
               "tombstone still rejected with full table + tombstones absent");
         for (size_t i = 0; i < kSlots; i += 2) {
             sat.remove(fill[i]);
             delete reinterpret_cast<int64_t*>(fill[i]);
             fill[i] = nullptr;
         }
-        check(!sat.contains(reinterpret_cast<const void*>(1)),
+        check(!sat.contains(tombstone),
               "tombstone still rejected after removals create tombstones");
         int live = 0;
         for (size_t i = 1; i < kSlots; i += 2) {

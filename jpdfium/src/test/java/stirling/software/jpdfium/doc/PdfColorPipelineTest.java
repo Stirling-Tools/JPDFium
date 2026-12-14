@@ -92,12 +92,14 @@ class PdfColorPipelineTest {
      * stream regeneration.
      */
     private static byte[] cmykFormPdf() throws Exception {
-        byte[] formContent = ("0.1 0.2 0.3 0.4 k\n"
-                + "10 10 80 80 re f\n"
-                + "1 0 0 rg\n"
-                + "100 10 80 80 re f\n"
-                + "0.5 g\n"
-                + "10 100 80 80 re f\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] formContent = """
+                0.1 0.2 0.3 0.4 k
+                10 10 80 80 re f
+                1 0 0 rg
+                100 10 80 80 re f
+                0.5 g
+                10 100 80 80 re f
+                """.getBytes(StandardCharsets.US_ASCII);
         byte[] pageContent = "q\n/Fm0 Do\nQ\n".getBytes(StandardCharsets.US_ASCII);
         List<byte[]> objects = new ArrayList<>();
         objects.add("<< /Type /Catalog /Pages 2 0 R >>".getBytes(StandardCharsets.US_ASCII));

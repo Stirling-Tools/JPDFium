@@ -96,6 +96,7 @@ FILE* open_staging_sibling(const char* path, std::string& stagingOut) {
         stagingOut = staging_sibling(path);
         FILE* f = safe_fopen_write(stagingOut.c_str());
         if (f) return f;
+        // NOLINTNEXTLINE(clang-analyzer-unix.Errno)
         if (errno != EEXIST) return nullptr;
     }
     return nullptr;
@@ -327,6 +328,7 @@ int64_t jpdfium_abi_query(int32_t query) JPDFIUM_NOEXCEPT {
             return static_cast<int64_t>(sizeof(FS_MATRIX));
         case JPDFIUM_ABI_QUERY_FILEWRITE_SIZE:
             return static_cast<int64_t>(sizeof(FPDF_FILEWRITE));
+        // NOLINTNEXTLINE(bugprone-branch-clone)
         case JPDFIUM_ABI_QUERY_FILEWRITE_VERSION:
             // FPDF_FILEWRITE.version must be 1 per fpdf_save.h; the save path
             // sets it explicitly and the handshake pins the expected value.
@@ -861,6 +863,7 @@ void jpdfium_page_close(int64_t page) noexcept {
         }
     }
     PageHandleRegistry::instance().remove(pw);
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDelete)
     delete pw;
 }
 

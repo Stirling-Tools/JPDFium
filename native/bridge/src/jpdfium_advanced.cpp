@@ -46,6 +46,7 @@
 struct Pcre2Pattern8 {
     pcre2_code* code;
     pcre2_match_data* match_data;
+    bool utf8 = false;
 };
 
 int32_t jpdfium_pcre2_compile(const char* pattern, uint32_t flags, int64_t* handle) {
@@ -61,8 +62,9 @@ int32_t jpdfium_pcre2_compile(const char* pattern, uint32_t flags, int64_t* hand
 
         int errcode;
         PCRE2_SIZE erroffset;
-        pcre2_code* code = pcre2_compile((PCRE2_SPTR)pattern, PCRE2_ZERO_TERMINATED, pcre2_opts,
-                                         &errcode, &erroffset, nullptr);
+        pcre2_code* code =
+            pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern), PCRE2_ZERO_TERMINATED, pcre2_opts,
+                          &errcode, &erroffset, nullptr);
 
         if (!code) return JPDFIUM_ERR_INVALID;
 
@@ -72,6 +74,7 @@ int32_t jpdfium_pcre2_compile(const char* pattern, uint32_t flags, int64_t* hand
         auto* pw = new Pcre2Pattern8();
         pw->code = code;
         pw->match_data = pcre2_match_data_create_from_pattern(code, nullptr);
+        pw->utf8 = (flags & JPDFIUM_PCRE2_UTF) != 0;
 
         Pcre2HandleRegistry::instance().add(pw);
         *handle = reinterpret_cast<int64_t>(pw);
@@ -95,15 +98,16 @@ int32_t jpdfium_pcre2_match_all(int64_t pattern_handle, const char* text, char**
         PCRE2_SIZE offset = 0;
 
         while (offset < subject_len) {
-            int rc = pcre2_match(pw->code, (PCRE2_SPTR)text, subject_len, offset, 0, pw->match_data,
-                                 nullptr);
-            if (rc < 0) break;
+            int rc = pcre2_match(pw->code, reinterpret_cast<PCRE2_SPTR>(text), subject_len, offset,
+                                 0, pw->match_data, nullptr);
+            if (rc == PCRE2_ERROR_NOMATCH) break;
+            if (rc < 0) return JPDFIUM_ERR_NATIVE;  // limit/other error: never return partial as OK
 
             PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(pw->match_data);
             PCRE2_SIZE start = ovector[0];
             PCRE2_SIZE end = ovector[1];
 
-            if (!first) json += ",";
+            if (!first) json += ',';
             first = false;
 
             std::string match_text(text + start, end - start);
@@ -131,15 +135,27 @@ int32_t jpdfium_pcre2_match_all(int64_t pattern_handle, const char* text, char**
                 }
             }
 
-            char buf[256];
-            snprintf(buf, sizeof(buf), "{\"start\":%zu,\"end\":%zu,\"match\":\"%s\"}",
-                     (size_t)start, (size_t)end, escaped.c_str());
-            json += buf;
+            json += "{\"start\":" + std::to_string(static_cast<size_t>(start)) +
+                    ",\"end\":" + std::to_string(static_cast<size_t>(end)) + ",\"match\":\"" +
+                    escaped + "\"}";
 
-            offset = (end > start) ? end : end + 1;  // advance past zero-length matches
+            if (end > start) {
+                offset = end;
+            } else if (pw->utf8 && end < subject_len) {
+                // Zero-length match in UTF mode: advance one full code
+                // point so the next search starts on a character boundary.
+                // Byte+1 can land inside a multibyte character, which
+                // PCRE2 rejects with PCRE2_ERROR_BADUTFOFFSET.
+                const auto lead = static_cast<unsigned char>(text[end]);
+                const PCRE2_SIZE chrLen = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+                offset = end + chrLen;
+                if (offset > subject_len) offset = subject_len;
+            } else {
+                offset = end + 1;  // advance past zero-length matches
+            }
         }
 
-        json += "]";
+        json += ']';
         *json_result = strdup(json.c_str());
         return JPDFIUM_OK;
 
@@ -273,7 +289,7 @@ struct FlashTextProcessor {
             }
 
             if (found) {
-                if (!first) result += ",";
+                if (!first) result += ',';
                 first = false;
                 char buf[512];
                 snprintf(buf, sizeof(buf),
@@ -286,7 +302,7 @@ struct FlashTextProcessor {
             }
         }
 
-        result += "]";
+        result += ']';
         return result;
     }
 };
@@ -296,9 +312,9 @@ struct FlashTextProcessor {
 int32_t jpdfium_flashtext_create(int64_t* handle) {
     try {
         if (!handle) return JPDFIUM_ERR_INVALID;
-        auto* ft = new FlashTextProcessor();
-        FlashTextHandleRegistry::instance().add(ft);
-        *handle = reinterpret_cast<int64_t>(ft);
+        auto ftOwner = std::make_unique<FlashTextProcessor>();
+        FlashTextHandleRegistry::instance().add(ftOwner.get());
+        *handle = reinterpret_cast<int64_t>(ftOwner.release());
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -372,6 +388,7 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
     auto* ft = reinterpret_cast<FlashTextProcessor*>(handle);
     if (!ft || !FlashTextHandleRegistry::instance().contains(ft)) return;
     FlashTextHandleRegistry::instance().remove(ft);
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDelete)
     delete ft;
 }
 
@@ -595,14 +612,14 @@ int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const cha
         std::string out = "[";
         char entry[128];
         for (unsigned int i = 0; i < count; ++i) {
-            if (i) out += ",";
+            if (i) out += ',';
             snprintf(entry, sizeof(entry),
                      "{\"g\":%u,\"ax\":%d,\"ay\":%d,\"dx\":%d,\"dy\":%d,\"cluster\":%u}",
                      infos[i].codepoint, pos[i].x_advance, pos[i].y_advance, pos[i].x_offset,
                      pos[i].y_offset, infos[i].cluster);
             out += entry;
         }
-        out += "]";
+        out += ']';
         hb_buffer_destroy(buf);
         hb_font_destroy(font);
         *json = strdup(out.c_str());
@@ -854,7 +871,7 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 // output would pass kMaxInMemorySaveBytes, JPDFIUM_ERR_IO for any other failure.
 static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t>* buf;
+        std::vector<uint8_t>* buf = nullptr;
         bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
@@ -917,6 +934,7 @@ struct TempPdfFile {
     std::string path;
     bool keep = false;
     bool owns = false;
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     ~TempPdfFile() {
         if (keep || !owns || path.empty()) return;
         std::error_code ec;
@@ -1303,9 +1321,7 @@ int32_t jpdfium_strip_fonts(int64_t doc, int32_t* fonts_removed) {
         int count = 0;
         std::set<int> processed;  // object IDs of shared resource dicts already stripped
 
-        // NOLINTNEXTLINE(performance-for-range-copy) - copy is intentional; hasKey/getKey are
-        // non-const in libqpdf on Ubuntu 24.04 (qpdf < 11.9 in apt)
-        for (auto page : pdf.getAllPages()) {
+        for (const auto& page : pdf.getAllPages()) {
             if (!page.hasKey("/Resources")) continue;
             QPDFObjectHandle resources = page.getKey("/Resources");
             if (!resources.isDictionary()) continue;
@@ -1355,10 +1371,10 @@ int32_t jpdfium_strip_fonts(int64_t, int32_t* fonts_removed) {
 
 namespace {
 
-constexpr size_t kMaxXmpRedactBytes = 8 * 1024 * 1024;
+constexpr size_t kMaxXmpRedactBytes = 8ull * 1024 * 1024;
 // replaceStreamData retains every replacement until qpdf writes the final
 // output. Bound the sum across all metadata streams, not just one packet.
-constexpr size_t kMaxXmpReplacementBytes = 64 * 1024 * 1024;
+constexpr size_t kMaxXmpReplacementBytes = 64ull * 1024 * 1024;
 constexpr int kMaxXmpRedactDepth = 256;
 
 // Bound decoded metadata while qpdf streams it. getStreamData(qpdf_dl_all)
@@ -1460,6 +1476,7 @@ bool IsStructuralRdfAttribute(pugi::xml_attribute attr, const NamespaceMap& name
 class NamespaceScope {
    public:
     explicit NamespaceScope(NamespaceMap& bindings) : bindings_(bindings) {}
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     ~NamespaceScope() {
         for (auto it = saved_.rbegin(); it != saved_.rend(); ++it) {
             if (it->hadPrevious)
@@ -1478,7 +1495,7 @@ class NamespaceScope {
    private:
     struct Saved {
         std::string prefix;
-        bool hadPrevious;
+        bool hadPrevious = false;
         std::string previous;
     };
     NamespaceMap& bindings_;
@@ -1620,7 +1637,7 @@ static int32_t xmp_redact_file_impl(const std::string& inputPath, const char** p
         // Catalog and page dictionaries may each carry /Metadata; a shared
         // stream must be rewritten once and every referencing key updated.
         std::map<QPDFObjGen, std::vector<QPDFObjectHandle>> metadataOwners;
-        auto collectMetadata = [&](QPDFObjectHandle owner) {
+        auto collectMetadata = [&](const QPDFObjectHandle& owner) {
             // QPDFObjectHandle::isDictionary() is false for streams even though
             // a stream carries a dictionary. Inspect the dictionary view so
             // /Metadata on image, form, embedded-file and ICC streams is not
@@ -1638,7 +1655,7 @@ static int32_t xmp_redact_file_impl(const std::string& inputPath, const char** p
         collectMetadata(pdf.getTrailer());
         std::set<QPDFObjGen> seenForms;
         std::function<void(QPDFObjectHandle, int)> collectFormMetadata =
-            [&](QPDFObjectHandle resources, int depth) {
+            [&](const QPDFObjectHandle& resources, int depth) {
                 if (!resources.isDictionary() || depth > 32) return;
                 QPDFObjectHandle xobjects = resources.getKey("/XObject");
                 if (!xobjects.isDictionary()) return;
@@ -1652,18 +1669,18 @@ static int32_t xmp_redact_file_impl(const std::string& inputPath, const char** p
                     collectFormMetadata(form.getDict().getKey("/Resources"), depth + 1);
                 }
             };
-        for (QPDFObjectHandle page : pdf.getAllPages()) {
+        for (const QPDFObjectHandle& page : pdf.getAllPages()) {
             collectMetadata(page);
             collectFormMetadata(page.getKey("/Resources"), 0);
         }
         // Metadata can also hang off annotations, embedded files, structure
         // elements and other indirect objects. Walk every indirect dictionary
         // so a crafted packet cannot bypass redaction.
-        for (QPDFObjectHandle object : pdf.getAllObjects()) {
+        for (const QPDFObjectHandle& object : pdf.getAllObjects()) {
             if (object.isDictionary() || object.isStream()) collectMetadata(object);
         }
 
-        auto ownerDict = [](QPDFObjectHandle owner) {
+        auto ownerDict = [](const QPDFObjectHandle& owner) {
             return owner.isStream() ? owner.getDict() : owner;
         };
         size_t retainedReplacements = 0;
@@ -1723,7 +1740,7 @@ static int32_t xmp_redact_file_impl(const std::string& inputPath, const char** p
         // A matched string may be indirect and referenced from other
         // dictionaries. Blank every matching string value, not just the
         // /Info key that happened to be visited first.
-        for (QPDFObjectHandle object : pdf.getAllObjects()) {
+        for (const QPDFObjectHandle& object : pdf.getAllObjects()) {
             QPDFObjectHandle dict = object.isStream() ? object.getDict() : object;
             if (!dict.isDictionary()) continue;
             for (const std::string& key : dict.getKeys()) {
@@ -1917,8 +1934,9 @@ int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
         int32_t start = bi->first();
         int32_t end = bi->next();
 
+        // NOLINTNEXTLINE(bugprone-infinite-loop)
         while (end != icu::BreakIterator::DONE) {
-            if (!first) json += ",";
+            if (!first) json += ',';
             first = false;
 
             icu::UnicodeString segment;
@@ -1959,7 +1977,7 @@ int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
             end = bi->next();
         }
 
-        json += "]";
+        json += ']';
         *json_result = strdup(json.c_str());
         return JPDFIUM_OK;
 

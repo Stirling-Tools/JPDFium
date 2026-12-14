@@ -37,7 +37,6 @@ public final class RepairLib {
     private static final int REPAIR_CLEAN = 0;
     private static final int REPAIR_FIXED = 1;
     private static final int REPAIR_PARTIAL = 2;
-    private static final int REPAIR_FAILED = -1;
     private static final int ERR_NATIVE = -99;
 
     /** File-backed repair entry point; {@code null} on natives without it. */

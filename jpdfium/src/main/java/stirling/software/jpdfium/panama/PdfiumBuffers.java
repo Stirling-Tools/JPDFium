@@ -72,6 +72,8 @@ public final class PdfiumBuffers {
      * <p>Ordering: validate dimensions → checked pixel count → pixel budget →
      * checked stride → checked byte size → byte budget → allocate.
      */
+    // The arena moves into the returned buffer, which closes it.
+    @SuppressWarnings("MustBeClosedChecker")
     public static SharedRenderBuffer allocateRenderBuffer(int width, int height) {
         if (width <= 0 || height <= 0) {
             throw new IllegalArgumentException("width and height must be > 0");
@@ -162,6 +164,7 @@ public final class PdfiumBuffers {
      * close session → arena reclaimed.
      */
     public static final class SharedRenderBuffer implements AutoCloseable {
+        @SuppressWarnings("UnusedVariable") // retention only: keeps the arena alive with the buffer
         private final Arena arena;
         private final MemorySegment pixels;
         private final int width;

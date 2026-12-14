@@ -51,7 +51,7 @@ struct TextFragment {
     std::vector<uint16_t> utf16;            // UTF-16LE null-terminated text (original codepoints)
     std::vector<uint16_t> utf16Ligated;     // origin-sharing pairs recombined into U+FB00-FB06
     std::vector<uint16_t> utf16Decomposed;  // ligature-decomposed variant (empty if identical)
-    FS_MATRIX matrix;    // page space: linear part from FPDFText_GetMatrix (includes
+    FS_MATRIX matrix{};  // page space: linear part from FPDFText_GetMatrix (includes
                          // rotation, Tz and the form chain), e/f from FPDFText_GetCharOrigin
     float fontSize = 0;  // font size of the first surviving char
     bool unicodeUnreliable = false;  // any char in the run has a broken ToUnicode mapping
@@ -506,8 +506,9 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                 }
                 if (lig) {
                     ligated.replace(li, n, 1, lig);
-                    runIdx.erase(runIdx.begin() + li, runIdx.begin() + li + n);
-                    runIdx.insert(runIdx.begin() + li, ri);
+                    runIdx.erase(runIdx.begin() + static_cast<std::ptrdiff_t>(li),
+                                 runIdx.begin() + static_cast<std::ptrdiff_t>(li + n));
+                    runIdx.insert(runIdx.begin() + static_cast<std::ptrdiff_t>(li), ri);
                 } else {
                     li++;
                 }
@@ -709,7 +710,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                     if (computeDeviations(currentRun, devs) && devs.size() >= 2) {
                         double sum = 0;
                         for (double d : devs) sum += d;
-                        double mean = sum / devs.size();
+                        double mean = sum / static_cast<double>(devs.size());
                         // 0.25pt: above matrix-chain noise, below any real TJ
                         // adjustment (TJ numbers are integer /1000 em - at 12pt
                         // even -25 units = 0.3pt).
@@ -1249,6 +1250,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         }
         // A promoted image can only sit before or after the whole top form, so
         // it must be the first or last painted content of its form chain.
+        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
         for (FPDF_PAGEOBJECT cand : promotionCandidates) {
             auto cit = objPtrToIndex.find(reinterpret_cast<uintptr_t>(cand));
             if (cit == objPtrToIndex.end()) continue;
@@ -1811,6 +1813,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
             bool promotedFromForm = false;
             if (plan.parentForm) {
                 auto pit = objPtrToIndex.find(reinterpret_cast<uintptr_t>(plan.originalObj));
+                // NOLINTBEGIN(bugprone-branch-clone)
                 if (pit == objPtrToIndex.end()) {
                     canEdit = false;
                 } else {
@@ -1824,6 +1827,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                         promotedFromForm = true;
                     }
                 }
+                // NOLINTEND(bugprone-branch-clone)
             }
             if (canEdit) {
                 bool mutated = false;
@@ -2016,6 +2020,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     // Shallowest first: page-level objects (depth 0) before form children;
     // tie-break by global index so destruction order (and thus output bytes)
     // is deterministic across runs.
+    // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
     std::sort(destroyList.begin(), destroyList.end(), [&](FPDF_PAGEOBJECT a, FPDF_PAGEOBJECT b) {
         auto ia = objPtrToIndex.find(reinterpret_cast<uintptr_t>(a));
         auto ib = objPtrToIndex.find(reinterpret_cast<uintptr_t>(b));

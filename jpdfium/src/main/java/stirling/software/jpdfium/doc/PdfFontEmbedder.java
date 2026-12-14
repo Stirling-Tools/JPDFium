@@ -67,6 +67,9 @@ import stirling.software.jpdfium.panama.QpdfLib;
  */
 public final class PdfFontEmbedder {
 
+    private static final Pattern PATTERN = Pattern.compile(".*\\.(ttf|otf|ttc|otc|pfb|pfa|t1)");
+    private static final Pattern REGEX = Pattern.compile("^/");
+
     /**
      * The rewritten document, the fonts embedded into it, and the fonts in use that are still
      * not embedded, as {@link PdfFontAuditor} reports them on the output.
@@ -209,10 +212,9 @@ public final class PdfFontEmbedder {
         Map<String, byte[]> originals = new HashMap<>();
         for (var entry : fonts.entrySet()) {
             String rawName = entry.getKey();
-            String name = rawName == null ? "" : rawName.trim().replaceFirst("^/", "");
+            String name = rawName == null ? "" : REGEX.matcher(rawName.trim()).replaceFirst("");
             byte[] data = entry.getValue();
-            if (name.isBlank() || (rawName != null && rawName.indexOf('\0') >= 0)
-                    || data == null || data.length == 0) {
+            if (rawName == null || name.isBlank() || rawName.indexOf('\0') >= 0 || data == null || data.length == 0) {
                 throw new IllegalArgumentException("font name and data must not be empty");
             }
             byte[] previous = originals.putIfAbsent(name, data);
@@ -277,7 +279,8 @@ public final class PdfFontEmbedder {
                 continue;
             }
             byte[] data = programs.get(face);
-            if (data == null) programs.put(face, data = program(face));
+            if (data == null) data = program(face);
+            programs.put(face, data);
             found.put(name, data);
             statuses.add(new FontStatus(name, source(face), face.fsType(), true, "embedded"));
         }
@@ -353,6 +356,7 @@ public final class PdfFontEmbedder {
                         "embedding restricted by fsType " + restricted.fsType());
     }
 
+    @SuppressWarnings("ReferenceEquality") // bundled pack identity is the cache key
     private static Map<String, Face> indexFor(Path... fontDirs) {
         // Empty selects the default index so bundled faces win over system fonts.
         List<Path> dirs = fontDirs.length == 0 ? List.of() : List.of(fontDirs);
@@ -403,7 +407,8 @@ public final class PdfFontEmbedder {
             Face face = resolve(index, name);
             if (face == null) continue;
             byte[] data = programs.get(face);
-            if (data == null) programs.put(face, data = program(face));
+            if (data == null) data = program(face);
+            programs.put(face, data);
             found.put(name, data);
         }
         return found;
@@ -598,7 +603,7 @@ public final class PdfFontEmbedder {
                                 if ((attrs.isRegularFile()
                                                 || (attrs.isSymbolicLink()
                                                     && Files.isRegularFile(file)))
-                                        && name.matches(".*\\.(ttf|otf|ttc|otc|pfb|pfa|t1)")) {
+                                        && PATTERN.matcher(name).matches()) {
                                     files.add(file);
                                 }
                                 return FileVisitResult.CONTINUE;
@@ -610,6 +615,7 @@ public final class PdfFontEmbedder {
                             }
                         });
             } catch (IOException | RuntimeException ignored) {
+                // unreadable dirs skipped; bundled faces still indexed
             }
             for (Path file : files.stream().sorted().toList()) indexFile(file, index);
         }
@@ -622,7 +628,7 @@ public final class PdfFontEmbedder {
 
     /** Parses a manifest line, or returns null for a blank, comment or incomplete line. */
     static ManifestRow parseManifestRow(String line) {
-        if (line.isBlank() || line.startsWith("#")) return null;
+        if (line.isBlank() || (!line.isEmpty() && line.charAt(0) == '#')) return null;
         String[] columns = line.split("\t", 3);
         if (columns.length < 2) return null;
         String resource = columns[0].trim();
@@ -661,7 +667,7 @@ public final class PdfFontEmbedder {
     private record OpenedResource(InputStream stream, ClassLoader loader) {}
 
     private static OpenedResource findBundledResource(String name, ClassLoader preferred) {
-        String path = name.startsWith("/") ? name.substring(1) : name;
+        String path = !name.isEmpty() && name.charAt(0) == '/' ? name.substring(1) : name;
         Set<ClassLoader> loaders = new LinkedHashSet<>();
         if (preferred != null) loaders.add(preferred);
         loaders.addAll(Arrays.asList(
@@ -762,6 +768,7 @@ public final class PdfFontEmbedder {
                 }
             }
         } catch (IOException | RuntimeException ignored) {
+            // merge failures skip this candidate; the rest of the index stands
         }
     }
 
@@ -854,7 +861,7 @@ public final class PdfFontEmbedder {
                         ? face
                         : new Face(
                                 face.path(),
-                                face.resource(),
+                    null,
                                 face.offset(),
                                 size,
                                 mtime,

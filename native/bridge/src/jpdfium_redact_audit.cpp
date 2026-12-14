@@ -581,15 +581,13 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
         // straddling images need pixel erase, paths need clipping, and forms
         // need recursive descent. For fully inside/outside text, EPDF
         // redaction provides pristine font preservation.
-        bool requiresFission = false;
         bool hasForms = false;
-        for (int i = 0; i < fastObjCount && !requiresFission; ++i) {
+        for (int i = 0; i < fastObjCount; ++i) {
             FPDF_PAGEOBJECT obj = FPDFPage_GetObject(pw->page, i);
             if (!obj) continue;
             int type = FPDFPageObj_GetType(obj);
             if (type == FPDF_PAGEOBJ_FORM) {
                 hasForms = true;
-                requiresFission = true;
                 break;
             }
             if (type == FPDF_PAGEOBJ_IMAGE || type == FPDF_PAGEOBJ_PATH) {
@@ -600,7 +598,6 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
                     bool overlaps = rectsOverlap(ol, ob, or_, ot, kL, kB, kR, kT);
                     bool fullyInside = isFullyContained(ol, ob, or_, ot, kL, kB, kR, kT);
                     if (overlaps && !fullyInside) {
-                        requiresFission = true;
                         break;
                     }
                 }
