@@ -46,7 +46,7 @@ class PdfxNonconformance : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-enum class Level { X1a, X3, X4, X6 };
+enum class Level : std::uint8_t { X1a, X3, X4, X6 };
 
 bool ForbidsTransparency(Level level) {
     return level == Level::X1a || level == Level::X3;
@@ -56,7 +56,7 @@ bool ForbidsDeviceIndependent(Level level) {
     return level == Level::X1a;
 }
 
-enum class Kind { Keep, Rgb, Lab, AsGray, AsCmyk };
+enum class Kind : std::uint8_t { Keep, Rgb, Lab, AsGray, AsCmyk };
 
 struct ColourSpaceInfo {
     Kind kind = Kind::Keep;
@@ -188,34 +188,36 @@ class Converter {
         std::map<std::string, ColourSpaceInfo> spaces;
     };
 
-    ColourSpaceInfo Classify(QPDFObjectHandle cs, int depth = 0);
-    ColourSpaceInfo ClassifyArray(QPDFObjectHandle cs, int depth);
-    ColourSpaceInfo ClassifyIndexed(QPDFObjectHandle cs, int depth);
-    ColourSpaceInfo ClassifySpecial(const std::string& family, QPDFObjectHandle cs, int depth);
-    ColourSpaceInfo ClassifyPattern(QPDFObjectHandle cs, int depth);
-    bool ConvertFunction(QPDFObjectHandle fn, int inputs, Kind kind, const ColourSpaceInfo& base,
-                         int depth = 0);
+    ColourSpaceInfo Classify(const QPDFObjectHandle& cs, int depth = 0);
+    ColourSpaceInfo ClassifyArray(const QPDFObjectHandle& cs, int depth);
+    ColourSpaceInfo ClassifyIndexed(const QPDFObjectHandle& cs, int depth);
+    ColourSpaceInfo ClassifySpecial(const std::string& family, const QPDFObjectHandle& cs,
+                                    int depth);
+    ColourSpaceInfo ClassifyPattern(const QPDFObjectHandle& cs, int depth);
+    bool ConvertFunction(const QPDFObjectHandle& fn, int inputs, Kind kind,
+                         const ColourSpaceInfo& base, int depth = 0);
     bool ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpaceInfo& base);
     bool ConvertPostScript(QPDFObjectHandle fn, Kind kind);
     std::vector<double> ConvertComponents(const ColourSpaceInfo& cs, const std::vector<double>& in,
                                           bool vector);
-    Resources PrepareResources(QPDFObjectHandle resources);
-    void ProcessContentHolder(QPDFObjectHandle stream, QPDFObjectHandle inherited, int depth);
+    Resources PrepareResources(const QPDFObjectHandle& resources);
+    void ProcessContentHolder(QPDFObjectHandle stream, const QPDFObjectHandle& inherited,
+                              int depth);
     void ProcessResources(Resources& res, int depth);
     std::string FilterContent(const std::string& content, Resources& res, bool* changed,
                               bool* sets_font = nullptr);
-    void ConvertImage(QPDFObjectHandle image);
-    bool ConvertImagePixels(QPDFObjectHandle image, const ColourSpaceInfo& cs);
+    void ConvertImage(const QPDFObjectHandle& image);
+    bool ConvertImagePixels(const QPDFObjectHandle& image, const ColourSpaceInfo& cs);
     std::vector<uint8_t> RasterToCmyk(const Raster& raster, const ColourSpaceInfo& cs);
-    QPDFObjectHandle ColourKeyToStencil(const Raster& raster, QPDFObjectHandle mask);
-    void ConvertMatte(QPDFObjectHandle smask, const ColourSpaceInfo& cs);
+    QPDFObjectHandle ColourKeyToStencil(const Raster& raster, const QPDFObjectHandle& mask);
+    void ConvertMatte(const QPDFObjectHandle& smask, const ColourSpaceInfo& cs);
     void StoreCmyk(QPDFObjectHandle image, const std::vector<uint8_t>& cmyk, int64_t width,
                    int64_t height, bool as_jpeg);
     std::shared_ptr<Buffer> DecodeImage(QPDFObjectHandle image, bool was_dct);
-    void ConvertGroup(QPDFObjectHandle holder);
-    bool AuditResources(QPDFObjectHandle resources, std::set<QPDFObjGen>* seen, std::string* why,
-                        int depth);
-    void RemoveTransparencyGroups(QPDFObjectHandle resources, std::set<QPDFObjGen>* seen,
+    void ConvertGroup(const QPDFObjectHandle& holder);
+    bool AuditResources(const QPDFObjectHandle& resources, std::set<QPDFObjGen>* seen,
+                        std::string* why, int depth);
+    void RemoveTransparencyGroups(const QPDFObjectHandle& resources, std::set<QPDFObjGen>* seen,
                                   int depth);
 
     QPDF& pdf_;
@@ -237,7 +239,7 @@ class Converter {
     friend class ColourFilter;
 };
 
-std::string Name(QPDFObjectHandle h) {
+std::string Name(const QPDFObjectHandle& h) {
     return h.isName() ? h.getName() : std::string();
 }
 
@@ -248,7 +250,7 @@ ColourSpaceInfo Replaced(Kind kind, const char* device) {
     return info;
 }
 
-void ReadLabParameters(QPDFObjectHandle cs, ColourSpaceInfo* info) {
+void ReadLabParameters(const QPDFObjectHandle& cs, ColourSpaceInfo* info) {
     if (cs.getArrayNItems() < 2 || !cs.getArrayItem(1).isDictionary()) return;
     QPDFObjectHandle d = cs.getArrayItem(1);
     QPDFObjectHandle wp = d.getKey("/WhitePoint");
@@ -262,7 +264,7 @@ void ReadLabParameters(QPDFObjectHandle cs, ColourSpaceInfo* info) {
     }
 }
 
-ColourSpaceInfo ClassifyDeviceIndependent(const std::string& family, QPDFObjectHandle cs) {
+ColourSpaceInfo ClassifyDeviceIndependent(const std::string& family, const QPDFObjectHandle& cs) {
     if (family == "/ICCBased" && cs.getArrayNItems() > 1) {
         QPDFObjectHandle stream = cs.getArrayItem(1);
         const int n = stream.isStream() && stream.getDict().getKey("/N").isInteger()
@@ -290,7 +292,7 @@ std::string IndexedLookupBytes(QPDFObjectHandle lookup) {
     return std::string(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
 }
 
-ColourSpaceInfo Converter::ClassifyIndexed(QPDFObjectHandle cs, int depth) {
+ColourSpaceInfo Converter::ClassifyIndexed(const QPDFObjectHandle& cs, int depth) {
     ColourSpaceInfo info;
     ColourSpaceInfo base = Classify(cs.getArrayItem(1), depth + 1);
     if (base.kind == Kind::Keep) return info;
@@ -301,7 +303,7 @@ ColourSpaceInfo Converter::ClassifyIndexed(QPDFObjectHandle cs, int depth) {
     QPDFObjectHandle lookup = cs.getArrayItem(3);
     if (base.kind != Kind::Rgb && base.kind != Kind::Lab) {
         out.appendItem(lookup);
-        info.replacement = out;
+        info.replacement = std::move(out);
         ++spaces_;
         return info;
     }
@@ -325,12 +327,12 @@ ColourSpaceInfo Converter::ClassifyIndexed(QPDFObjectHandle cs, int depth) {
         }
     }
     out.appendItem(QPDFObjectHandle::newString(converted));
-    info.replacement = out;
+    info.replacement = std::move(out);
     ++spaces_;
     return info;
 }
 
-ColourSpaceInfo Converter::ClassifySpecial(const std::string& family, QPDFObjectHandle cs,
+ColourSpaceInfo Converter::ClassifySpecial(const std::string& family, const QPDFObjectHandle& cs,
                                            int depth) {
     ColourSpaceInfo info;
     const int alt_index = 2;
@@ -348,12 +350,12 @@ ColourSpaceInfo Converter::ClassifySpecial(const std::string& family, QPDFObject
     for (int i = 0; i < cs.getArrayNItems(); ++i) {
         out.appendItem(i == alt_index ? alt.replacement : cs.getArrayItem(i));
     }
-    info.replacement = out;
+    info.replacement = std::move(out);
     ++spaces_;
     return info;
 }
 
-ColourSpaceInfo Converter::ClassifyPattern(QPDFObjectHandle cs, int depth) {
+ColourSpaceInfo Converter::ClassifyPattern(const QPDFObjectHandle& cs, int depth) {
     ColourSpaceInfo info;
     info.is_pattern = true;
     if (cs.getArrayNItems() < 2) return info;
@@ -363,13 +365,13 @@ ColourSpaceInfo Converter::ClassifyPattern(QPDFObjectHandle cs, int depth) {
     QPDFObjectHandle out = QPDFObjectHandle::newArray();
     out.appendItem(QPDFObjectHandle::newName("/Pattern"));
     out.appendItem(base.replacement);
-    info.replacement = out;
+    info.replacement = std::move(out);
     std::copy(std::begin(base.white), std::end(base.white), std::begin(info.white));
     std::copy(std::begin(base.range), std::end(base.range), std::begin(info.range));
     return info;
 }
 
-ColourSpaceInfo Converter::ClassifyArray(QPDFObjectHandle cs, int depth) {
+ColourSpaceInfo Converter::ClassifyArray(const QPDFObjectHandle& cs, int depth) {
     const std::string family = Name(cs.getArrayItem(0));
     if (family == "/DeviceRGB" || family == "/RGB") return Replaced(Kind::Rgb, "/DeviceCMYK");
     if (family == "/Indexed" && cs.getArrayNItems() == 4) return ClassifyIndexed(cs, depth);
@@ -382,7 +384,7 @@ ColourSpaceInfo Converter::ClassifyArray(QPDFObjectHandle cs, int depth) {
     return {};
 }
 
-ColourSpaceInfo Converter::Classify(QPDFObjectHandle cs, int depth) {
+ColourSpaceInfo Converter::Classify(const QPDFObjectHandle& cs, int depth) {
     if (depth > 16 || cs.isNull()) return {};
     if (cs.isName()) {
         const std::string n = cs.getName();
@@ -455,7 +457,10 @@ bool Converter::ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpace
         for (int c = 0; c < 3; ++c) {
             const size_t at = (static_cast<size_t>(s) * 3 + c) * bytes_per;
             const double raw = bits == 8 ? p[at] : (p[at] << 8 | p[at + 1]);
-            in[c] = decode[c * 2] + raw / max * (decode[c * 2 + 1] - decode[c * 2]);
+            in[c] =
+                decode[static_cast<size_t>(c) * 2] +
+                raw / max *
+                    (decode[static_cast<size_t>(c) * 2 + 1] - decode[static_cast<size_t>(c) * 2]);
         }
         ColourSpaceInfo cs = base;
         cs.kind = kind;
@@ -499,7 +504,7 @@ bool Converter::ConvertPostScript(QPDFObjectHandle fn, Kind kind) {
     return true;
 }
 
-bool Converter::ConvertFunction(QPDFObjectHandle fn, int inputs, Kind kind,
+bool Converter::ConvertFunction(const QPDFObjectHandle& fn, int inputs, Kind kind,
                                 const ColourSpaceInfo& base, int depth) {
     if (depth > 8) return false;
     if (fn.isArray()) return false;
@@ -524,6 +529,7 @@ bool Converter::ConvertFunction(QPDFObjectHandle fn, int inputs, Kind kind,
             cs.kind = kind;
             for (QPDFObjectHandle* endpoint : {&c0, &c1}) {
                 std::vector<double> in;
+                in.reserve(3);
                 for (int i = 0; i < 3; ++i)
                     in.push_back(endpoint->getArrayItem(i).getNumericValue());
                 std::vector<double> cmyk = ConvertComponents(cs, in, false);
@@ -556,7 +562,7 @@ bool Converter::ConvertFunction(QPDFObjectHandle fn, int inputs, Kind kind,
     return ok;
 }
 
-Converter::Resources Converter::PrepareResources(QPDFObjectHandle resources) {
+Converter::Resources Converter::PrepareResources(const QPDFObjectHandle& resources) {
     Resources res;
     res.dict = resources;
     if (!resources.isDictionary()) return res;
@@ -704,7 +710,7 @@ class ColourFilter : public QPDFObjectHandle::TokenFilter {
     }
 
     void Operator(QPDFTokenizer::Token const& token) {
-        const std::string op = token.getValue();
+        const std::string& op = token.getValue();
         if (op == "Tf") sets_font_ = true;
         State& state = stack_.back();
         if (op == "q") {
@@ -727,7 +733,7 @@ class ColourFilter : public QPDFObjectHandle::TokenFilter {
             if (ok && v.size() == 3) {
                 Emit(owner_.ConvertComponents(rgb, v, true), "", op == "rg" ? "k" : "K");
                 ColourSpaceInfo device;
-                (op == "rg" ? state.fill : state.stroke) = device;
+                (op == "rg" ? state.fill : state.stroke) = std::move(device);
                 return;
             }
         } else if (op == "cs" || op == "CS") {
@@ -735,7 +741,7 @@ class ColourFilter : public QPDFObjectHandle::TokenFilter {
             std::string name;
             Numbers(&ok, &name);
             ColourSpaceInfo info = Resolve(name);
-            (op == "cs" ? state.fill : state.stroke) = info;
+            (op == "cs" ? state.fill : state.stroke) = std::move(info);
             if (ok && (name == "/DeviceRGB")) {
                 write(" /DeviceCMYK " + op + " ");
                 operands_.clear();
@@ -757,7 +763,7 @@ class ColourFilter : public QPDFObjectHandle::TokenFilter {
             }
         } else if (op == "g" || op == "G" || op == "k" || op == "K") {
             ColourSpaceInfo device;
-            (op == "g" || op == "k" ? state.fill : state.stroke) = device;
+            (op == "g" || op == "k" ? state.fill : state.stroke) = std::move(device);
         }
         FlushOperands();
         writeToken(token);
@@ -881,6 +887,7 @@ void ColourFilter::FlushInline() {
                 owner_.images_++;
                 return;
             }
+            // NOLINTNEXTLINE(bugprone-empty-catch)
         } catch (std::exception&) {
         }
         owner_.images_skipped_++;
@@ -901,7 +908,7 @@ std::string Converter::FilterContent(const std::string& content, Resources& res,
     return out;
 }
 
-void Converter::ConvertGroup(QPDFObjectHandle holder) {
+void Converter::ConvertGroup(const QPDFObjectHandle& holder) {
     QPDFObjectHandle dict = holder.isStream() ? holder.getDict() : holder;
     QPDFObjectHandle group = dict.getKey("/Group");
     if (!group.isDictionary()) return;
@@ -911,7 +918,7 @@ void Converter::ConvertGroup(QPDFObjectHandle holder) {
     }
 }
 
-void Converter::ConvertImage(QPDFObjectHandle image) {
+void Converter::ConvertImage(const QPDFObjectHandle& image) {
     if (!image.isStream()) return;
     if (image.isIndirect() && !done_images_.insert(image.getObjGen()).second) return;
     QPDFObjectHandle dict = image.getDict();
@@ -943,11 +950,11 @@ void Converter::ConvertImage(QPDFObjectHandle image) {
     }
 }
 
-QPDFObjectHandle Detached(QPDFObjectHandle h) {
+QPDFObjectHandle Detached(const QPDFObjectHandle& h) {
     return h.isNull() ? h : QPDFObjectHandle::parse(h.unparseResolved());
 }
 
-QPDFObjectHandle SanitiseDctParms(QPDFObjectHandle filter, QPDFObjectHandle parms) {
+QPDFObjectHandle SanitiseDctParms(const QPDFObjectHandle& filter, QPDFObjectHandle parms) {
     if (Name(filter) != "/DCTDecode" || !parms.isDictionary()) return parms;
     QPDFObjectHandle kept = QPDFObjectHandle::newDictionary();
     if (parms.hasKey("/ColorTransform")) {
@@ -956,7 +963,7 @@ QPDFObjectHandle SanitiseDctParms(QPDFObjectHandle filter, QPDFObjectHandle parm
     return kept.getKeys().empty() ? QPDFObjectHandle::newNull() : kept;
 }
 
-QPDFObjectHandle SanitisedParms(QPDFObjectHandle filter, QPDFObjectHandle parms) {
+QPDFObjectHandle SanitisedParms(const QPDFObjectHandle& filter, const QPDFObjectHandle& parms) {
     if (!filter.isArray() || !parms.isArray()) {
         return filter.isName() ? SanitiseDctParms(filter, parms) : parms;
     }
@@ -999,7 +1006,7 @@ std::shared_ptr<Buffer> DecodeJpegLeniently(const Buffer& jpeg, int64_t width, i
 }
 
 std::shared_ptr<Buffer> JpegBytes(QPDF* scratch, const std::shared_ptr<Buffer>& raw,
-                                  QPDFObjectHandle filter, QPDFObjectHandle parms) {
+                                  const QPDFObjectHandle& filter, const QPDFObjectHandle& parms) {
     if (Name(filter) == "/DCTDecode") return raw;
     if (!filter.isArray() || filter.getArrayNItems() < 2 ||
         Name(filter.getArrayItem(filter.getArrayNItems() - 1)) != "/DCTDecode") {
@@ -1027,6 +1034,7 @@ std::shared_ptr<Buffer> JpegBytes(QPDF* scratch, const std::shared_ptr<Buffer>& 
 std::shared_ptr<Buffer> Converter::DecodeImage(QPDFObjectHandle image, bool was_dct) {
     try {
         return image.getStreamData(qpdf_dl_all);
+        // NOLINTNEXTLINE(bugprone-empty-catch)
     } catch (std::exception&) {
     }
     QPDFObjectHandle dict = image.getDict();
@@ -1047,6 +1055,7 @@ std::shared_ptr<Buffer> Converter::DecodeImage(QPDFObjectHandle image, bool was_
     if (!parms.isNull()) tmp.getDict().replaceKey("/DecodeParms", parms);
     try {
         return tmp.getStreamData(qpdf_dl_all);
+        // NOLINTNEXTLINE(bugprone-empty-catch)
     } catch (std::exception&) {
     }
     std::shared_ptr<Buffer> jpeg = JpegBytes(scratch.get(), raw, filter, parms);
@@ -1082,7 +1091,7 @@ struct Raster {
     }
 };
 
-bool ReadImageFilters(QPDFObjectHandle filter, bool* was_dct) {
+bool ReadImageFilters(const QPDFObjectHandle& filter, bool* was_dct) {
     std::vector<std::string> names;
     if (filter.isName()) names.push_back(filter.getName());
     for (int i = 0; filter.isArray() && i < filter.getArrayNItems(); ++i) {
@@ -1095,7 +1104,7 @@ bool ReadImageFilters(QPDFObjectHandle filter, bool* was_dct) {
     return true;
 }
 
-void ReadImageDecode(QPDFObjectHandle dict, const ColourSpaceInfo& cs, Raster* raster) {
+void ReadImageDecode(const QPDFObjectHandle& dict, const ColourSpaceInfo& cs, Raster* raster) {
     if (cs.kind == Kind::Lab) {
         const double lab[6] = {0, 100, cs.range[0], cs.range[1], cs.range[2], cs.range[3]};
         std::copy(std::begin(lab), std::end(lab), std::begin(raster->decode));
@@ -1131,9 +1140,10 @@ std::vector<uint8_t> Converter::RasterToCmyk(const Raster& raster, const ColourS
                 continue;
             }
             for (int c = 0; c < 3; ++c) {
-                in[c] =
-                    raster.decode[c * 2] + raster.Sample(y, x * 3 + c) / max *
-                                               (raster.decode[c * 2 + 1] - raster.decode[c * 2]);
+                in[c] = raster.decode[static_cast<size_t>(c) * 2] +
+                        raster.Sample(y, x * 3 + c) / max *
+                            (raster.decode[static_cast<size_t>(c) * 2 + 1] -
+                             raster.decode[static_cast<size_t>(c) * 2]);
             }
             std::vector<double> out = ConvertComponents(cs, in, false);
             for (int c = 0; c < 4; ++c)
@@ -1143,7 +1153,7 @@ std::vector<uint8_t> Converter::RasterToCmyk(const Raster& raster, const ColourS
     return cmyk;
 }
 
-QPDFObjectHandle Converter::ColourKeyToStencil(const Raster& raster, QPDFObjectHandle mask) {
+QPDFObjectHandle Converter::ColourKeyToStencil(const Raster& raster, const QPDFObjectHandle& mask) {
     int64_t lo[3];
     int64_t hi[3];
     for (int c = 0; c < 3; ++c) {
@@ -1161,6 +1171,7 @@ QPDFObjectHandle Converter::ColourKeyToStencil(const Raster& raster, QPDFObjectH
             }
             if (keyed)
                 bits[static_cast<size_t>(y * mask_row + x / 8)] |=
+                    // NOLINTNEXTLINE(bugprone-narrowing-conversions)
                     static_cast<char>(0x80 >> (x % 8));
         }
     }
@@ -1174,11 +1185,12 @@ QPDFObjectHandle Converter::ColourKeyToStencil(const Raster& raster, QPDFObjectH
     return stencil;
 }
 
-void Converter::ConvertMatte(QPDFObjectHandle smask, const ColourSpaceInfo& cs) {
+void Converter::ConvertMatte(const QPDFObjectHandle& smask, const ColourSpaceInfo& cs) {
     if (!smask.isStream()) return;
     QPDFObjectHandle matte = smask.getDict().getKey("/Matte");
     if (!matte.isArray() || matte.getArrayNItems() != 3) return;
     std::vector<double> mv;
+    mv.reserve(3);
     for (int i = 0; i < 3; ++i) mv.push_back(matte.getArrayItem(i).getNumericValue());
     QPDFObjectHandle arr = QPDFObjectHandle::newArray();
     for (double v : ConvertComponents(cs, mv, false))
@@ -1218,7 +1230,7 @@ void Converter::StoreCmyk(QPDFObjectHandle image, const std::vector<uint8_t>& cm
                             QPDFObjectHandle::newNull(), QPDFObjectHandle::newNull());
 }
 
-bool Converter::ConvertImagePixels(QPDFObjectHandle image, const ColourSpaceInfo& cs) {
+bool Converter::ConvertImagePixels(const QPDFObjectHandle& image, const ColourSpaceInfo& cs) {
     QPDFObjectHandle dict = image.getDict();
     const QPDFObjectHandle wo = dict.getKey("/Width");
     const QPDFObjectHandle ho = dict.getKey("/Height");
@@ -1338,6 +1350,7 @@ void Converter::ProcessResources(Resources& res, int depth) {
                 if (bc.isArray() && bc.getArrayNItems() == 3 &&
                     (gcs.kind == Kind::Rgb || gcs.kind == Kind::Lab)) {
                     std::vector<double> v;
+                    v.reserve(3);
                     for (int i = 0; i < 3; ++i) v.push_back(bc.getArrayItem(i).getNumericValue());
                     std::vector<double> c = ConvertComponents(gcs, v, false);
                     QPDFObjectHandle arr = QPDFObjectHandle::newArray();
@@ -1350,7 +1363,7 @@ void Converter::ProcessResources(Resources& res, int depth) {
     }
 }
 
-void Converter::ProcessContentHolder(QPDFObjectHandle stream, QPDFObjectHandle inherited,
+void Converter::ProcessContentHolder(QPDFObjectHandle stream, const QPDFObjectHandle& inherited,
                                      int depth) {
     if (!stream.isStream() || depth > 32) return;
     if (stream.isIndirect() && !done_streams_.insert(stream.getObjGen()).second) return;
@@ -1414,7 +1427,7 @@ void Converter::Run() {
     }
 }
 
-bool Converter::AuditResources(QPDFObjectHandle resources, std::set<QPDFObjGen>* seen,
+bool Converter::AuditResources(const QPDFObjectHandle& resources, std::set<QPDFObjGen>* seen,
                                std::string* why, int depth) {
     if (!resources.isDictionary() || depth > 32) return false;
     if (resources.isIndirect() && !seen->insert(resources.getObjGen()).second) return false;
@@ -1509,8 +1522,8 @@ bool Converter::AuditResources(QPDFObjectHandle resources, std::set<QPDFObjGen>*
     return false;
 }
 
-void Converter::RemoveTransparencyGroups(QPDFObjectHandle resources, std::set<QPDFObjGen>* seen,
-                                         int depth) {
+void Converter::RemoveTransparencyGroups(const QPDFObjectHandle& resources,
+                                         std::set<QPDFObjGen>* seen, int depth) {
     if (!resources.isDictionary() || depth > 32) return;
     if (resources.isIndirect() && !seen->insert(resources.getObjGen()).second) return;
     QPDFObjectHandle xobjects = resources.getKey("/XObject");
@@ -1573,7 +1586,7 @@ std::string Converter::Report() const {
            " spaces=" + std::to_string(spaces_);
 }
 
-bool IsJavaScriptAction(QPDFObjectHandle action) {
+bool IsJavaScriptAction(const QPDFObjectHandle& action) {
     return action.isDictionary() && Name(action.getKey("/S")) == "/JavaScript";
 }
 

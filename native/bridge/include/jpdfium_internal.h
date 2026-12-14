@@ -218,6 +218,7 @@ struct DocCore {
     // The borrow is exclusive because callers serialize on the PDFium domain.
     RasterFrame rasterFrame{};
 
+    // NOLINTNEXTLINE(bugprone-exception-escape)
     ~DocCore() {
         clearRedactPatternCache();
         if (!ownedPath.empty()) {
@@ -280,6 +281,9 @@ inline std::shared_ptr<DocCore> makeDocCore(FPDF_DOCUMENT doc, uint8_t* buf = nu
     struct PendingDoc {
         FPDF_DOCUMENT doc;
         uint8_t* buf;
+        PendingDoc(FPDF_DOCUMENT d, uint8_t* b) : doc(d), buf(b) {}
+        PendingDoc(const PendingDoc&) = delete;
+        PendingDoc& operator=(const PendingDoc&) = delete;
         ~PendingDoc() {
             if (doc) FPDF_CloseDocument(doc);
             free(buf);
@@ -522,7 +526,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
 
 // File-backed form of the same stage. The caller owns |output|; on anything
 // but Rewritten it is incomplete and must be discarded.
-enum class StructurePrune { Unchanged, Rewritten, Failed };
+enum class StructurePrune : std::uint8_t { Unchanged, Rewritten, Failed };
 StructurePrune dropUnusedStructureFormsFile(const char* inputPath, std::FILE* output);
 
 // Save stage for DocCore::erasedGrayImages (jpdfium_redact_image.cpp): a qpdf

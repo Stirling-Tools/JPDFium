@@ -152,7 +152,7 @@ bool compilePcre2(const std::u32string& pattern, bool caseless, Pcre2Pattern& ou
     pcre2_set_match_limit(mctx, kPcre2MatchLimit);
     pcre2_set_depth_limit(mctx, kPcre2DepthLimit);
     // JIT stack 32KB initial / 512KB max; freed by the Pcre2Pattern destructor.
-    pcre2_jit_stack* jst = pcre2_jit_stack_create(32 * 1024, 512 * 1024, nullptr);
+    pcre2_jit_stack* jst = pcre2_jit_stack_create(32ull * 1024, 512ull * 1024, nullptr);
     if (jst) pcre2_jit_stack_assign(mctx, nullptr, jst);
     out.code = code;
     out.md = md;
@@ -398,8 +398,10 @@ static void coverOutlineLessGlyph(FPDF_TEXTPAGE textPage, int index, double* l, 
     if (em <= 0 || !FPDFText_GetCharOrigin(textPage, index, &ox, &oy)) return;
     double thin = kOutlineLessThicknessEm * em;
     double margin = kOriginMarginEm * em;
+    // NOLINTBEGIN(clang-analyzer-core.UndefinedBinaryOperatorResult)
     bool upright =
         m.d > 0 && std::fabs(m.b) <= 0.01f * std::fabs(m.a) && std::fabs(m.c) <= 0.01f * m.d;
+    // NOLINTEND(clang-analyzer-core.UndefinedBinaryOperatorResult)
     if (upright && m.a > 0) {
         if (*t - *b >= thin) return;
         *l = ox - margin;
@@ -909,14 +911,14 @@ static bool buildLiteralAlternation(const char** words, int32_t wordCount, bool 
     std::u32string body;
     for (const auto& esc : escaped) {
         body += esc;
-        body += U"|";
+        body += U'|';
     }
     body.pop_back();  // trailing '|'
     pattern.clear();
     if (wholeWord) pattern += U"\\b";
     pattern += U"(?:";
     pattern += body;
-    pattern += U")";
+    pattern += U')';
     if (wholeWord) pattern += U"\\b";
     return true;
 }
@@ -1287,6 +1289,7 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
             if (!lastPos.count(o) || pos > lastPos[o]) lastPos[o] = pos;
         }
         bool extended = false;
+        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
         for (auto& [o, fp] : firstPos) {
             const ShapeRun& run = runs[o];
             int lp = lastPos[o];
