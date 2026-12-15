@@ -33,6 +33,25 @@ case "$(uname -s)" in
     Darwin*)
         OS=darwin
         SUDO=""
+        # Keep Intel macOS on the runner's pinned homebrew-core snapshot (see
+        # build-vips-full-codecs.sh); restore the snapshot tap first, then if
+        # meson/ninja/pkg-config has to be installed below, use the bottled
+        # snapshot rather than rebuilding Python/CMake from the live API on a
+        # Tier 3 Intel runner.
+        if [ "$(uname -m)" = "x86_64" ]; then
+            if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -x /usr/local/bin/brew ]; then
+                if ! bash "$(cd "$(dirname "$0")" && pwd)/ci/setup-homebrew-intel-snapshot.sh"; then
+                    echo "build-harfbuzz-no-glib.sh: failed to pin Intel Homebrew tap; skipping" >&2
+                    exit 0
+                fi
+            fi
+            export HOMEBREW_NO_INSTALL_FROM_API=1
+            export HOMEBREW_NO_INSTALL_UPGRADE=1
+        fi
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        export HOMEBREW_NO_INSTALL_CLEANUP=1
+        export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+        export HOMEBREW_NO_ASK=1
         # macos-14 matrix runs both darwin-arm64 (native, brew at
         # /opt/homebrew) and darwin-x64 (Rosetta cross-compile, brew at
         # /usr/local). Match the workflow's CMAKE_OSX_ARCHITECTURES /
