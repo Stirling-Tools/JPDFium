@@ -593,7 +593,8 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
                 bool budget_exceeded = false;
                 static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
                     auto* bw = static_cast<BufWriter*>(self);
-                    if (bw->max_bytes > 0 && bw->buf.size() + size > bw->max_bytes) {
+                    if (!inMemorySaveFits(bw->buf.size(), size) ||
+                        bw->buf.size() + size > bw->max_bytes) {
                         bw->budget_exceeded = true;
                         return 0;
                     }
@@ -608,7 +609,14 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
             } bw;
             bw.version = 1;
             bw.WriteBlock = BufWriter::Write;
-            bw.max_bytes = max_bytes > 0 ? static_cast<std::uint64_t>(max_bytes) : 0;
+            // The buffered stages reload through an int-length API, so the
+            // effective budget never exceeds the in-memory save limit even
+            // when the caller passed max_bytes=0 (unlimited file output).
+            const std::uint64_t effectiveLimit =
+                max_bytes > 0 && static_cast<std::uint64_t>(max_bytes) < kMaxInMemorySaveBytes
+                    ? static_cast<std::uint64_t>(max_bytes)
+                    : static_cast<std::uint64_t>(kMaxInMemorySaveBytes);
+            bw.max_bytes = effectiveLimit;
 
             if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) {
                 return bw.budget_exceeded ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
@@ -617,8 +625,7 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
             if (sanitizeRc != JPDFIUM_OK) return sanitizeRc;
             // Same code as the streaming branch so callers see one error
             // category for "output exceeded the budget".
-            if (max_bytes > 0 && static_cast<int64_t>(bw.buf.size()) > max_bytes)
-                return JPDFIUM_ERR_TOO_LARGE;
+            if (bw.buf.size() > effectiveLimit) return JPDFIUM_ERR_TOO_LARGE;
 
             std::string staging;
             FILE* f = open_staging_sibling(path, staging);
@@ -746,8 +753,13 @@ int32_t jpdfium_doc_save_bytes(int64_t doc, uint8_t** data, int64_t* len) {
 
     struct BufWriter : FPDF_FILEWRITE {
         std::vector<uint8_t> buf;
+        bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
+            if (!inMemorySaveFits(bw->buf.size(), size)) {
+                bw->overflowed = true;
+                return 0;
+            }
             try {
                 auto* src = static_cast<const uint8_t*>(data);
                 bw->buf.insert(bw->buf.end(), src, src + size);
@@ -760,10 +772,14 @@ int32_t jpdfium_doc_save_bytes(int64_t doc, uint8_t** data, int64_t* len) {
     bw.version = 1;
     bw.WriteBlock = BufWriter::Write;
 
-    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) return JPDFIUM_ERR_IO;
+    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) {
+        return bw.overflowed ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
+    }
 
     int32_t sanitizeRc = applySaveStages(w, bw.buf);
     if (sanitizeRc != JPDFIUM_OK) return sanitizeRc;
+    // The stages above may have grown the buffer past the writer cap.
+    if (bw.buf.size() > kMaxInMemorySaveBytes) return JPDFIUM_ERR_TOO_LARGE;
 
     size_t sz = bw.buf.size();
     // malloc(0) is permitted to return NULL, which is indistinguishable from an

@@ -27,22 +27,30 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
+      # v1.3.3 was cut from a tag predating the provenance attestation step
+      # (it has neither SHA256SUMS.asc nor provenance.intoto.jsonl). Audit
+      # releases published after that legacy release so the weekly check does
+      # not fail forever on an immutable historical artifact.
+      AUDIT_MIN_PUBLISHED_AT: '2026-12-03T00:00:00Z'
     steps:
       - name: Check for signatures or provenance
         run: |
           set -euo pipefail
 
-          mapfile -t tags < <(gh release list --exclude-drafts --limit 5 --json tagName --jq '.[].tagName')
-          if [ "${#tags[@]}" -eq 0 ]; then
+          mapfile -t releases < <(gh release list --exclude-drafts --limit 5 --json tagName,publishedAt --jq '.[] | [.tagName, .publishedAt] | @tsv')
+          if [ "${#releases[@]}" -eq 0 ]; then
             echo "No releases found." >&2
             exit 1
           fi
 
           failed=0
-          for tag in "${tags[@]}"; do
+          for release in "${releases[@]}"; do
+            IFS=$'\t' read -r tag published_at <<< "$release"
             assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
             if grep -qE '\.(intoto\.jsonl|asc|sig|sign|sigstore|sigstore\.json|minisig)$' <<< "$assets"; then
               echo "OK: $tag"
+            elif [ -n "$published_at" ] && [ -n "${AUDIT_MIN_PUBLISHED_AT:-}" ] && [[ "$published_at" < "$AUDIT_MIN_PUBLISHED_AT" ]]; then
+              echo "SKIP legacy release $tag (published $published_at, before provenance enforcement)"
             else
               echo "::error::Release $tag has no signature or provenance asset"
               failed=1

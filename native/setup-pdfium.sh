@@ -1644,7 +1644,7 @@ while [ "\$i" -lt "\$n" ]; do
     arg=\$1
     shift
     case "\$arg" in
-        -fdiagnostics-show-inlining-chain|-fno-lifetime-dse|-fsanitize-ignore-for-ubsan-feature=*|-Wa,--crel*|-Wa,--allow-experimental-crel*)
+        -fdiagnostics-show-inlining-chain|-fno-lifetime-dse|-fno-module-local-hints|-fsanitize-ignore-for-ubsan-feature=*|-Wa,--crel*|-Wa,--allow-experimental-crel*)
             i=\$((i + 1))
             continue
             ;;
@@ -1677,7 +1677,7 @@ while [ "\$i" -lt "\$n" ]; do
     arg=\$1
     shift
     case "\$arg" in
-        -fdiagnostics-show-inlining-chain|-fno-lifetime-dse|-fsanitize-ignore-for-ubsan-feature=*|-Wa,--crel*|-Wa,--allow-experimental-crel*)
+        -fdiagnostics-show-inlining-chain|-fno-lifetime-dse|-fno-module-local-hints|-fsanitize-ignore-for-ubsan-feature=*|-Wa,--crel*|-Wa,--allow-experimental-crel*)
             i=\$((i + 1))
             continue
             ;;
