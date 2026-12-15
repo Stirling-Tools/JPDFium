@@ -24,6 +24,13 @@
 
 #include "jpdfium_registry.h"
 
+// True when regenerating content on `doc` cannot make PDFium enumerate a
+// branch dictionary as a flat page: its traversal treats any kid without
+// /Kids as a page, and the CPDF_Page constructor CHECK-fails (SIGTRAP) on
+// /Type /Pages dictionaries. Checked on a serialized copy via QPDF and
+// fails closed on any serialize/parse failure (see jpdfium_redact.cpp).
+bool pageTreeGenerateSafe(FPDF_DOCUMENT doc);
+
 struct TransparentStringHash {
     using is_transparent = void;
     size_t operator()(std::string_view sv) const noexcept {

@@ -64,6 +64,7 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
                                       int32_t page_index) {
     DocWrapper* dw = decodeDoc(docHandle);
     if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
+    if (!pageTreeGenerateSafe(dw->core->doc)) return JPDFIUM_ERR_NATIVE;
 
     int img_width = 0, img_height = 0;
     uint8_t* pixels = nullptr;
