@@ -530,6 +530,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         // Doctrine: visual-only "cover" redaction is banned in the public API.
         return JPDFIUM_ERR_INVALID;
     }
+    if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
 
     try {
         ScopedCoverPage coverPage(pw->page);
@@ -781,7 +782,8 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
 #ifdef JPDFIUM_HAS_QPDF
 namespace {
 
-bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
+bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out,
+                   FPDF_DWORD flags = FPDF_NO_INCREMENTAL) {
     struct Writer : FPDF_FILEWRITE {
         std::vector<uint8_t>* out = nullptr;
         bool overflowed = false;
@@ -803,7 +805,7 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     writer.version = 1;
     writer.WriteBlock = Writer::Write;
     writer.out = &out;
-    const bool ok = FPDF_SaveAsCopy(doc, &writer, FPDF_NO_INCREMENTAL) != 0;
+    const bool ok = FPDF_SaveAsCopy(doc, &writer, flags) != 0;
     return ok && !writer.overflowed;
 }
 
@@ -839,6 +841,28 @@ bool pageAppearanceSafe(QPDFObjectHandle const& page) {
     return true;
 }
 
+// Mirror PDFium's flat-page enumeration (TraversePDFPages): a kid without a
+// /Kids key is treated as a flat page even when its /Type says /Pages, and
+// constructing a CPDF_Page for it CHECK-fails. Branch nodes are recursed;
+// non-dictionary and non-array-Kids nodes are skipped by the traversal.
+bool pageTreeLeafSafe(QPDFObjectHandle const& node, std::set<QPDFObjGen>& visited, int depth = 0) {
+    // PDFium stops descending at kMaxPageLevel (1024); this also bounds our stack.
+    if (depth >= 1024 || !node.isDictionary()) return true;
+    const QPDFObjGen gen = node.getObjGen();
+    if (gen.getObj() != 0 && !visited.insert(gen).second) return true;
+    if (!node.hasKey("/Kids")) {
+        const QPDFObjectHandle type = node.getKey("/Type");
+        return !(type.isName() && type.getName() == "/Pages");
+    }
+    const QPDFObjectHandle kids = node.getKey("/Kids");
+    if (!kids.isArray()) return true;
+    for (const QPDFObjectHandle& kid : kids.getArrayAsVector()) {
+        if (kid.isIndirect() && kid.getObjGen() == gen) continue;
+        if (!pageTreeLeafSafe(kid, visited, depth + 1)) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 // PDFium's FPDFPage_Flatten dereferences appearance streams without a null
@@ -852,6 +876,12 @@ std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
         pdf.setAttemptRecovery(true);
         pdf.processMemoryFile("jpdfium-flatten-guard", reinterpret_cast<const char*>(bytes.data()),
                               bytes.size());
+        {
+            const QPDFObjectHandle pagesRoot = pdf.getRoot().getKey("/Pages");
+            std::set<QPDFObjGen> visited;
+            if (pagesRoot.isDictionary() && !pageTreeLeafSafe(pagesRoot, visited))
+                return std::nullopt;
+        }
         std::vector<bool> safe;
         for (const QPDFObjectHandle& page : pdf.getAllPages())
             safe.push_back(pageAppearanceSafe(page));
@@ -902,6 +932,47 @@ int flattenPage(FPDF_PAGE page, bool displayOnly, AppearanceGuard& guard, int32_
 }
 
 }  // namespace
+
+#ifdef JPDFIUM_HAS_QPDF
+namespace {
+bool computePageTreeGenerateSafe(FPDF_DOCUMENT doc) {
+    // Decrypted copy: qpdf has no password for user-password documents.
+    const FPDF_DWORD flags = FPDF_GetSecurityHandlerRevision(doc) > 0
+                                 ? (FPDF_NO_INCREMENTAL | FPDF_REMOVE_SECURITY)
+                                 : FPDF_NO_INCREMENTAL;
+    std::vector<uint8_t> bytes;
+    if (!saveFpdfBytes(doc, bytes, flags) || bytes.empty()) return false;
+    try {
+        QPDF pdf;
+        pdf.setSuppressWarnings(true);
+        pdf.setAttemptRecovery(true);
+        pdf.processMemoryFile("jpdfium-generate-guard", reinterpret_cast<const char*>(bytes.data()),
+                              bytes.size());
+        const QPDFObjectHandle pagesRoot = pdf.getRoot().getKey("/Pages");
+        if (!pagesRoot.isDictionary()) return true;
+        std::set<QPDFObjGen> visited;
+        return pageTreeLeafSafe(pagesRoot, visited);
+    } catch (...) {
+        return false;
+    }
+}
+}  // namespace
+#endif
+
+bool pageTreeGenerateSafe(DocCore* core) {
+#ifndef JPDFIUM_HAS_QPDF
+    (void)core;
+    return true;
+#else
+    if (!core || !core->doc) return false;
+    // One full save per generation, not one per redact/crop/image call.
+    if (core->pageTreeVerdictGeneration != core->generation) {
+        core->pageTreeVerdict = computePageTreeGenerateSafe(core->doc);
+        core->pageTreeVerdictGeneration = core->generation;
+    }
+    return core->pageTreeVerdict;
+#endif
+}
 
 int32_t jpdfium_page_flatten(int64_t page) noexcept {
     PageWrapper* pw = decodePage(page);
@@ -1038,6 +1109,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         if (matchCount) *matchCount = 0;
         return JPDFIUM_OK;
     }
+    if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
 
     try {
         ScratchGuard scratchGuard;
@@ -1491,6 +1563,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         // Doctrine: visual-only "cover" redaction is banned in the public API.
         return JPDFIUM_ERR_INVALID;
     }
+    if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
 
     try {
         // Collect all REDACT annotations and rects
