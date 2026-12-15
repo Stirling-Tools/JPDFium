@@ -1207,13 +1207,9 @@ static void normalizeSimpleTrueTypeEncoding(QPDFObjectHandle& font, QPDFObjectHa
                                             std::vector<SimpleGlyph>& simpleGlyphs,
                                             bool& simpleAnyGid, FontNormalizeState& state) {
     bool encodingMutated = false;
-    if (isSymbolicFamilyName(font, descriptor)) {
+    // Only trust the name when the program really is symbolic; the block below drops /Encoding.
+    if (isSymbolicFamilyName(font, descriptor) && !hasMicrosoftOrMacRomanCmap(face)) {
         setSymbolicFlag(descriptor, true, state);
-        if (font.hasKey("/Encoding")) {
-            font.removeKey("/Encoding");
-            state.changed = true;
-            encodingMutated = true;
-        }
     }
     QPDFObjectHandle flagsObj = descriptor.getKey("/Flags");
     long long flags = flagsObj.isInteger() ? flagsObj.getIntValue() : 0LL;
@@ -1875,24 +1871,20 @@ int32_t fontNormalizeQpdf(DocWrapper* w, int32_t pageIndex, bool doFixToUnicode,
                 if (!subtype.isName()) continue;
                 std::string const& subName = subtype.getName();
                 if (subName == "/TrueType") {
+                    if (processedFonts.contains(obj.getObjGen())) continue;
+                    markFormFontNotSubsettable(obj, usage);
+                    runFont(obj);
+                    // Parsed fonts got a cmap-aware fix; only fall back for unparsed ones.
+                    if (processedFonts.contains(obj.getObjGen())) continue;
                     QPDFObjectHandle descriptor = obj.getKey("/FontDescriptor");
                     QPDFObjectHandle flagsObj = descriptor.isDictionary()
                                                     ? descriptor.getKey("/Flags")
                                                     : QPDFObjectHandle();
                     const bool symbolic = flagsObj.isInteger() && (flagsObj.getIntValue() & 4) != 0;
-                    if (isSymbolicFamilyName(obj, descriptor)) {
-                        setSymbolicFlag(descriptor, true, state);
-                        if (obj.hasKey("/Encoding")) {
-                            obj.removeKey("/Encoding");
-                            state.changed = true;
-                        }
-                    } else if (symbolic && obj.hasKey("/Encoding")) {
+                    if (symbolic && obj.hasKey("/Encoding")) {
                         obj.removeKey("/Encoding");
                         state.changed = true;
                     }
-                    if (processedFonts.contains(obj.getObjGen())) continue;
-                    markFormFontNotSubsettable(obj, usage);
-                    runFont(obj);
                 } else if (subName == "/Type0") {
                     if (processedFonts.contains(obj.getObjGen())) continue;
                     markFormFontNotSubsettable(obj, usage);

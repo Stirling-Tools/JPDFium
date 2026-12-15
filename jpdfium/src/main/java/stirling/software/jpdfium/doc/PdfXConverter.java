@@ -1148,7 +1148,6 @@ public final class PdfXConverter {
         if (options.convertImages()) flags |= ColorBindings.PDFX_CONVERT_IMAGES;
         if (options.neutralsToBlack()) flags |= ColorBindings.PDFX_NEUTRALS_TO_BLACK;
         if (options.strictImages()) flags |= ColorBindings.PDFX_STRICT_IMAGES;
-        if (options.flattenTransparency()) flags |= ColorBindings.PDFX_ALLOW_STRIP_OC;
         return flags;
     }
 

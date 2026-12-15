@@ -470,6 +470,12 @@ class OwnedStringInputSource final : public InputSource {
         pos_ = 0;
     }
     size_t read(char* buf, size_t length) override {
+        // qpdf seeks past EOF (stream /Length) and relies on read() setting last_offset.
+        if (pos_ >= data_.size()) {
+            last_offset = static_cast<qpdf_offset_t>(data_.size());
+            return 0;
+        }
+        last_offset = static_cast<qpdf_offset_t>(pos_);
         const size_t n = std::min(length, data_.size() - pos_);
         if (n) std::memcpy(buf, data_.data() + pos_, n);
         pos_ += n;

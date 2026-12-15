@@ -205,9 +205,18 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
     // ranges that walk into the surrogate block stop at the first bad unit.
     auto hasSurrogateUnit = [](std::string const& uni) {
         if (uni.size() % 2 != 0) return false;
+        auto unitAt = [&](size_t i) {
+            return (static_cast<unsigned>(static_cast<unsigned char>(uni[i])) << 8) |
+                   static_cast<unsigned char>(uni[i + 1]);
+        };
+        // Only unpaired surrogates are bad; a high+low pair is a valid astral target.
         for (size_t i = 0; i + 1 < uni.size(); i += 2) {
-            const unsigned unit =
-                (static_cast<unsigned char>(uni[i]) << 8) | static_cast<unsigned char>(uni[i + 1]);
+            const unsigned unit = unitAt(i);
+            if (unit >= 0xD800U && unit <= 0xDBFFU && i + 3 < uni.size() &&
+                unitAt(i + 2) >= 0xDC00U && unitAt(i + 2) <= 0xDFFFU) {
+                i += 2;
+                continue;
+            }
             if (unit >= 0xD800U && unit <= 0xDFFFU) return true;
         }
         return false;
