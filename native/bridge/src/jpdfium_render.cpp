@@ -891,7 +891,7 @@ bool documentRoundTrips(FPDF_DOCUMENT doc, bool maySkip) {
 // Replaces the page at `pageIndex` in place, importing the finished replacement before the
 // original is dropped so a failure here leaves the document exactly as it was.
 int32_t rasterize_page_into(DocWrapper* dw, int32_t pageIndex, UniquePage& page, FPDF_BITMAP bmp,
-                            const RasterTarget& target) {
+                            const RasterTarget& target, bool verify) {
     try {
         const int32_t rc = prepare_replacement_page(dw, pageIndex + 1, page, bmp, target);
         if (rc == JPDFIUM_ERR_CONTENT_MUTATED) {
@@ -910,16 +910,16 @@ int32_t rasterize_page_into(DocWrapper* dw, int32_t pageIndex, UniquePage& page,
         // (catalog or /Pages root), deleting it can destroy the document
         // instead; fail loudly here rather than reporting success and
         // letting a later save emit unreadable bytes.
-        if (!documentRoundTrips(dw->core->doc, true)) return JPDFIUM_ERR_CONTENT_MUTATED;
+        if (verify && !documentRoundTrips(dw->core->doc, true)) {
+            return JPDFIUM_ERR_CONTENT_MUTATED;
+        }
         return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
 }
 
-}  // namespace
-
-int32_t jpdfium_page_to_image(int64_t docHandle, int32_t pageIndex, int32_t dpi) {
+int32_t pageToImageImpl(int64_t docHandle, int32_t pageIndex, int32_t dpi, bool verify) {
     try {
         DocWrapper* dw = decodeDoc(docHandle);
         if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
@@ -935,7 +935,7 @@ int32_t jpdfium_page_to_image(int64_t docHandle, int32_t pageIndex, int32_t dpi)
         DocCore& core = *dw->core;
         FPDF_BITMAP frame = core.rasterFrame.acquire(target->w_px, target->h_px);
         if (!frame) return JPDFIUM_ERR_NATIVE;
-        const int32_t rc = rasterize_page_into(dw, pageIndex, page, frame, *target);
+        const int32_t rc = rasterize_page_into(dw, pageIndex, page, frame, *target, verify);
         // Reuse only pays off for ordinary page sizes, so an oversized frame is
         // released as soon as the page has been rendered.
         core.rasterFrame.trimTo(kRetainRasterFrameBytes);
@@ -943,6 +943,17 @@ int32_t jpdfium_page_to_image(int64_t docHandle, int32_t pageIndex, int32_t dpi)
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
+}
+
+}  // namespace
+
+int32_t jpdfium_page_to_image(int64_t docHandle, int32_t pageIndex, int32_t dpi) {
+    return pageToImageImpl(docHandle, pageIndex, dpi, true);
+}
+
+// Batch variant: callers verify once via jpdfium_doc_verify_roundtrip.
+int32_t jpdfium_page_to_image_nv(int64_t docHandle, int32_t pageIndex, int32_t dpi) {
+    return pageToImageImpl(docHandle, pageIndex, dpi, false);
 }
 
 int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {

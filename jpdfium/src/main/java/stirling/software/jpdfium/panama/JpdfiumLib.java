@@ -1629,9 +1629,20 @@ public final class JpdfiumLib {
     }
 
     public static void pageToImage(long doc, int pageIndex, int dpi) {
+        pageToImage(doc, pageIndex, dpi, true);
+    }
+
+    /**
+     * Rasterizes one page, optionally skipping the whole-document round-trip check.
+     *
+     * @param verify false skips the per-page round-trip; call {@link #docVerifyRoundtrip} once after
+     */
+    public static void pageToImage(long doc, int pageIndex, int dpi, boolean verify) {
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
         PdfiumRuntime.execute(() -> {
-            check(JpdfiumH.jpdfium_page_to_image(doc, pageIndex, dpi), "pageToImage");
+            check(verify
+                    ? JpdfiumH.jpdfium_page_to_image(doc, pageIndex, dpi)
+                    : JpdfiumH.jpdfium_page_to_image_nv(doc, pageIndex, dpi), "pageToImage");
         });
     }
 

@@ -2753,6 +2753,45 @@ public class JpdfiumH extends JpdfiumH$shared {
         }
     }
 
+    private static class jpdfium_page_to_image_nv {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            JpdfiumH.C_INT,
+            JpdfiumH.C_LONG,
+            JpdfiumH.C_INT,
+            JpdfiumH.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_page_to_image_nv");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static FunctionDescriptor jpdfium_page_to_image_nv$descriptor() {
+        return jpdfium_page_to_image_nv.DESC;
+    }
+
+    public static MethodHandle jpdfium_page_to_image_nv$handle() {
+        return jpdfium_page_to_image_nv.HANDLE;
+    }
+
+    public static MemorySegment jpdfium_page_to_image_nv$address() {
+        return jpdfium_page_to_image_nv.ADDR;
+    }
+
+    public static int jpdfium_page_to_image_nv(long doc, int pageIndex, int dpi) {
+        var mh$ = jpdfium_page_to_image_nv.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("jpdfium_page_to_image_nv", doc, pageIndex, dpi);
+            }
+            return (int)mh$.invokeExact(doc, pageIndex, dpi);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class jpdfium_doc_rebuild_clean {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             JpdfiumH.C_INT,

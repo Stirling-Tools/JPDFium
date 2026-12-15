@@ -985,6 +985,9 @@ int32_t jpdfium_page_flatten_display(int64_t page) noexcept {
 int32_t jpdfium_page_to_image(int64_t, int32_t, int32_t) {
     return JPDFIUM_OK;
 }
+int32_t jpdfium_page_to_image_nv(int64_t, int32_t, int32_t) {
+    return JPDFIUM_OK;
+}
 int32_t jpdfium_doc_rebuild_clean(int64_t) JPDFIUM_NOEXCEPT {
     return JPDFIUM_OK;
 }

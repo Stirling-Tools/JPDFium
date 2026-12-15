@@ -42,6 +42,7 @@ public final class PdfSelectiveRasterize {
             rasterizePage(doc, pageIndex, dpi);
             count++;
         }
+        if (count > 0) doc.verifyRoundtrip();
         return count;
     }
 
@@ -82,6 +83,6 @@ public final class PdfSelectiveRasterize {
     }
 
     private static void rasterizePage(PdfDocument doc, int pageIndex, int dpi) {
-        doc.convertPageToImage(pageIndex, dpi);
+        doc.convertPageToImage(pageIndex, dpi, false);
     }
 }

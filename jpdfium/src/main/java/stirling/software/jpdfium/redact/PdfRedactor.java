@@ -304,10 +304,6 @@ public final class PdfRedactor {
                     }
                 }
 
-                if (options.convertToImage()) {
-                    doc.convertPageToImage(i, options.imageDpi());
-                }
-
                 long tMutate = System.nanoTime() - tMutateStart;
                 pageResults.add(new RedactResult.PageResult(i, wordsSearched, matchesOnPage));
 
@@ -320,6 +316,15 @@ public final class PdfRedactor {
                             tMutate, 0));
                 }
             }
+        }
+
+        // Rasterize after every redaction: each replacement bumps the doc generation, which
+        // would re-run the redaction leaf guard's full save, and verify the round-trip once.
+        if (options.convertToImage() && totalPages > 0) {
+            for (int i = 0; i < totalPages; i++) {
+                doc.convertPageToImage(i, options.imageDpi(), false);
+            }
+            doc.verifyRoundtrip();
         }
 
         long outputStart = System.nanoTime();

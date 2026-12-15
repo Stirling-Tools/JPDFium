@@ -1490,6 +1490,12 @@ public final class PdfDocument implements AutoCloseable {
      * @param dpi       render resolution (150 = good quality, 300 = high quality)
      */
     public void convertPageToImage(int pageIndex, int dpi) {
+        convertPageToImage(pageIndex, dpi, true);
+    }
+
+    /** With {@code verify} false the per-page whole-document round-trip is skipped;
+     *  batch callers must call {@link #verifyRoundtrip()} once after the last page. */
+    public void convertPageToImage(int pageIndex, int dpi, boolean verify) {
         ensureOpen();
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
         // Page rasterization has no form environment; bake widget appearances
@@ -1499,7 +1505,7 @@ public final class PdfDocument implements AutoCloseable {
             page.flattenForDisplay();
         }
         try {
-            JpdfiumLib.pageToImage(handle, pageIndex, dpi);
+            JpdfiumLib.pageToImage(handle, pageIndex, dpi, verify);
         } catch (JPDFiumException e) {
             if (e.isContentMutated()) {
                 invalidateOpenPages();
@@ -1511,6 +1517,17 @@ public final class PdfDocument implements AutoCloseable {
         // the bytes it was opened with.
         invalidateOpenPages();
         markContentModified();
+    }
+
+    /** Verifies the document still saves and reopens after unverified page replacements. */
+    public void verifyRoundtrip() {
+        ensureOpen();
+        try {
+            JpdfiumLib.docVerifyRoundtrip(handle);
+        } catch (JPDFiumException e) {
+            if (e.isContentMutated()) invalidateOpenPages();
+            throw e;
+        }
     }
 
     /**
