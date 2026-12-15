@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -741,6 +742,10 @@ static bool content_has_zero_area_clip(const char* data, size_t len) {
 // content simply contributes nothing.
 static void collect_zero_area_clip_pages(QPDF& pdf, std::vector<int>& out) {
     const size_t kMaxScanBytes = 8u << 20;  // 8 MB decompressed per page
+    // Whole-document budget: pages sharing one Flate bomb must not inflate N times.
+    const size_t kMaxDocScanBytes = 64u << 20;
+    size_t docScanned = 0;
+    std::map<QPDFObjGen, bool> sharedVerdicts;
     std::vector<QPDFObjectHandle> pages;
     try {
         pages = pdf.getAllPages();
@@ -754,6 +759,15 @@ static void collect_zero_area_clip_pages(QPDF& pdf, std::vector<int>& out) {
         } catch (...) {
             continue;
         }
+        const bool shared = contents.isIndirect();
+        if (shared) {
+            auto hit = sharedVerdicts.find(contents.getObjGen());
+            if (hit != sharedVerdicts.end()) {
+                if (hit->second) out.push_back(static_cast<int>(p + 1));
+                continue;
+            }
+        }
+        if (docScanned >= kMaxDocScanBytes) break;
         std::string combined;
         bool overflow = false;
         if (contents.isStream()) {
@@ -794,10 +808,11 @@ static void collect_zero_area_clip_pages(QPDF& pdf, std::vector<int>& out) {
         } else {
             continue;
         }
-        if (overflow) continue;
-        if (content_has_zero_area_clip(combined.data(), combined.size())) {
-            out.push_back(static_cast<int>(p + 1));
-        }
+        docScanned += overflow ? kMaxScanBytes : combined.size();
+        const bool zeroClip =
+            !overflow && content_has_zero_area_clip(combined.data(), combined.size());
+        if (shared) sharedVerdicts[contents.getObjGen()] = zeroClip;
+        if (zeroClip) out.push_back(static_cast<int>(p + 1));
     }
 }
 
