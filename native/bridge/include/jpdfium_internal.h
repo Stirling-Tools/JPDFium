@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -191,6 +192,10 @@ struct DocCore {
     // replaced (document reload, page raster replacement). Pages capture it
     // at open; a mismatch means their FPDF_PAGE outlived its document.
     int64_t generation = 0;
+    // Cached per-page verdicts for whether FPDFPage_GenerateContent is safe
+    // on the page dict (page-tree leaf), for generateContentVerdictGeneration.
+    std::optional<std::vector<bool>> generateContentLeafVerdicts;
+    int64_t generateContentVerdictGeneration = -1;
     // Cached pageTreeGenerateSafe verdict: PDFium page edits only add real
     // leaves, so it is recomputed only when the generation changes.
     int64_t pageTreeVerdictGeneration = -1;

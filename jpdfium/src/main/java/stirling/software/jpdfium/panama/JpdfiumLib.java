@@ -448,15 +448,22 @@ public final class JpdfiumLib {
         });
     }
 
+    /**
+     * Downcall for {@code jpdfium_doc_open_bytes}. The native side copies
+     * the bytes synchronously into {@code DocCore}. Not critical, because
+     * parsing is not a short call and must not pin the caller's array for
+     * its duration.
+     */
+    private static final MethodHandle DOC_OPEN_BYTES = Symbols.downcallOptional(
+            "jpdfium_doc_open_bytes",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+
     public static long docOpenBytes(byte[] data) {
+        // Snapshot into a confined arena: the native side reads the bytes
+        // during the call, and a heap array can be mutated by other threads
+        // meanwhile. Callers with stable storage use docOpenSegment.
         try (Arena a = Arena.ofConfined()) {
-            MemorySegment cData = a.allocateFrom(JAVA_BYTE, data);
-            return PdfiumRuntime.executeLong(() -> {
-                check(JpdfiumH.jpdfium_doc_open_bytes(cData, data.length, LONG_SCRATCH), "docOpenBytes");
-                long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
-                PdfiumRuntime.documentOpened();
-                return handle;
-            });
+            return docOpenSegment(a.allocateFrom(JAVA_BYTE, data), data.length);
         }
     }
 
@@ -472,8 +479,21 @@ public final class JpdfiumLib {
      * only. Peak Java heap cost is zero beyond the call.
      */
     public static long docOpenSegment(MemorySegment data, long len) {
+        if (DOC_OPEN_BYTES == null) {
+            throw new JPDFiumException("jpdfium_doc_open_bytes not in this native build");
+        }
         return PdfiumRuntime.executeLong(() -> {
-            check(JpdfiumH.jpdfium_doc_open_bytes(data, len, LONG_SCRATCH), "docOpenBytes");
+            int rc;
+            try {
+                rc = (int) DOC_OPEN_BYTES.invokeExact(data, len, LONG_SCRATCH);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                if (t instanceof JPDFiumException jpdfiumException) {
+                    throw jpdfiumException;
+                }
+                throw new JPDFiumException("docOpenBytes failed", t);
+            }
+            check(rc, "docOpenBytes");
             long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
             PdfiumRuntime.documentOpened();
             return handle;

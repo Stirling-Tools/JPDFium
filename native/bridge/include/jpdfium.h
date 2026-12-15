@@ -453,8 +453,7 @@ JPDFIUM_EXPORT int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len
 JPDFIUM_EXPORT int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len,
                                           const char* utf8_text, float font_size, char** json);
 
-// Packed shaping output for the Rust HarfBuzz backend. Only defined when the
-// bridge is built with JPDFIUM_HAS_RUST_HARFBUZZ.
+// Packed shaping output (binary glyph array instead of JSON).
 JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64_t font_len,
                                                  const char* utf8_text, float font_size, void** out,
                                                  int32_t* count);
@@ -477,27 +476,26 @@ JPDFIUM_EXPORT int32_t jpdfium_font_repair_widths(int64_t doc, int32_t page_inde
 // Returns JSON summary: {"fonts_processed":3,"tounicode_fixed":2,"widths_repaired":1,...}
 JPDFIUM_EXPORT int32_t jpdfium_font_normalize_page(int64_t doc, int32_t page_index, char** json);
 
-// Re-subset a font using HarfBuzz hb-subset.
-// Retains only the given Unicode codepoints. If retain_gids is non-zero,
-// uses HB_SUBSET_FLAGS_RETAIN_GIDS to keep original GIDs (critical for
-// existing content streams to continue referencing correct glyphs).
+// Re-subset a font (Rust skera). Retains only the given Unicode codepoints.
+// If retain_gids is non-zero, original GIDs are kept (critical for existing
+// content streams to continue referencing correct glyphs).
 // Caller must free out_data with jpdfium_free_buffer.
 JPDFIUM_EXPORT int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len,
                                            const uint32_t* codepoints, int32_t num_codepoints,
                                            int32_t retain_gids, uint8_t** out_data,
                                            int64_t* out_len);
 
-// Glyph-Level Redaction (HarfBuzz + ICU4C + libunibreak)
+// Glyph-Level Redaction (harfrust + ICU4C + libunibreak)
 //
 // Character-precise redaction that handles ligatures, RTL text, and
 // combining characters correctly.
 //
-// Pipeline: FPDFText_GetCharBox -> hb_shape (ligature clusters) ->
+// Pipeline: FPDFText_GetCharBox -> harfrust shaping (ligature clusters) ->
 //           ICU BiDi (visual order) -> libunibreak (grapheme clusters) ->
 //           FPDFPageObj_CreateNewRect -> qpdf stream rebuild
 
 // Glyph-aware redaction configuration flags (combinable via bitwise OR)
-#define JPDFIUM_GLYPH_LIGATURE_AWARE 0x0001  // HarfBuzz cluster mapping for ligatures
+#define JPDFIUM_GLYPH_LIGATURE_AWARE 0x0001  // shaped-cluster mapping for ligatures
 #define JPDFIUM_GLYPH_BIDI_AWARE 0x0002      // ICU BiDi visual order resolution
 #define JPDFIUM_GLYPH_GRAPHEME_SAFE 0x0004   // libunibreak grapheme cluster boundaries
 #define JPDFIUM_GLYPH_REMOVE_STREAM 0x0008   // qpdf structural content removal
