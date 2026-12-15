@@ -326,8 +326,8 @@ struct StubFlashText {
 std::unordered_map<int64_t, StubDoc> g_docs;
 std::unordered_map<int64_t, std::string> g_page_text;
 std::unordered_map<int64_t, int> g_page_annots;  // page -> pending REDACT count
-std::unordered_map<int64_t, std::vector<std::array<float, 4>>>
-    g_page_redact_rects;  // page -> REDACT rects (x, y, w, h), parallel to g_page_annots
+// page -> created rects, parallel to g_page_annots (same invariant: size == count)
+std::unordered_map<int64_t, std::vector<std::array<float, 4>>> g_page_redact_rects;
 std::unordered_map<int64_t, int64_t> g_page_doc;  // page -> owning doc handle
 std::unordered_map<int64_t, int32_t> g_page_idx;  // page -> page index in doc
 std::unordered_map<int64_t, StubPattern> g_pcre;
@@ -1332,7 +1332,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
             if (words[i]) matches += count_occurrences(text, words[i], case_sensitive != 0);
     }
     g_page_annots[page] += matches;
-    for (int i = 0; i < matches; ++i) g_page_redact_rects[page].push_back({0, 0, 0, 0});
+    for (int i = 0; i < matches; ++i) g_page_redact_rects[page].push_back({0.f, 0.f, 0.f, 0.f});
     if (match_count) *match_count = matches;
     if (StubDoc* doc = stubDocForPage(page)) {
         doc->unappliedRedactMarksCount += matches;
@@ -1357,18 +1357,17 @@ int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
     std::string out = "[";
     bool first = true;
     if (auto it = g_page_redact_rects.find(page); it != g_page_redact_rects.end()) {
-        int idx = 0;
-        for (const auto& r : it->second) {
-            char entry[128];
-            std::snprintf(entry, sizeof(entry),
-                          "%s{\"idx\":%d,\"x\":%g,\"y\":%g,\"w\":%g,\"h\":%g}", first ? "" : ",",
-                          idx++, static_cast<double>(r[0]), static_cast<double>(r[1]),
+        char buf[160];
+        for (size_t i = 0; i < it->second.size(); ++i) {
+            const auto& r = it->second[i];
+            std::snprintf(buf, sizeof(buf), "%s{\"idx\":%zu,\"x\":%g,\"y\":%g,\"w\":%g,\"h\":%g}",
+                          first ? "" : ",", i, static_cast<double>(r[0]), static_cast<double>(r[1]),
                           static_cast<double>(r[2]), static_cast<double>(r[3]));
-            out += entry;
+            out += buf;
             first = false;
         }
     }
-    out += ']';
+    out += "]";
     *json = dup_cstring(out);
     return JPDFIUM_OK;
 }
@@ -1379,7 +1378,7 @@ int32_t jpdfium_annot_remove_redact(int64_t page, int32_t annot_index) noexcept 
     // real implementation; decrementing the count alone desyncs the two.
     auto rit = g_page_redact_rects.find(page);
     if (rit == g_page_redact_rects.end() || annot_index < 0 ||
-        annot_index >= static_cast<int>(rit->second.size())) {
+        static_cast<size_t>(annot_index) >= rit->second.size()) {
         return JPDFIUM_ERR_NOT_FOUND;
     }
     rit->second.erase(rit->second.begin() + annot_index);

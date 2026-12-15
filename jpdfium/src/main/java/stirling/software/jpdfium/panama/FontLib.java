@@ -36,10 +36,26 @@ public final class FontLib {
                 : null;
     }
 
+    // Font data is copied into the caller's arena below: heap segments are
+    // rejected on non-critical downcalls, and these calls are unbounded in
+    // the input size (one lookup per codepoint), so critical(true) is
+    // unsafe here regardless of the copy.
     private static final MethodHandle jpdfium_font_covers_text =
             Symbols.downcallOptional("jpdfium_font_covers_text",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS));
 
+    // Font classification only reads the program during the call.
+    private static final MethodHandle jpdfium_font_classify =
+            Symbols.downcallOptional("jpdfium_font_classify",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+
+    // Subsetting copies only the output; the source font is read during the call.
+    private static final MethodHandle jpdfium_font_subset =
+            Symbols.downcallOptional("jpdfium_font_subset",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT,
+                            JAVA_INT, ADDRESS, ADDRESS));
+
+    // Shaping only reads the font program during the call (see above).
     private static final MethodHandle jpdfium_text_shape =
             Symbols.downcallOptional("jpdfium_text_shape",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS));
@@ -110,8 +126,14 @@ public final class FontLib {
             try {
                 if (jpdfium_text_shape_packed != null) {
                     try (Arena a = Arena.ofConfined()) {
-                        MemorySegment outSeg = a.allocate(ADDRESS);
-                        MemorySegment countSeg = a.allocate(JAVA_INT);
+                        // One allocation for both out-params: pointer at 0,
+                        // glyph count at ADDRESS.byteSize().
+                        // ADDRESS layout requests pointer alignment: the native
+                        // shaper writes a pointer at offset 0, so the block
+                        // must not come back byte-aligned only.
+                        MemorySegment outSeg = a.allocate(ADDRESS, 2);
+                        MemorySegment countSeg = outSeg.asSlice(
+                                ADDRESS.byteSize(), JAVA_INT.byteSize());
                         JpdfiumLib.check((int) jpdfium_text_shape_packed.invokeExact(
                                 a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
                                 a.allocateFrom(text), fontSize, outSeg, countSeg), "textShape");
@@ -193,12 +215,22 @@ public final class FontLib {
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
-                JpdfiumLib.check(JpdfiumH.jpdfium_font_classify(
-                        a.allocateFrom(JAVA_BYTE, fontData), fontData.length, ptrSeg), "fontClassify");
+                if (jpdfium_font_classify == null) {
+                    throw new JPDFiumException("jpdfium_font_classify not in this native build");
+                }
+                JpdfiumLib.check((int) jpdfium_font_classify.invokeExact(
+                        a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length, ptrSeg),
+                        "fontClassify");
                 MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
                 String result = FfmHelper.readNativeString(strPtr);
                 JpdfiumH.jpdfium_free_string(strPtr);
                 return result;
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                if (t instanceof JPDFiumException jpdfiumException) {
+                    throw jpdfiumException;
+                }
+                throw new JPDFiumException("fontClassify failed", t);
             }
         });
     }
@@ -262,10 +294,13 @@ public final class FontLib {
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
+                if (jpdfium_font_subset == null) {
+                    throw new JPDFiumException("jpdfium_font_subset not in this native build");
+                }
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
                 MemorySegment lenSeg = a.allocate(JAVA_LONG);
-                JpdfiumLib.check(JpdfiumH.jpdfium_font_subset(
-                        a.allocateFrom(JAVA_BYTE, fontData), fontData.length,
+                JpdfiumLib.check((int) jpdfium_font_subset.invokeExact(
+                        a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
                         a.allocateFrom(JAVA_INT, codepoints), codepoints.length,
                         retainGids ? 1 : 0,
                         ptrSeg, lenSeg), "fontSubset");
@@ -274,6 +309,12 @@ public final class FontLib {
                 byte[] result = nativePtr.reinterpret(len).toArray(JAVA_BYTE);
                 JpdfiumH.jpdfium_free_buffer(nativePtr);
                 return result;
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                if (t instanceof JPDFiumException jpdfiumException) {
+                    throw jpdfiumException;
+                }
+                throw new JPDFiumException("fontSubset failed", t);
             }
         });
     }
