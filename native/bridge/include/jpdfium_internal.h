@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -23,6 +24,14 @@
 #include <vector>
 
 #include "jpdfium_registry.h"
+
+// True when regenerating content on `doc` cannot make PDFium enumerate a
+// branch dictionary as a flat page: its traversal treats any kid without
+// /Kids as a page, and the CPDF_Page constructor CHECK-fails (SIGTRAP) on
+// /Type /Pages dictionaries. Checked on a serialized copy via QPDF and
+// fails closed on any serialize/parse failure (see jpdfium_redact.cpp).
+struct DocCore;
+bool pageTreeGenerateSafe(DocCore* core);
 
 struct TransparentStringHash {
     using is_transparent = void;
@@ -187,6 +196,10 @@ struct DocCore {
     // on the page dict (page-tree leaf), for generateContentVerdictGeneration.
     std::optional<std::vector<bool>> generateContentLeafVerdicts;
     int64_t generateContentVerdictGeneration = -1;
+    // Cached pageTreeGenerateSafe verdict: PDFium page edits only add real
+    // leaves, so it is recomputed only when the generation changes.
+    int64_t pageTreeVerdictGeneration = -1;
+    bool pageTreeVerdict = false;
     // Monotonic metadata mutation counter. XMP snapshots carry the value they
     // observed so a candidate cannot be committed after /Info was stripped.
     int64_t metadataRevision = 0;
