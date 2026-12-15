@@ -204,7 +204,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                             std::vector<FPDF_PAGEOBJECT>* paintedCovers, const FS_RECTF* cropRect,
                             bool skipTextObjects, bool* refusedUnmodified) {
     if (matches.empty()) return JPDFIUM_OK;
-    if (!pageTreeGenerateSafe(doc)) return JPDFIUM_ERR_NATIVE;
+    if (!pageTreeGenerateSafe(core.get())) return JPDFIUM_ERR_NATIVE;
 
     const CoverAnchors coverAnchors =
         cropRect ? CoverAnchors{}

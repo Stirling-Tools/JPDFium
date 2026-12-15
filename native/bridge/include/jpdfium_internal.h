@@ -29,7 +29,8 @@
 // /Kids as a page, and the CPDF_Page constructor CHECK-fails (SIGTRAP) on
 // /Type /Pages dictionaries. Checked on a serialized copy via QPDF and
 // fails closed on any serialize/parse failure (see jpdfium_redact.cpp).
-bool pageTreeGenerateSafe(FPDF_DOCUMENT doc);
+struct DocCore;
+bool pageTreeGenerateSafe(DocCore* core);
 
 struct TransparentStringHash {
     using is_transparent = void;
@@ -190,6 +191,10 @@ struct DocCore {
     // replaced (document reload, page raster replacement). Pages capture it
     // at open; a mismatch means their FPDF_PAGE outlived its document.
     int64_t generation = 0;
+    // Cached pageTreeGenerateSafe verdict: PDFium page edits only add real
+    // leaves, so it is recomputed only when the generation changes.
+    int64_t pageTreeVerdictGeneration = -1;
+    bool pageTreeVerdict = false;
     // Monotonic metadata mutation counter. XMP snapshots carry the value they
     // observed so a candidate cannot be committed after /Info was stripped.
     int64_t metadataRevision = 0;

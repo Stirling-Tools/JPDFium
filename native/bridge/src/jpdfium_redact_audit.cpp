@@ -329,7 +329,7 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) ||
         w <= 0.0f || h <= 0.0f || !std::isfinite(margin) || margin < 0.0f)
         return JPDFIUM_ERR_INVALID;
-    if (!pageTreeGenerateSafe(pw->doc)) return JPDFIUM_ERR_NATIVE;
+    if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
 
     try {
         const float cL = x, cB = y, cR = x + w, cT = y + h;

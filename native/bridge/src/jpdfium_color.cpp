@@ -1255,7 +1255,7 @@ JPDFIUM_EXPORT int32_t jpdfium_color_page_images_to_cmyk_ex(int64_t doc_handle, 
         if (jpdfium_has_rust() == 0) return JPDFIUM_ERR_NOT_FOUND;
         DocWrapper* wrapper = decodeDoc(doc_handle);
         if (!wrapper || !wrapper->core || !wrapper->core->doc) return JPDFIUM_ERR_INVALID;
-        if (!pageTreeGenerateSafe(wrapper->core->doc)) return JPDFIUM_ERR_NATIVE;
+        if (!pageTreeGenerateSafe(wrapper->core.get())) return JPDFIUM_ERR_NATIVE;
 
         UniquePage page(FPDF_LoadPage(wrapper->core->doc, page_index));
         if (!page) return JPDFIUM_ERR_NOT_FOUND;
@@ -1311,7 +1311,7 @@ JPDFIUM_EXPORT int32_t jpdfium_color_document_images_to_cmyk_ex(int64_t doc_hand
         if (jpdfium_has_rust() == 0) return JPDFIUM_ERR_NOT_FOUND;
         DocWrapper* wrapper = decodeDoc(doc_handle);
         if (!wrapper || !wrapper->core || !wrapper->core->doc) return JPDFIUM_ERR_INVALID;
-        if (!pageTreeGenerateSafe(wrapper->core->doc)) return JPDFIUM_ERR_NATIVE;
+        if (!pageTreeGenerateSafe(wrapper->core.get())) return JPDFIUM_ERR_NATIVE;
 
         const int page_count = FPDF_GetPageCount(wrapper->core->doc);
         std::vector<UniquePage> pages;
