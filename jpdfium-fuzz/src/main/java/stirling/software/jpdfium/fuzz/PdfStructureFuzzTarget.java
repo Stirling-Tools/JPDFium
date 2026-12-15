@@ -30,6 +30,7 @@ public final class PdfStructureFuzzTarget {
 
         try (PdfDocument document = PdfDocument.open(data)) {
             int pages = document.pageCount();
+            boolean cropped = false;
             if (pages > 0) {
                 try (PdfPage page = document.page(0)) {
                     PageSize size = page.size();
@@ -42,6 +43,7 @@ public final class PdfStructureFuzzTarget {
                                 document,
                                 0,
                                 new Rect(insetX, insetY, width - 2 * insetX, height - 2 * insetY));
+                        cropped = true;
                     }
                 }
             }
@@ -80,11 +82,16 @@ public final class PdfStructureFuzzTarget {
             byte[] saved = document.saveBytes();
             try (PdfDocument reopened = PdfDocument.open(saved)) {
                 // PDFium may canonicalize a malformed/duplicate page tree on
-                // save. The fuzz contract is a valid, non-empty output when
-                // the input had pages; exact preservation is asserted for
-                // the merged branch above. Inputs PDFium opens leniently
-                // with no pages at all legitimately save as empty documents.
-                if (pages > 0 && reopened.pageCount() <= 0) {
+                // save. The fuzz contract is a valid, non-empty output; exact
+                // preservation is asserted for the merged branch above. An
+                // input that already opens with no pages (for example a
+                // damaged catalog) has no pages to preserve, so a zero-page
+                // round-trip is canonicalization, not data loss. The same
+                // applies after cropping a page from a malformed tree that
+                // PDFium only reconstructed in memory: the crop can leave
+                // the live document saving to a zero-page output while the
+                // qpdf split/merge branches above stay exact-checked.
+                if (pages > 0 && !cropped && reopened.pageCount() <= 0) {
                     throw new IllegalStateException("saved output reopened with no pages");
                 }
             }

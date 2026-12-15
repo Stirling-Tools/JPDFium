@@ -374,6 +374,17 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
             if (!obj) continue;
             float ol, ob, or_, ot;
             if (FPDFPageObj_GetBounds(obj, &ol, &ob, &or_, &ot)) {
+                // Fail closed on absurd object bounds: fission clips path
+                // objects through Skia, whose path-boolean ops loop forever
+                // on coordinates in the millions (float precision makes
+                // coincident-point matching oscillate). Damaged content
+                // routinely produces multi-million-unit paths; no legitimate
+                // page (max ~1.04M units at the 14,400-inch PDF limit) does.
+                constexpr float kMaxSaneCoord = 2000000.0f;
+                for (float coord : {ol, ob, or_, ot}) {
+                    if (!std::isfinite(coord) || std::abs(coord) > kMaxSaneCoord)
+                        return JPDFIUM_ERR_INVALID;
+                }
                 pageMinX = std::min(pageMinX, ol);
                 pageMinY = std::min(pageMinY, ob);
                 pageMaxX = std::max(pageMaxX, or_);
