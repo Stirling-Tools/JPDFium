@@ -188,9 +188,9 @@ public final class PdfTextExtractor {
                             case 'o' -> {
                                 // ox/oy carry the baseline origin; obj is the PDFium
                                 // text-object identity used to group runs.
-                                int second = cursor + 1 < keyEnd ? json.charAt(cursor + 1) : 0;
+                                int second = cursor + 2 < keyEnd ? json.charAt(cursor + 2) : 0;
                                 if (keyLength == 3 && second == 'b') {
-                                    textObjectId = Long.parseLong(json, valueStart, valueEnd, 10);
+                                    textObjectId = Long.parseUnsignedLong(json, valueStart, valueEnd, 10);
                                 } else if (keyLength == 2 && second == 'x') {
                                     originX = parseFloatFast(json, valueStart, valueEnd);
                                 } else if (keyLength == 2 && second == 'y') {

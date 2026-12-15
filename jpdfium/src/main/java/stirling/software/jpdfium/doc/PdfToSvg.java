@@ -980,22 +980,18 @@ public final class PdfToSvg {
 
     private static void appendStrokeDetail(StringBuilder out, MemorySegment rawPath) {
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment slot = arena.allocate(JAVA_INT);
-            if ((int) PathBindings.FPDFPageObj_GetLineCap.invokeExact(rawPath, slot) != 0) {
-                switch (slot.get(JAVA_INT, 0)) {
-                    case 0 -> out.append(" stroke-linecap=\"butt\"");
-                    case 1 -> out.append(" stroke-linecap=\"round\"");
-                    case 2 -> out.append(" stroke-linecap=\"square\"");
-                    default -> { }
-                }
+            // PDFium returns the cap/join itself, -1 on error.
+            switch ((int) PathBindings.FPDFPageObj_GetLineCap.invokeExact(rawPath)) {
+                case 0 -> out.append(" stroke-linecap=\"butt\"");
+                case 1 -> out.append(" stroke-linecap=\"round\"");
+                case 2 -> out.append(" stroke-linecap=\"square\"");
+                default -> { }
             }
-            if ((int) PathBindings.FPDFPageObj_GetLineJoin.invokeExact(rawPath, slot) != 0) {
-                switch (slot.get(JAVA_INT, 0)) {
-                    case 0 -> out.append(" stroke-linejoin=\"miter\"");
-                    case 1 -> out.append(" stroke-linejoin=\"round\"");
-                    case 2 -> out.append(" stroke-linejoin=\"bevel\"");
-                    default -> { }
-                }
+            switch ((int) PathBindings.FPDFPageObj_GetLineJoin.invokeExact(rawPath)) {
+                case 0 -> out.append(" stroke-linejoin=\"miter\"");
+                case 1 -> out.append(" stroke-linejoin=\"round\"");
+                case 2 -> out.append(" stroke-linejoin=\"bevel\"");
+                default -> { }
             }
             int dashCount = (int) PathBindings.FPDFPageObj_GetDashCount.invokeExact(rawPath);
             if (dashCount > 0) {

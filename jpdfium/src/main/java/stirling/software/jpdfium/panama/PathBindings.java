@@ -51,10 +51,10 @@ public final class PathBindings {
             FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_LONG));
 
     public static final MethodHandle FPDFPageObj_GetLineCap = downcall("FPDFPageObj_GetLineCap",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
     public static final MethodHandle FPDFPageObj_GetLineJoin = downcall("FPDFPageObj_GetLineJoin",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
     public static final MethodHandle FPDFPageObj_GetDashCount = downcall("FPDFPageObj_GetDashCount",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));

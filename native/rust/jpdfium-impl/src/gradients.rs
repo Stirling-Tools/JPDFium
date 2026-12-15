@@ -13,6 +13,7 @@ const STOPS: usize = 32;
 
 /// Never emit more than this many gradients for one page.
 const MAX_GRADIENTS: usize = 4096;
+const MAX_PAINTS: usize = 65536;
 
 /// 2x3 affine matrix (PDF `cm` order): `x' = a x + c y + e`, `y' = b x + d y + f`.
 #[derive(Clone, Copy)]
@@ -166,6 +167,14 @@ impl Cs {
 }
 
 fn resolve_colour_space(doc: &Document, object: &Object) -> Option<Cs> {
+    resolve_colour_space_at(doc, object, 0)
+}
+
+// Depth-capped: a self-referencing /Indexed base would otherwise overflow the stack.
+fn resolve_colour_space_at(doc: &Document, object: &Object, depth: u32) -> Option<Cs> {
+    if depth > 1 {
+        return None;
+    }
     let (_, object) = doc.dereference(object).ok()?;
     if let Ok(name) = object.as_name() {
         return match name {
@@ -192,7 +201,7 @@ fn resolve_colour_space(doc: &Document, object: &Object) -> Option<Cs> {
             }
         }
         b"Indexed" | b"I" => {
-            let base = resolve_colour_space(doc, array.get(1)?)?;
+            let base = resolve_colour_space_at(doc, array.get(1)?, depth + 1)?;
             let hival = doc.dereference(array.get(2)?).ok()?.1.as_i64().ok()? as usize;
             let lookup_object = doc.dereference(array.get(3)?).ok()?.1;
             let lookup = match lookup_object {
@@ -348,6 +357,16 @@ fn read_range(doc: &Document, object: &Object) -> Vec<(f32, f32)> {
 }
 
 fn resolve_function(doc: &Document, object: &Object) -> Option<Func> {
+    let mut budget = 256u32;
+    resolve_function_at(doc, object, 0, &mut budget)
+}
+
+// Depth and node budget bound self-referencing or fan-out stitching graphs.
+fn resolve_function_at(doc: &Document, object: &Object, depth: u32, budget: &mut u32) -> Option<Func> {
+    if depth > 8 || *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
     let (_, object) = doc.dereference(object).ok()?;
 
     // A shading `/Function` may be an array of single-output functions, one per
@@ -388,9 +407,12 @@ fn resolve_function(doc: &Document, object: &Object) -> Option<Func> {
                 .1
                 .as_array()
                 .ok()?;
+            if functions.len() > 64 {
+                return None;
+            }
             let mut funcs = Vec::with_capacity(functions.len());
             for function in functions {
-                funcs.push(resolve_function(doc, function)?);
+                funcs.push(resolve_function_at(doc, function, depth + 1, budget)?);
             }
             if funcs.is_empty() || funcs.len() > 64 {
                 return None;
@@ -740,12 +762,14 @@ fn blend_name(value: &Object) -> Option<String> {
         Object::Array(items) => items.first()?,
         other => other,
     };
-    let text = String::from_utf8(name.as_name().ok()?.to_vec()).ok()?;
-    if text.is_empty() || text.eq_ignore_ascii_case("Normal") {
-        None
-    } else {
-        Some(text)
-    }
+    // Allowlist: the name is written verbatim into an SVG style attribute.
+    const MODES: [&str; 15] = [
+        "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
+        "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color",
+        "Luminosity",
+    ];
+    let raw = name.as_name().ok()?;
+    MODES.iter().find(|m| m.as_bytes() == raw).map(|m| m.to_string())
 }
 
 fn resource_entry<'a>(
@@ -863,10 +887,13 @@ fn walk(
     gradients: &mut Vec<Gradient>,
     names: &mut HashMap<Vec<u8>, usize>,
     paints: &mut Vec<Paint>,
+    budget: &mut u32,
 ) -> bool {
-    if depth > 8 {
+    // Shared walk budget: a form that Does itself k times would cost k^8 walks.
+    if depth > 8 || *budget == 0 {
         return true;
     }
+    *budget -= 1;
     let Ok(content) = Content::decode(data) else {
         return false;
     };
@@ -1003,6 +1030,7 @@ fn walk(
                                         gradients,
                                         names,
                                         paints,
+                                        budget,
                                     );
                                 }
                             }
@@ -1020,7 +1048,7 @@ fn walk(
                             .pattern_name
                             .as_ref()
                             .and_then(|n| names.get(n).copied());
-                        if gradient.is_some() || state.blend.is_some() {
+                        if (gradient.is_some() || state.blend.is_some()) && paints.len() < MAX_PAINTS {
                             paints.push(Paint {
                                 bbox: state.ctm.bounds_of(local),
                                 gradient,
@@ -1102,6 +1130,7 @@ fn page_records(doc: &Document, page_id: ObjectId) -> Option<(Vec<Gradient>, Vec
     let mut names = HashMap::new();
     let mut paints = Vec::new();
     let content = page_content_bytes(doc, page_id);
+    let mut budget = 1024u32;
     let decoded = walk(
         doc,
         Some(resources),
@@ -1111,6 +1140,7 @@ fn page_records(doc: &Document, page_id: ObjectId) -> Option<(Vec<Gradient>, Vec
         &mut gradients,
         &mut names,
         &mut paints,
+        &mut budget,
     );
     if !decoded {
         // Unparsable content stream: fall back to every pattern the page declares.

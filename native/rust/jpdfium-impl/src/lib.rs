@@ -596,6 +596,23 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     out_w: *mut i32,
     out_h: *mut i32,
 ) -> i32 {
+    // Now reachable from every ImageIO.read: a resvg panic must not abort the JVM.
+    ffi_guard(|| unsafe {
+        svg_to_rgba_impl(svg, svg_len, width, height, out_ptr, out_len, out_w, out_h)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn svg_to_rgba_impl(
+    svg: *const u8,
+    svg_len: usize,
+    width: i32,
+    height: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+    out_w: *mut i32,
+    out_h: *mut i32,
+) -> i32 {
     if svg.is_null() || svg_len == 0 || out_ptr.is_null() || out_len.is_null() {
         return JPDFIUM_ERR_GENERIC;
     }
