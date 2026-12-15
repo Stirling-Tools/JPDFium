@@ -401,7 +401,7 @@ public final class PdfProcessPool implements AutoCloseable {
                     "worker did not respond within " + timeoutMillis + " ms (" + what + ")");
         }
 
-        void destroyQuietly() {
+            void destroyQuietly() {
             try {  // NOPMD - child process cleanup is not a closable resource
                 closeQuietly(toChild);
                 try {

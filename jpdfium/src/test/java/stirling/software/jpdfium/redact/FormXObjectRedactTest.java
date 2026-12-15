@@ -374,9 +374,9 @@ class FormXObjectRedactTest {
             after = page.renderAt(DPI).toBufferedImage();
         }
         double scale = DPI / 72.0;
-        int leftX = (int) ((60.0) * scale);
+        int leftX = (int) (60.0 * scale);
         int leftY = (int) ((pageH - 650.0) * scale);
-        int rightX = (int) ((200.0) * scale);
+        int rightX = (int) (200.0 * scale);
         int rightY = leftY;
         int pl = after.getRGB(leftX, leftY) & 0xFFFFFF;
         int pr = after.getRGB(rightX, rightY) & 0xFFFFFF;
@@ -387,7 +387,7 @@ class FormXObjectRedactTest {
         assertTrue(pr == 0x1E1EC8 || pr == 0xC81E1E || (pr & 0xFF) > 0x80,
                 "right half changed unexpectedly: " + Integer.toHexString(pr));
         // And no change outside the region: compare far corners.
-        int cornerX = (int) ((300.0) * scale);
+        int cornerX = (int) (300.0 * scale);
         assertEquals(before.getRGB(cornerX, leftY), after.getRGB(cornerX, leftY));
     }
 

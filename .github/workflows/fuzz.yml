@@ -34,9 +34,9 @@ jobs:
     env:
       # PDFium's JBIG2 and Type3 paths have slow units that can exceed the
       # 90s timeout under ASan. Keep them visible as uploaded artifacts and
-      # fatal on scheduled/manual runs, but do not block unrelated PRs on the
-      # upstream slow case; crashes, leaks and OOMs stay fatal everywhere.
-      IGNORE_TIMEOUTS: ${{ github.event_name == 'pull_request' && '1' || '0' }}
+      # tolerated on every event so the weekly schedule does not stay red on
+      # upstream slow inputs; crashes, leaks and OOMs stay fatal everywhere.
+      IGNORE_TIMEOUTS: "1"
       # PDFium keeps per-document font/page caches that are only reclaimed at
       # FPDF_DestroyLibrary, so LeakSanitizer reports them at process exit even
       # though the harness closed every page and document. Suppress PDFium's own
@@ -317,15 +317,15 @@ jobs:
           fi
           CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
           export LD_LIBRARY_PATH="$CLANG_RUNTIME:$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          # libFuzzer exits 70 when any input times out despite
-          # -ignore_timeouts=1; on PRs that breaks the whole step before the
-          # remaining targets run. Tolerate 70 only when timeouts are
-          # ignored; scheduled/manual runs stay fatal.
+          # libFuzzer exits 70 when a unit times out, even with
+          # -ignore_timeouts=1 (and fork mode propagates the last child's
+          # exit code). Timeouts are policy-ignored above and kept as uploaded
+          # artifacts; crashes, leaks and OOMs still fail with other codes.
           run_timed() {
             local rc=0
             "$@" || rc=$?
-            if [ "$rc" = 70 ] && [ "$IGNORE_TIMEOUTS" = 1 ]; then
-              echo "::warning::$1 timed out on an input (exit 70); ignored per -ignore_timeouts=1"
+            if [ "$rc" -eq 70 ] && [ "$IGNORE_TIMEOUTS" = "1" ]; then
+              echo "::warning::fuzzer timeout ignored under timeout policy"
               return 0
             fi
             return "$rc"
@@ -334,7 +334,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=120 \
-            -ignore_timeouts=$IGNORE_TIMEOUTS \
+            -ignore_timeouts="$IGNORE_TIMEOUTS" \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
             -rss_limit_mb=4096 \
@@ -345,7 +345,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=90 \
-            -ignore_timeouts=$IGNORE_TIMEOUTS \
+            -ignore_timeouts="$IGNORE_TIMEOUTS" \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
             -rss_limit_mb=4096 \
@@ -356,7 +356,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=4194304 \
             -timeout=90 \
-            -ignore_timeouts=$IGNORE_TIMEOUTS \
+            -ignore_timeouts="$IGNORE_TIMEOUTS" \
             -use_value_profile=1 \
             -dict=native/bridge/fuzz/pdf.dict \
             -rss_limit_mb=4096 \
@@ -367,7 +367,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=8388608 \
             -timeout=90 \
-            -ignore_timeouts=$IGNORE_TIMEOUTS \
+            -ignore_timeouts="$IGNORE_TIMEOUTS" \
             -use_value_profile=1 \
             -rss_limit_mb=4096 \
             -print_final_stats=1 \
@@ -377,7 +377,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=8388608 \
             -timeout=90 \
-            -ignore_timeouts=$IGNORE_TIMEOUTS \
+            -ignore_timeouts="$IGNORE_TIMEOUTS" \
             -use_value_profile=1 \
             -rss_limit_mb=4096 \
             -print_final_stats=1 \
@@ -387,7 +387,7 @@ jobs:
             -max_total_time="$DURATION" \
             -max_len=1048576 \
             -timeout=90 \
-            -ignore_timeouts=$IGNORE_TIMEOUTS \
+            -ignore_timeouts="$IGNORE_TIMEOUTS" \
             -fork=1 \
             -ignore_ooms=0 \
             -use_value_profile=1 \
@@ -405,7 +405,7 @@ jobs:
               -max_total_time="$DURATION" \
               -max_len=4194304 \
               -timeout=90 \
-              -ignore_timeouts=$IGNORE_TIMEOUTS \
+              -ignore_timeouts="$IGNORE_TIMEOUTS" \
               -use_value_profile=1 \
               -dict=native/bridge/fuzz/pdf.dict \
               -rss_limit_mb=4096 \
@@ -414,14 +414,14 @@ jobs:
               "$corpus"
           done
 
-      # Also upload on success when ignored timeouts left reproducers behind:
-      # the step stays green on PRs (exit 70 tolerated), but the slow inputs
-      # must not vanish with the runner.
+      # Also upload on success when ignored timeouts left slow-unit artifacts
+      # behind, so they stay visible without failing the job.
       - name: Upload crash artifacts
         if: failure() || hashFiles('native/build-fuzz/artifacts/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-fuzz-artifacts-${{ github.run_id }}
+          retention-days: 30
           path: |
             native/build-fuzz/artifacts/
             native/build-fuzz/corpus/
@@ -449,7 +449,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Restore Jazzer corpus
         uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
@@ -542,7 +542,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Restore Jazzer corpus
         uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0

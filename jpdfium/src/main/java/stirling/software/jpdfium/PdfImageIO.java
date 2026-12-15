@@ -329,16 +329,34 @@ public final class PdfImageIO {
             throw new IllegalArgumentException("images must not be empty");
         }
         int maxWidth = 0;
-        int totalHeight = 0;
+        long totalHeightLong = 0;
         for (BufferedImage img : images) {
             if (img != null) {
                 maxWidth = Math.max(maxWidth, img.getWidth());
-                totalHeight += img.getHeight();
+                totalHeightLong += img.getHeight();
             }
         }
-        if (maxWidth <= 0 || totalHeight <= 0) {
+        if (maxWidth <= 0 || totalHeightLong <= 0) {
             throw new IllegalArgumentException("Combined image dimensions must be greater than zero");
         }
+        if (totalHeightLong > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Combined image height " + totalHeightLong + " exceeds the maximum");
+        }
+        // The canvas is maxWidth x totalHeight, which can be far larger than
+        // the sum of the source pixels when frame aspect ratios differ
+        // (e.g. a tall-narrow frame plus a short-wide frame). Reject it before
+        // allocating instead of dying with OutOfMemoryError in the raster.
+        long canvasPixels = (long) maxWidth * totalHeightLong;
+        if (canvasPixels > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Combined image pixels " + canvasPixels + " exceeds the maximum");
+        }
+        if (ImageCodecs.MAX_IMAGE_PIXELS > 0 && canvasPixels > ImageCodecs.MAX_IMAGE_PIXELS) {
+            throw new IllegalArgumentException("Combined image pixels " + canvasPixels
+                    + " exceed jpdfium.image.max_pixels=" + ImageCodecs.MAX_IMAGE_PIXELS);
+        }
+        int totalHeight = (int) totalHeightLong;
 
         int targetType;
         if (colorType != null) {

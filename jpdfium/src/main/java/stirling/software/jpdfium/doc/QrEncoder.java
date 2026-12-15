@@ -526,7 +526,7 @@ final class QrEncoder {
             case 3 -> (row + col) % 3 == 0;
             case 4 -> (row / 2 + col / 3) % 2 == 0;
             case 5 -> maskValue == 0;
-            case 6 -> (maskValue) % 2 == 0;
+            case 6 -> maskValue % 2 == 0;
             case 7 -> ((row + col) % 2 + (row * col) % 3) % 2 == 0;
             default -> false;
         };

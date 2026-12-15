@@ -48,6 +48,8 @@ class AllocationVerificationTest {
     private static ThreadMXBean threadBean;
     private static long threadId;
 
+    // The shared arena intentionally lives for the whole test class.
+    @SuppressWarnings("MustBeClosedChecker")
     @BeforeAll
     static void setUp() throws Exception {
         NativeLoader.ensureLoaded();

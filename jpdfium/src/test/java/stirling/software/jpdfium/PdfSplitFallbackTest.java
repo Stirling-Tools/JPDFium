@@ -236,26 +236,26 @@ class PdfSplitFallbackTest {
         long[] offsets = new long[3 + 2 * pages];
         try (CountingOutput os = new CountingOutput(Files.newOutputStream(out))) {
             os.ascii("%PDF-1.4\n");
-            offsets[1] = os.count;
+            offsets[1] = os.written;
             os.ascii("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n");
-            offsets[2] = os.count;
+            offsets[2] = os.written;
             StringBuilder kids = new StringBuilder();
             for (int i = 0; i < pages; i++) kids.append(3 + i).append(" 0 R ");
             os.ascii("2 0 obj<</Type/Pages/Kids[" + kids.toString().trim() + "]/Count " + pages
                     + ">>endobj\n");
             int firstContent = 3 + pages;
             for (int i = 0; i < pages; i++) {
-                offsets[3 + i] = os.count;
+                offsets[3 + i] = os.written;
                 os.ascii((3 + i) + " 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents "
                         + (firstContent + i) + " 0 R>>endobj\n");
             }
             for (int i = 0; i < pages; i++) {
-                offsets[firstContent + i] = os.count;
+                offsets[firstContent + i] = os.written;
                 os.ascii((firstContent + i) + " 0 obj<</Length " + filler.length + ">>\nstream\n");
                 os.write(filler);
                 os.ascii("\nendstream\nendobj\n");
             }
-            long xref = os.count;
+            long xref = os.written;
             os.ascii("xref\n0 " + offsets.length + "\n0000000000 65535 f \n");
             for (int i = 1; i < offsets.length; i++) {
                 os.ascii(String.format(Locale.ROOT, "%010d 00000 n \n", offsets[i]));
@@ -266,7 +266,7 @@ class PdfSplitFallbackTest {
     }
 
     private static final class CountingOutput extends BufferedOutputStream {
-        long count;
+        long written;
 
         CountingOutput(OutputStream out) {
             super(out, 1 << 16);
@@ -279,7 +279,7 @@ class PdfSplitFallbackTest {
         @Override
         public synchronized void write(byte[] b, int off, int len) throws IOException {
             super.write(b, off, len);
-            count += len;
+            written += len;
         }
     }
 }

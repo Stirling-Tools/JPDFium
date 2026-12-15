@@ -283,7 +283,7 @@ public final class PathologicalPdfFactory {
         sb.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
         sb.append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
         sb.append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n");
-        sb.append("4 0 obj\n<< /Filter /FlateDecode /Length 6 >>\nstream\n\u0078\u009c\u0003\u0000\u0000\u0001\nendstream\nendobj\n");
+        sb.append("4 0 obj\n<< /Filter /FlateDecode /Length 6 >>\nstream\nx\u009c\u0003\u0000\u0000\u0001\nendstream\nendobj\n");
         appendTrailer(sb, 5, 1);
         return sb.toString().getBytes(StandardCharsets.ISO_8859_1);
     }
@@ -293,7 +293,7 @@ public final class PathologicalPdfFactory {
         sb.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
         sb.append("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
         sb.append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n");
-        sb.append("4 0 obj\n<< /Filter /FlateDecode /Length 12 >>\nstream\n\u0078\u009c\u00cb\u00c9\u00c9\u0007\u0000\u00ff\u00ff\u00ff\u00ff\nendstream\nendobj\n");
+        sb.append("4 0 obj\n<< /Filter /FlateDecode /Length 12 >>\nstream\nx\u009c\u00cb\u00c9\u00c9\u0007\u0000\u00ff\u00ff\u00ff\u00ff\nendstream\nendobj\n");
         appendTrailer(sb, 5, 1);
         return sb.toString().getBytes(StandardCharsets.ISO_8859_1);
     }
@@ -332,12 +332,14 @@ public final class PathologicalPdfFactory {
     }
 
     private static byte[] createBrokenToUnicodeCMap() {
-        String cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
-                + "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
-                + "/CMapName /Custom-ToUnicode def\n"
-                + "1 begincodespacerange <00> <FF> endcodespacerange\n"
-                + "1 beginbfrange <00> <05> [<D800> <DBFF> <DC00>] endbfrange\n"
-                + "endcmap CMapName currentdict /CMap defineresource pop end end\n";
+        String cmap = """
+                /CIDInit /ProcSet findresource begin 12 dict begin begincmap
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+                /CMapName /Custom-ToUnicode def
+                1 begincodespacerange <00> <FF> endcodespacerange
+                1 beginbfrange <00> <05> [<D800> <DBFF> <DC00>] endbfrange
+                endcmap CMapName currentdict /CMap defineresource pop end end
+                """;
 
         StringBuilder sb = new StringBuilder("%PDF-1.4\n");
         sb.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");

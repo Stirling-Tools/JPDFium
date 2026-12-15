@@ -794,7 +794,7 @@ namespace {
 
 bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     struct Writer : FPDF_FILEWRITE {
-        std::vector<uint8_t>* out;
+        std::vector<uint8_t>* out = nullptr;
         bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* writer = static_cast<Writer*>(self);
@@ -818,19 +818,22 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     return ok && !writer.overflowed;
 }
 
-bool appearanceValueSafe(QPDFObjectHandle value, QPDFObjectHandle const& annot) {
+bool appearanceValueSafe(const QPDFObjectHandle& value, const QPDFObjectHandle& annot) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
-    // State-dictionary appearances need the annotation's /AS state: without
-    // it PDFium's flatten dereferences a null object (fuzz crash
-    // 43314b97: widget /AP /N dictionary with no /AS).
-    if (!annot.hasKey("/AS") || !annot.getKey("/AS").isName()) return false;
     const std::set<std::string> keys = value.getKeys();
     if (keys.empty()) return false;
     for (const std::string& key : keys) {
         if (!value.getKey(key).isStream()) return false;
     }
-    return true;
+    // A dictionary-valued appearance is state-keyed: flatten selects the
+    // current state through the annotation's /AS name and dereferences the
+    // selected stream without a null check, so a missing or non-name /AS
+    // crashes inside PDFium. The name need not resolve to an entry of this
+    // dictionary (real-world button widgets carry /AS values that only
+    // appear in the sibling /D dictionary, and PDFium falls back safely).
+    if (!annot.hasKey("/AS")) return false;
+    return annot.getKey("/AS").isName();
 }
 
 bool pageAppearanceSafe(QPDFObjectHandle const& page) {
@@ -1056,7 +1059,7 @@ FS_RECTF rectOf(const TextMatch& m) {
 
 constexpr size_t kRedactApplyChunk = 16;
 
-enum class BatchApply { Applied, NothingApplied, Partial };
+enum class BatchApply : std::uint8_t { Applied, NothingApplied, Partial };
 
 BatchApply applyMatchesTogether(FPDF_PAGE page, const std::vector<TextMatch>& matches,
                                 std::vector<FS_RECTF>& appliedRects) {
@@ -1095,7 +1098,8 @@ BatchApply applyMatchesInChunks(FPDF_PAGE page, const std::vector<TextMatch>& ma
     std::vector<TextMatch> part;
     for (size_t start = 0; start < matches.size(); start += kRedactApplyChunk) {
         const size_t end = std::min(matches.size(), start + kRedactApplyChunk);
-        part.assign(matches.begin() + start, matches.begin() + end);
+        part.assign(matches.begin() + static_cast<std::ptrdiff_t>(start),
+                    matches.begin() + static_cast<std::ptrdiff_t>(end));
         BatchApply r = applyMatchesTogether(page, part, appliedRects);
         if (r == BatchApply::Applied) continue;
         if (r == BatchApply::NothingApplied && start == 0) return r;
@@ -1394,35 +1398,38 @@ int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page || !json) return JPDFIUM_ERR_INVALID;
 
-    int total = FPDFPage_GetAnnotCount(pw->page);
-    std::ostringstream os;
-    os << '[';
-    bool first = true;
+    try {
+        int total = FPDFPage_GetAnnotCount(pw->page);
+        std::ostringstream os;
+        os << '[';
+        bool first = true;
 
-    for (int i = 0; i < total; ++i) {
-        FPDF_ANNOTATION a = FPDFPage_GetAnnot(pw->page, i);
-        if (!a) continue;
+        for (int i = 0; i < total; ++i) {
+            UniqueAnnot a(FPDFPage_GetAnnot(pw->page, i));
+            if (!a) continue;
 
-        if (FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_REDACT) {
-            FS_RECTF rect;
-            if (FPDFAnnot_GetRect(a, &rect)) {
-                if (!first) os << ',';
-                first = false;
-                os << "{\"idx\":" << i << ",\"x\":" << rect.left << ",\"y\":" << rect.bottom
-                   << ",\"w\":" << (rect.right - rect.left) << ",\"h\":" << (rect.top - rect.bottom)
-                   << '}';
+            if (FPDFAnnot_GetSubtype(a.get()) == FPDF_ANNOT_REDACT) {
+                FS_RECTF rect;
+                if (FPDFAnnot_GetRect(a.get(), &rect)) {
+                    if (!first) os << ',';
+                    first = false;
+                    os << "{\"idx\":" << i << ",\"x\":" << rect.left << ",\"y\":" << rect.bottom
+                       << ",\"w\":" << (rect.right - rect.left)
+                       << ",\"h\":" << (rect.top - rect.bottom) << '}';
+                }
             }
         }
-        FPDFPage_CloseAnnot(a);
-    }
-    os << ']';
+        os << ']';
 
-    std::string s = os.str();
-    char* out = static_cast<char*>(malloc(s.size() + 1));
-    if (!out) return JPDFIUM_ERR_NATIVE;
-    memcpy(out, s.c_str(), s.size() + 1);
-    *json = out;
-    return JPDFIUM_OK;
+        std::string s = os.str();
+        char* out = static_cast<char*>(malloc(s.size() + 1));
+        if (!out) return JPDFIUM_ERR_NATIVE;
+        memcpy(out, s.c_str(), s.size() + 1);
+        *json = out;
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
 }
 
 int32_t jpdfium_annot_remove_redact(int64_t page, int32_t annot_index) noexcept {
@@ -1788,8 +1795,13 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
 
     struct BufWriter : FPDF_FILEWRITE {
         std::vector<uint8_t> buf;
+        bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
+            if (!inMemorySaveFits(bw->buf.size(), size)) {
+                bw->overflowed = true;
+                return 0;
+            }
             try {
                 auto* src = static_cast<const uint8_t*>(data);
                 bw->buf.insert(bw->buf.end(), src, src + size);
@@ -1802,10 +1814,12 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
     bw.version = 1;
     bw.WriteBlock = BufWriter::Write;
 
-    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_INCREMENTAL)) return JPDFIUM_ERR_IO;
+    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_INCREMENTAL)) {
+        return bw.overflowed ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
+    }
 
     size_t sz = bw.buf.size();
-    uint8_t* out = static_cast<uint8_t*>(malloc(sz));
+    uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
     if (!out) return JPDFIUM_ERR_NATIVE;
     memcpy(out, bw.buf.data(), sz);
     *data = out;

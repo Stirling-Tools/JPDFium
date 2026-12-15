@@ -576,7 +576,7 @@ public final class PdfiumRuntime {
         return sb.append(')').toString();
     }
 
-    /** @see #acquire() */
+    /** Releases the current admission (see {@link #acquire()}). */
     static void release() {
         if (!TELEMETRY_TIMING) {
             DOMAIN.unlock();
@@ -626,6 +626,7 @@ public final class PdfiumRuntime {
     // Combinator entry records before authorizing (tryFinally cleanup is
     // unconditional); leaf entry authorizes before recording (rejection never
     // reaches the caller finally). Opposite orderings, both deliberate.
+    @SuppressWarnings("UnusedMethod") // looked up by name (ENTER handle)
     private static void enterChecked() {
         // Order is inverted relative to enterLeaf, deliberately. The tryFinally
         // cleanup runs even when this entry throws, so the obligation must
@@ -650,6 +651,7 @@ public final class PdfiumRuntime {
         }
     }
 
+    @SuppressWarnings("UnusedMethod") // looked up by name (EXIT handle)
     private static void exit() {
         releaseEntry();
     }

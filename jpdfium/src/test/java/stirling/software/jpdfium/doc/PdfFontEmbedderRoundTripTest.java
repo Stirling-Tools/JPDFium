@@ -53,6 +53,8 @@ class PdfFontEmbedderRoundTripTest {
     private static final List<COSName> PROGRAM_KEYS =
             List.of(COSName.FONT_FILE, COSName.FONT_FILE2, COSName.FONT_FILE3);
 
+    // JUnit closes @MethodSource streams after use.
+    @SuppressWarnings("StreamResourceLeak")
     static Stream<Path> pdfs() throws Exception {
         String corpus = System.getProperty("jpdfium.test.fontCorpus");
         Path root = corpus != null ? Path.of(corpus)
@@ -289,6 +291,7 @@ class PdfFontEmbedderRoundTripTest {
                         assertEquals(style(name), style(ttf.getName()), name + " embedded as " + ttf.getName());
                     }
                 } catch (IOException unparsableByPdfBox) {
+                    // Some embedded programs are not parseable by PDFBox; skip those.
                 }
             }
         }

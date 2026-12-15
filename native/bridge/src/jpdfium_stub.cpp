@@ -167,7 +167,7 @@ std::string stub_pdf_with_n_pages(int32_t n) {
     offsets.push_back(out.size());
     std::string kids;
     for (int32_t i = 0; i < n; ++i) {
-        if (i) kids += " ";
+        if (i) kids += ' ';
         kids += std::to_string(3 + i) + " 0 R";
     }
     out += "2 0 obj<</Type /Pages/Kids[" + kids + "]/Count " + std::to_string(n) + ">>endobj\n";
@@ -898,6 +898,7 @@ bool stub_rect_invalid(float x, float y, float w, float h) {
 }
 }  // namespace
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, uint32_t,
                               int32_t remove_content) noexcept {
     if (remove_content == 0 || stub_rect_invalid(x, y, w, h))
@@ -943,12 +944,14 @@ int32_t jpdfium_page_clear_strict_crop_incomplete(int64_t page) noexcept {
     }
     return JPDFIUM_OK;
 }
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_redact_pattern(int64_t page, const char*, uint32_t,
                                int32_t remove_content) noexcept {
     if (remove_content == 0) return JPDFIUM_ERR_INVALID;  // visual-only cover is banned
     if (StubDoc* doc = stubDocForPage(page)) doc->hasMutatedRedaction = true;
     return JPDFIUM_OK;
 }
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_redact_words(int64_t page, const char**, int32_t, uint32_t, float, int32_t, int32_t,
                              int32_t remove_content) noexcept {
     if (remove_content == 0) return JPDFIUM_ERR_INVALID;  // visual-only cover is banned
@@ -956,6 +959,7 @@ int32_t jpdfium_redact_words(int64_t page, const char**, int32_t, uint32_t, floa
     return JPDFIUM_OK;
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t word_count, uint32_t,
                                 float, int32_t, int32_t, int32_t remove_content,
                                 int32_t case_sensitive, int32_t* match_count) noexcept {
@@ -1289,6 +1293,7 @@ int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
 
 // Annotation-Based Redaction (Mark -> Commit)
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, float h, uint32_t,
                                     int32_t* annot_index) noexcept {
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h))
@@ -1305,6 +1310,7 @@ int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, flo
     return JPDFIUM_OK;
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word_count, float,
                                   int32_t, int32_t, int32_t case_sensitive, uint32_t,
                                   int32_t* match_count) noexcept {
@@ -1356,6 +1362,7 @@ int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
     return JPDFIUM_OK;
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_annot_remove_redact(int64_t page, int32_t annot_index) noexcept {
     // Reject out-of-range indices before touching either store, matching the
     // real implementation; decrementing the count alone desyncs the two.
@@ -1377,6 +1384,7 @@ int32_t jpdfium_annot_remove_redact(int64_t page, int32_t annot_index) noexcept 
     return JPDFIUM_OK;
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_annot_clear_redacts(int64_t page) noexcept {
     int count = 0;
     if (auto it = g_page_annots.find(page); it != g_page_annots.end()) {
@@ -1395,6 +1403,7 @@ int32_t jpdfium_annot_clear_redacts(int64_t page) noexcept {
     return JPDFIUM_OK;
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_redact_commit(int64_t page, uint32_t, int32_t remove_content,
                               int32_t* commit_count) noexcept {
     if (remove_content == 0) return JPDFIUM_ERR_INVALID;  // visual-only cover is banned
@@ -1438,6 +1447,7 @@ int32_t jpdfium_doc_set_sanitize_on_save(int64_t doc, int32_t enable) noexcept {
     return JPDFIUM_OK;
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_doc_save_incremental(int64_t handle, uint8_t** data, int64_t* len) noexcept {
     auto it = g_docs.find(handle);
     if (it != g_docs.end()) {

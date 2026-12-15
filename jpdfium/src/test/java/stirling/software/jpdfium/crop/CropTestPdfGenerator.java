@@ -774,13 +774,13 @@ public final class CropTestPdfGenerator {
             acroForm.setDefaultResources(formResources);
             acroForm.setDefaultAppearance("/Helv 12 Tf 0 g");
             doc.getDocumentCatalog().setAcroForm(acroForm);
-            addTextField(doc, page, acroForm, "inside", "INSIDE_VALUE", 100, 600);
-            addTextField(doc, page, acroForm, "outside", "OUTSIDE_VALUE", 400, 600);
+            addTextField(page, acroForm, "inside", "INSIDE_VALUE", 100, 600);
+            addTextField(page, acroForm, "outside", "OUTSIDE_VALUE", 400, 600);
             return save(doc);
         }
     }
 
-    private static void addTextField(PDDocument doc, PDPage page, PDAcroForm acroForm,
+    private static void addTextField(PDPage page, PDAcroForm acroForm,
                                      String name, String value, float x, float y)
             throws IOException {
         PDTextField field =

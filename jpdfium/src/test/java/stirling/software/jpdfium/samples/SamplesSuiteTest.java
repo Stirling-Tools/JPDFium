@@ -130,7 +130,8 @@ class SamplesSuiteTest {
         if (url != null) {
             try {
                 return new String[]{Path.of(url.toURI()).toString()};
-            } catch (Exception _) {}
+            } catch (Exception _) { // fall back to the no-argument invocation
+            }
         }
         return EMPTY_ARGS;
     }

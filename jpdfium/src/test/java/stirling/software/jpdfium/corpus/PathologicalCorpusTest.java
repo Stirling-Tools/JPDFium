@@ -37,7 +37,7 @@ class PathologicalCorpusTest {
         ));
     }
 
-    private void exerciseSpecimen(Specimen specimen) {
+    private static void exerciseSpecimen(Specimen specimen) {
         byte[] bytes = specimen.bytes();
         assertNotNull(bytes);
         assertTrue(bytes.length > 0);

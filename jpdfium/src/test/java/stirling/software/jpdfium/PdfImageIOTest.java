@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PdfImageIOTest {
 
-    private BufferedImage createSampleImage() {
+    private static BufferedImage createSampleImage() {
         BufferedImage img = new BufferedImage(100, 80, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = img.createGraphics();
         try {
@@ -206,6 +206,18 @@ class PdfImageIOTest {
                 false);
         assertNotNull(combinedGray);
         assertEquals(BufferedImage.TYPE_BYTE_GRAY, combinedGray.getType());
+    }
+
+    @Test
+    void combineVerticallyRejectsOversizedCanvas() {
+        // Fuzz regression: each frame is small (500k pixels), but the combined
+        // canvas is maxWidth x totalHeight = 50000 x 50010 pixels, which
+        // cannot be allocated. It must be refused before allocation instead
+        // of dying with OutOfMemoryError in the raster constructor.
+        BufferedImage tall = new BufferedImage(10, 50000, BufferedImage.TYPE_INT_RGB);
+        BufferedImage wide = new BufferedImage(50000, 10, BufferedImage.TYPE_INT_RGB);
+        assertThrows(IllegalArgumentException.class,
+                () -> PdfImageIO.combineVertically(List.of(tall, wide)));
     }
 
     @Test

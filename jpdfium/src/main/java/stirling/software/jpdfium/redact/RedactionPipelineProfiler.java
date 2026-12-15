@@ -117,7 +117,7 @@ final class RedactionPipelineProfiler {
             return 0.0;
         }
         int idx = (int) Math.ceil((p / 100.0) * values.size()) - 1;
-        idx = Math.max(0, Math.min(idx, values.size() - 1));
+        idx = Math.clamp(idx, 0, values.size() - 1);
         return values.get(idx) / 1_000_000.0;
     }
 

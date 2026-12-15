@@ -241,26 +241,6 @@ jobs:
             pkg-config
           echo "PKG_CONFIG_PATH=$(brew --prefix icu4c@79)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      # Keep the x86_64 kegs across runs; a cold runner reinstalls them.
-      - name: Cache x86_64 Homebrew deps (macOS)
-        if: matrix.platform == 'darwin-x64'
-        uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
-        with:
-          path: |
-            /usr/local/Cellar
-            /usr/local/opt
-            /usr/local/bin
-            /usr/local/lib
-            /usr/local/include
-            /usr/local/share
-            /usr/local/etc
-            /usr/local/Frameworks
-            /usr/local/var/homebrew
-            ~/Library/Caches/Homebrew/downloads
-          key: brew-x64-macos15-v1
-          restore-keys: |
-            brew-x64-macos15-
-
       - name: Install build deps (macOS, x86_64)
         if: matrix.platform == 'darwin-x64'
         env:
@@ -268,6 +248,15 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+          # Homebrew 7 defaults to the live formula API, but Intel bottles
+          # stopped in Sep 2026. The runner image preinstalls the last bottled
+          # snapshot but no longer ships the tap checkout; setup-homebrew-
+          # intel-snapshot.sh restores that tap so HOMEBREW_NO_INSTALL_FROM_API
+          # neither upgrades preinstalled formulae nor rebuilds Python/CMake
+          # from source.
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_ASK: "1"
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license || true
           if [ ! -x /usr/local/bin/brew ]; then
@@ -291,14 +280,15 @@ jobs:
           # /usr/local/share/man pre-exists root-owned on macos-15 runners;
           # brew needs it writable regardless of which path above installed it.
           sudo chown -R "$(whoami):admin" /usr/local/share/man 2>/dev/null || true
-          # Build tools only generate files; native bottles are fine.
+          bash native/ci/setup-homebrew-intel-snapshot.sh
+          # Build tools only generate files; pinned Intel bottles are fine.
           brew install cmake meson ninja
           # qpdf and harfbuzz are rebuilt from source below, so brew only
           # needs the bridge deps plus qpdf's zlib/libjpeg inputs.
           if arch -x86_64 /usr/local/bin/brew list --versions \
               pcre2 freetype icu4c@78 pugixml libunibreak pkg-config zlib jpeg-turbo \
               >/dev/null 2>&1; then
-            echo "x86_64 Homebrew deps restored from cache"
+            echo "x86_64 Homebrew deps already present"
           else
             arch -x86_64 /usr/local/bin/brew install \
               pcre2 freetype icu4c@78 pugixml libunibreak pkg-config zlib jpeg-turbo
@@ -767,7 +757,7 @@ jobs:
         with:
           distribution: ${{ matrix.platform == 'windows-arm64' && 'microsoft' || 'temurin' }}
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       # The vips smoke test renders a PDF via the core PDFium natives, so stage
       # that platform's natives bundle next to the vips one.
@@ -881,6 +871,10 @@ jobs:
         if: steps.vips_fetch.outputs.pinned != 'true' && matrix.platform == 'darwin-x64'
         env:
           HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_ASK: "1"
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license || true
           if [ ! -x /usr/local/bin/brew ]; then
@@ -900,15 +894,21 @@ jobs:
             sudo ln -sf /usr/local/Homebrew/bin/brew /usr/local/bin/brew
           fi
           sudo chown -R "$(whoami):admin" /usr/local/share/man 2>/dev/null || true
+          bash native/ci/setup-homebrew-intel-snapshot.sh
           arch -x86_64 /usr/local/bin/brew --prefix
 
       - name: Pre-link python to unblock later brews (darwin-x64)
         if: steps.vips_fetch.outputs.pinned != 'true' && matrix.platform == 'darwin-x64'
+        env:
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_ASK: "1"
         run: |
           # python@3.14 is pulled in as a dependency below, but its `brew link`
           # step fails on stale /usr/local/bin/python* symlinks from the runner
           # image, aborting the whole install. Drop the stale links, then link
-          # up front instead.
+          # the pinned snapshot's python up front instead.
           for f in /usr/local/bin/idle3* /usr/local/bin/pip3* /usr/local/bin/pydoc3* /usr/local/bin/python3*; do
             [ -L "$f" ] || continue
             case "$(readlink "$f")" in /Library/Frameworks/*) rm -f "$f";; esac
@@ -1032,7 +1032,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Install jextract
         run: |

@@ -401,7 +401,8 @@ public class RedactTestPdfGenerator {
             try (var cs = new PDPageContentStream(doc, page)) {
                 String text = "SSN " + SSN1 + " confidential";
                 float x = 72;
-                for (char c : text.toCharArray()) {
+                for (int ci = 0; ci < text.length(); ci++) {
+                    char c = text.charAt(ci);
                     cs.beginText();
                     cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
                     cs.newLineAtOffset(x, 700);
@@ -1536,9 +1537,11 @@ public class RedactTestPdfGenerator {
                 // subpath 2 (360..440 at y 600) survives. The rebuilt path must
                 // keep the [6 4] dash - a solid survivor would be a fidelity
                 // regression.
-                appendRaw(cs, "[6 4] 0 d 0 0 0 RG 2 w\n"
-                        + "245 600 m 295 600 l\n"
-                        + "360 600 m 440 600 l S\n");
+                appendRaw(cs, """
+                        [6 4] 0 d 0 0 0 RG 2 w
+                        245 600 m 295 600 l
+                        360 600 m 440 600 l S
+                        """);
                 // Clipping path: clip to the box (100..300, 100..300), then
                 // paint a large red square (50..450) and text. Everything
                 // outside the clip must stay invisible. Fission must NEVER

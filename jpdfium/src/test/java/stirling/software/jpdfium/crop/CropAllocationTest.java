@@ -81,7 +81,7 @@ class CropAllocationTest {
      * Warmed-up measurement: returns allocated bytes per call averaged over {@link #BATCH}
      * iterations, after discarding warmup (class loading + JIT).
      */
-    private long measurePerCall(PdfPage page, float x, float y, float w, float h, int batch) {
+    private static long measurePerCall(PdfPage page, float x, float y, float w, float h, int batch) {
         long nativeHandle = page.nativeHandle();
         // Warmup: JIT + any one-time class-init/tracing.
         for (int i = 0; i < 200; i++) {
@@ -95,8 +95,8 @@ class CropAllocationTest {
         return (long) Math.ceil((double) delta / batch);
     }
 
-    private void assertStableAllocation(PdfPage page, float x, float y, float w, float h,
-                                        String ctx) {
+    private static void assertStableAllocation(PdfPage page, float x, float y, float w, float h,
+                                               String ctx) {
         long perCall = measurePerCall(page, x, y, w, h, BATCH);
         assertTrue(perCall < ALLOC_BUDGET_PER_CALL,
                 ctx + " allocated " + perCall + " bytes/call (budget "

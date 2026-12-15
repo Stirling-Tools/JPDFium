@@ -10,6 +10,8 @@ import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.model.Rect;
 
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.nio.file.Path;
 
 import stirling.software.jpdfium.redact.RedactTestPages.Line;
@@ -362,17 +364,25 @@ class RedactionSessionTest {
         }
 
         // PDFium regenerates the trailer /ID on every save (the second
-        // element is a per-revision ID), so mask the pair. Everything
-        // outside the trailer ID must still match byte for byte.
+        // element is a per-revision ID); mask the pair, spacing-agnostic.
+        // Everything outside the trailer ID must match byte for byte.
         assertEquals(maskDocumentId(run1), maskDocumentId(run2),
-            "Redaction output bytes must be deterministic across identical runs");
+                "Redaction output bytes must be deterministic across identical runs");
     }
+
+    private static final Pattern DOCUMENT_ID =
+            Pattern.compile("/ID\\s*\\[\\s*<[0-9A-Fa-f]{32}>\\s*<[0-9A-Fa-f]{32}>\\s*\\]");
 
     private static String maskDocumentId(byte[] pdf) {
         String text = new String(pdf, StandardCharsets.ISO_8859_1);
-        // Spacing inside the /ID array is the serializer's choice; accept
-        // compact and spaced forms so the mask does not depend on it.
-        return text.replaceAll("/ID\\s*\\[\\s*<[^>]*>\\s*<[^>]*>\\s*\\]", "/ID[<id><id>]");
+        Matcher m = DOCUMENT_ID.matcher(text);
+        if (m.find()) {
+            return m.replaceAll("/ID[<id><id>]");
+        }
+        // Stub-bridge saves preserve input bytes and may carry no /ID at
+        // all; a present but malformed /ID is a broken trailer, not a mask.
+        assertFalse(text.contains("/ID"), "malformed trailer /ID");
+        return text;
     }
 
     /**

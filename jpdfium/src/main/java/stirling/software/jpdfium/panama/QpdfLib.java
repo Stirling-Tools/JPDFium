@@ -1204,7 +1204,7 @@ public final class QpdfLib {
             for (OutputTransaction tx : transactions) {
                 try {
                     tx.close();
-                } catch (Exception _) {}
+                } catch (Exception _) { /* best-effort close of staging transactions */ }
             }
             releaseSlot(held);
         }

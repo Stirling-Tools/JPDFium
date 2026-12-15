@@ -168,6 +168,7 @@ static int sanitizeFile(const char* in_path, const char* out_path, int32_t flags
         // swapped in after creation (see createOutputFile in jpdfium_qpdf.cpp).
         FILE* out = nullptr;
 #ifdef _WIN32
+        // NOLINTBEGIN(clang-analyzer-unix.Stream)
         out = std::fopen(out_path, "wb");
 #else
         int fd = ::open(out_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
@@ -194,6 +195,7 @@ static int sanitizeFile(const char* in_path, const char* out_path, int32_t flags
             if (!writerOwnsFile) std::fclose(out);
             return -1;
         }
+        // NOLINTEND(clang-analyzer-unix.Stream)
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf sanitize file: %s\n", e.what());
         return -1;

@@ -169,7 +169,8 @@ public final class PdfiumInstancePool implements AutoCloseable {
         return instance;
     }
 
-    /** @throws IllegalStateException if the instance is not currently acquired from this pool */
+    /** Releases an instance back to the pool.
+     * @throws IllegalStateException if the instance is not currently acquired from this pool */
     public void release(PdfiumInstance instance) {
         if (!instances.contains(instance)) {
             throw new IllegalArgumentException(instance + " does not belong to this pool");

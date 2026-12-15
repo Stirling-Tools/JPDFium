@@ -21,6 +21,26 @@ case "$(uname -s)" in
         OS=darwin
         PREFIX="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
         SUDO=""
+        # Homebrew 7 defaults to the live formula API. On Intel macOS the
+        # runner image preinstalls the last commit before Intel bottles were
+        # dropped (2026-09-02) but does not ship the tap checkout; restore
+        # that single snapshot commit before forcing local-tap installs so
+        # brew neither clones current homebrew-core nor rebuilds Python/CMake
+        # and docs toolchains from source. The remaining flags keep
+        # already-installed formulae in place while the from-source codec
+        # stack below is built.
+        if [ "$(uname -m)" = "x86_64" ]; then
+            if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+                bash "$(cd "$(dirname "$0")" && pwd)/ci/setup-homebrew-intel-snapshot.sh"
+            fi
+            export HOMEBREW_NO_INSTALL_FROM_API=1
+            export HOMEBREW_NO_INSTALL_UPGRADE=1
+        fi
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        export HOMEBREW_NO_INSTALL_CLEANUP=1
+        export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+        export HOMEBREW_NO_REQUIRE_TAP_TRUST=1
+        export HOMEBREW_NO_ASK=1
         ;;
     FreeBSD*)
         OS=freebsd

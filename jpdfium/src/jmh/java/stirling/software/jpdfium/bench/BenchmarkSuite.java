@@ -172,6 +172,7 @@ public class BenchmarkSuite {
         public int height;
 
         @Setup(Level.Trial)
+        @SuppressWarnings("MustBeClosedChecker") // arena/doc are trial state, closed in @TearDown
         public void openDoc() throws Exception {
             byte[] bytes;
             try (InputStream in = BenchmarkSuite.class

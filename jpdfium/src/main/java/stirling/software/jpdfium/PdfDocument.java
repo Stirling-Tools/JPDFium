@@ -723,7 +723,7 @@ public final class PdfDocument implements AutoCloseable {
             }
         } finally {
             for (PdfDocument d : docs) {  // NOPMD - each document is closed in this loop
-                try { d.close(); } catch (Exception _) {}
+                try { d.close(); } catch (Exception _) { /* best-effort close of owned inputs */ }
             }
         }
     }

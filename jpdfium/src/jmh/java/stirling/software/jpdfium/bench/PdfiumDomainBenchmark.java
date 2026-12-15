@@ -64,6 +64,7 @@ public class PdfiumDomainBenchmark {
     private MethodHandle guardedWidth;
 
     @Setup(Level.Trial)
+    @SuppressWarnings("MustBeClosedChecker") // arena/doc are trial state, closed in @TearDown
     public void openDoc() throws Exception {
         byte[] bytes;
         try (var in = PdfiumDomainBenchmark.class.getResourceAsStream("/pdfs/general/minimal.pdf")) {

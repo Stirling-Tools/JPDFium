@@ -1,5 +1,6 @@
 package stirling.software.jpdfium;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -19,6 +20,7 @@ import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
@@ -73,7 +75,7 @@ final class LargeOrgSimulationTest {
         try {
             List<Path> corpus = buildCorpus(work, docs);
             List<Integer> ops = supportedOps();
-            execute(ops.get(0), corpus.get(0), corpus.get(0), work, new Random(1));
+            execute(ops.get(0), corpus.get(0), corpus.get(0), work);
             run("large-org", users, seconds, corpus, ops, work);
         } finally {
             deleteRecursively(work);
@@ -92,7 +94,7 @@ final class LargeOrgSimulationTest {
         try {
             List<Path> corpus = buildCorpus(work, Integer.getInteger("jpdfium.sim.docs", 24));
             List<Integer> ops = supportedOps();
-            execute(ops.get(0), corpus.get(0), corpus.get(0), work, new Random(1));
+            execute(ops.get(0), corpus.get(0), corpus.get(0), work);
             for (int users : new int[] {1, 2, 4, 8, 16, 32, 64}) {
                 run("sweep-" + users, users, seconds, corpus, ops, work);
             }
@@ -101,8 +103,8 @@ final class LargeOrgSimulationTest {
         }
     }
 
-    private void run(
-            String label, int users, int seconds, List<Path> docs, List<Integer> ops, Path work)
+    private static void run(
+        String label, int users, int seconds, List<Path> docs, List<Integer> ops, Path work)
             throws Exception {
         ThreadMXBean bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
         ExecutorService pool = Executors.newFixedThreadPool(users);  // NOPMD - shut down in finally
@@ -114,9 +116,10 @@ final class LargeOrgSimulationTest {
         ConcurrentLinkedQueue<Long> latencies = new ConcurrentLinkedQueue<>();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
 
+        List<Future<?>> futures = new ArrayList<>();
         for (int u = 0; u < users; u++) {
             final long seed = 0x5EEDL + u;
-            pool.submit(() -> {
+            futures.add(pool.submit(() -> {
                 Random rnd = new Random(seed);
                 long id = Thread.currentThread().threadId();
                 boolean measure = bean.isThreadAllocatedMemoryEnabled();
@@ -133,7 +136,7 @@ final class LargeOrgSimulationTest {
                     int kind = ops.get(rnd.nextInt(ops.size()));
                     long t0 = System.nanoTime();
                     try {
-                        execute(kind, a, b, work, rnd);
+                        execute(kind, a, b, work);
                         opCount.increment();
                         latencies.add(System.nanoTime() - t0);
                     } catch (Throwable t) {
@@ -145,12 +148,13 @@ final class LargeOrgSimulationTest {
                 if (before >= 0 && after >= 0) {
                     allocated.add(after - before);
                 }
-            });
+            }));
         }
 
         long wallStart = System.nanoTime();
         start.countDown();
         pool.shutdown();
+        assertTrue(futures.size() == users, "one submitted task per user");
         boolean finished = pool.awaitTermination(seconds + 180L, TimeUnit.SECONDS);
         long wallNanos = System.nanoTime() - wallStart;
         if (!finished) {
@@ -158,6 +162,16 @@ final class LargeOrgSimulationTest {
             // The interrupted workers may still be inside native PDFium/qpdf calls; let
             // them actually stop before the caller deletes the corpus directory.
             pool.awaitTermination(30, TimeUnit.SECONDS);
+        }
+
+        // A worker failure outside the per-operation catch must fail the
+        // simulation, not pass on the submission count alone. Only after
+        // confirmed termination: an untimed get() on a worker still inside a
+        // native call would block past the bounded waits above.
+        if (finished) {
+            for (Future<?> future : futures) {
+                assertDoesNotThrow(() -> future.get(), "worker task failed");
+            }
         }
 
         List<Long> sorted = new ArrayList<>(latencies);
@@ -197,7 +211,7 @@ final class LargeOrgSimulationTest {
         assertTrue(totalOps > 0, label + ": no operations completed");
     }
 
-    private void execute(int kind, Path a, Path b, Path work, Random rnd) throws Exception {
+    private static void execute(int kind, Path a, Path b, Path work) throws Exception {
         switch (kind) {
             case KIND_MERGE -> {
                 try (PdfDocument merged = PdfMerge.mergeFiles(List.of(a, b))) {
@@ -240,7 +254,8 @@ final class LargeOrgSimulationTest {
             }
             case KIND_BOOKMARKS -> {
                 try (PdfDocument doc = PdfDocument.open(a)) {
-                    doc.bookmarks().size();
+                    int bookmarkCount = doc.bookmarks().size();
+                    assertTrue(bookmarkCount >= 0, "bookmark count");
                 }
             }
             case KIND_COMPRESS -> {
@@ -310,7 +325,7 @@ final class LargeOrgSimulationTest {
         return ops;
     }
 
-    private List<Path> buildCorpus(Path work, int docCount) throws Exception {
+    private static List<Path> buildCorpus(Path work, int docCount) throws Exception {
         List<Path> docs = new ArrayList<>(docCount);
         Random rnd = new Random(0xC0FFEE);
         for (int i = 0; i < docCount; i++) {
