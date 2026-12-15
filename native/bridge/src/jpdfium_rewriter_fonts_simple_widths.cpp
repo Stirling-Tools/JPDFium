@@ -544,6 +544,7 @@ void reconcileSimpleFontWidths(FontRewriteContext& ctx, QPDFObjectHandle& f, QPD
                             }
                             if (!badCodes.empty()) {
                                 int replCode = -1;
+                                bool remappedToSpace = false;
                                 if (!isSymbolic) {
                                     FT_UInt spGid =
                                         resolveSimpleGid(face, 32, false, isTt, baseEnc, diffNames);
@@ -571,26 +572,19 @@ void reconcileSimpleFontWidths(FontRewriteContext& ctx, QPDFObjectHandle& f, QPD
                                         encDict.replaceKey("/Differences", newDiffs);
                                         f.replaceKey("/Encoding", encDict);
                                         ++notdefFixedCount;
-                                    } else {
-                                        for (int cand = 32; cand < 127; ++cand) {
-                                            if (resolveSimpleGid(face, cand, false, isTt, baseEnc,
-                                                                 diffNames) > 0) {
-                                                replCode = cand;
-                                                break;
-                                            }
-                                        }
+                                        remappedToSpace = true;
                                     }
-                                } else {
-                                    int bestW = 100000;
+                                }
+                                // Only a zero-width glyph may stand in: any visible glyph
+                                // would replace the missing character with wrong text.
+                                if (!remappedToSpace) {
                                     for (int cand = 1; cand < 256; ++cand) {
-                                        FT_UInt cg = resolveSimpleGid(face, cand, true, isTt,
+                                        FT_UInt cg = resolveSimpleGid(face, cand, isSymbolic, isTt,
                                                                       baseEnc, diffNames);
                                         if (cg > 0) {
-                                            int pw = ftGlyphWidth1000(face, cg, upem, !isTt);
-                                            if (pw >= 0 && pw < bestW) {
-                                                bestW = pw;
+                                            if (ftGlyphWidth1000(face, cg, upem, !isTt) == 0) {
                                                 replCode = cand;
-                                                if (pw == 0) break;
+                                                break;
                                             }
                                         }
                                     }

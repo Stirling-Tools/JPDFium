@@ -1073,26 +1073,30 @@ void rewriteType0Font(FontRewriteContext& ctx, QPDFObjectHandle& f, const std::s
                                         }
                                     }
                                 } else if (ng > 1) {
-                                    FT_UInt bestG = 1;
-                                    int bestW = 100000;
+                                    // Zero-width stand-in only: a visible glyph would corrupt text.
+                                    FT_UInt bestG = 0;
                                     for (FT_UInt g = 1; g < std::min<FT_UInt>(ng, 256); ++g) {
-                                        int pw = ftGlyphWidth1000(face, g, upem, true);
-                                        if (pw >= 0 && pw < bestW) {
-                                            bestW = pw;
+                                        if (ftGlyphWidth1000(face, g, upem, true) == 0) {
                                             bestG = g;
-                                            if (pw == 0) break;
+                                            break;
                                         }
                                     }
-                                    for (uint32_t bc : badCids) {
-                                        codeRemaps[f.getObjGen()][bc] = bestG;
-                                        if (f.isIndirect()) {
-                                            usedFontCodes[f.getObjGen()].insert(bestG);
+                                    if (bestG > 0) {
+                                        for (uint32_t bc : badCids) {
+                                            codeRemaps[f.getObjGen()][bc] = bestG;
+                                            if (f.isIndirect()) {
+                                                usedFontCodes[f.getObjGen()].insert(bestG);
+                                            }
                                         }
+                                        ++notdefFixedCount;
                                     }
-                                    ++notdefFixedCount;
                                 }
                             }
                         }
+
+                        // Remap keys are CIDs, but the stream rewriter reads 2-byte Identity
+                        // codes: under a predefined CMap they would hit unrelated characters.
+                        if (!isIdentityEncStage5 && f.isIndirect()) codeRemaps.erase(f.getObjGen());
 
                         // Stage 4: Reconcile /W against FreeType advances.
                         // For CIDFontType2 (TrueType), prefer patching hmtx to match /W (preserves
@@ -1111,6 +1115,7 @@ void rewriteType0Font(FontRewriteContext& ctx, QPDFObjectHandle& f, const std::s
                                 d.hasKey("/W") ? parseWArray(d.getKey("/W")) : std::map<int, int>{};
                             bool wChanged = false;
                             std::map<uint16_t, uint16_t> hmtxPatch;
+                            std::map<uint16_t, std::vector<int>> hmtxPatchCids;
                             std::map<uint16_t, int> gidTargetW;
                             std::set<uint16_t> gidCollision;
                             if (!isCff && upem >= 500 && prog.size() <= size_t{4} * 1024U * 1024U) {
@@ -1179,6 +1184,8 @@ void rewriteType0Font(FontRewriteContext& ctx, QPDFObjectHandle& f, const std::s
                                                      dictW) <= 0.95) {
                                             hmtxPatch[static_cast<uint16_t>(gid)] =
                                                 static_cast<uint16_t>(advU);
+                                            hmtxPatchCids[static_cast<uint16_t>(gid)].push_back(
+                                                cid);
                                             return;
                                         }
                                     }
@@ -1268,11 +1275,13 @@ void rewriteType0Font(FontRewriteContext& ctx, QPDFObjectHandle& f, const std::s
                                     }
                                 } else {
                                     // Fallback: update /W for any patched entries
+                                    // hmtxPatch is keyed by GID; /W is keyed by the CIDs using it.
                                     for (const auto& [g16, advU] : hmtxPatch) {
                                         double exactW =
                                             ftGlyphWidth1000Exact(face, g16, upem, false, 1.0);
                                         if (exactW >= 0.0 && std::isfinite(exactW)) {
-                                            wmap[g16] = safeRoundCidWidth(exactW);
+                                            for (int c : hmtxPatchCids[g16])
+                                                wmap[c] = safeRoundCidWidth(exactW);
                                             wChanged = true;
                                         }
                                     }
