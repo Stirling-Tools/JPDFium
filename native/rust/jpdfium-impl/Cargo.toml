@@ -10,7 +10,13 @@ rust-version = "1.89"
 
 [lib]
 name = "jpdfium_rust"
-crate-type = ["staticlib"]
+# rlib in addition to staticlib: cargo-fuzz targets (fuzz/) link this crate
+# as a normal library dependency, which a staticlib-only crate cannot
+# satisfy. The shipped artifact remains the staticlib only:
+# native/build-rust.sh builds it with `cargo rustc --crate-type staticlib`,
+# because building both crate types inflates libjpdfium_rust.a from ~13 MB
+# to ~106 MB and grows every shipped native library by ~3 MB.
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 libc = "0.2.189"

@@ -191,19 +191,9 @@ jobs:
           retention-days: 90
 
   # -------------------------------------------------------------------------
-  # Placeholder: Jazzer fuzz testing
-  # TODO: Enable when a real PDFium binary is available in nightly CI.
-  # The job is defined here so the wiring is in place when you add the binary.
+  # Jazzer targets run in fuzz.yml (java-fuzz job, :jpdfium-fuzz module).
+  # The old placeholder here pointed at a gradle task that does not exist.
   # -------------------------------------------------------------------------
-  # fuzz-jazzer:
-  #   name: Jazzer Fuzz Test (1h, requires real PDFium binary)
-  #   runs-on: ubuntu-latest
-  #   if: false  # Enable when jpdfium-natives-linux-x64 ships a real PDFium build
-  #   steps:
-  #     - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
-  #     # ... setup GraalVM + Jazzer + real binary ...
-  #     - name: Run fuzz target for 1 hour
-  #       run: ./gradlew :jpdfium:fuzz -Pfuzz.durationSecs=3600
 
   # -------------------------------------------------------------------------
   # Placeholder: Pixel regression testing

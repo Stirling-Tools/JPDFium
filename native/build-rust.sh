@@ -84,7 +84,12 @@ run_cargo_build() {
     local tries=3 delay=15
     local i
     for i in $(seq 1 "$tries"); do
-        if cargo build --release --locked "$@"; then
+        # --crate-type staticlib is load-bearing: jpdfium-impl lists both
+        # staticlib and rlib (the cargo-fuzz targets depend on it as a
+        # library), and building both inflates libjpdfium_rust.a from
+        # ~13 MB to ~106 MB. The production artifact is the staticlib
+        # only; cargo-fuzz builds the rlib on demand.
+        if cargo rustc --release --locked -p jpdfium-impl --crate-type staticlib "$@"; then
             return 0
         fi
         if [ "$i" -lt "$tries" ]; then

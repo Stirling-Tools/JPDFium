@@ -19,6 +19,10 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 
+// Bound JSON text extraction output. Per-char JSON size varies with font
+// name length, so the loops below check the accumulated size periodically
+// and fail instead of growing the string without limit on hostile inputs.
+constexpr size_t kMaxTextJsonBytes = 256u * 1024u * 1024u;
 // Append JSON scalars without std::ostringstream, which formats through the
 // locale facet and allocates on every value.
 static void appendJsonInt(std::string& out, int value) {
@@ -141,6 +145,9 @@ int32_t jpdfium_text_get_char_positions(int64_t page, char** json) {
         bool first = true;
 
         for (int i = 0; i < count; ++i) {
+            if ((i & 0xFFF) == 0 && out.size() > kMaxTextJsonBytes) {
+                return JPDFIUM_ERR_TOO_LARGE;
+            }
             unsigned int uni = FPDFText_GetUnicode(tp.get(), i);
             if (uni == 0) continue;
 
@@ -215,6 +222,9 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
 
         char fontbuf[256];
         for (int i = 0; i < count; ++i) {
+            if ((i & 0xFFF) == 0 && out.size() > kMaxTextJsonBytes) {
+                return JPDFIUM_ERR_TOO_LARGE;
+            }
             unsigned int uni = FPDFText_GetUnicode(tp.get(), i);
             if (uni == 0) continue;
 

@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include "jpdfium.h"
@@ -45,6 +46,27 @@ void ensureInit() {
         jpdfium_init();
         g_initialized = true;
     }
+}
+
+// Round-trip invariant: bytes we produced must re-open. A save/repair output
+// that fails to parse is a corruption finding even when nothing crashed.
+// Known trigger, recorded rather than suppressed: page_to_image on a
+// pathological document whose page object is also the catalog//Pages root
+// (self-referencing /Pages, no /Type/Page leaf). The bridge now fails that
+// operation loudly, but the delete has already committed in memory, so a
+// later save can still emit unreadable bytes and trip this check. That is
+// the intended finding signal for the class until the bridge can refuse
+// the delete before committing it.
+void checkReopens(const uint8_t* bytes, int64_t len) {
+    if (!bytes || len <= 0) return;  // failed producers leave no output to check
+    int64_t reopened = 0;
+    if (jpdfium_doc_open_bytes(bytes, len, &reopened) == JPDFIUM_OK) {
+        jpdfium_doc_close(reopened);
+        return;
+    }
+    // Produced bytes that do not re-open are a corruption finding, exactly
+    // like a crash: abort() keeps the input as a libFuzzer artifact.
+    abort();
 }
 
 void freeJson(char* json) {
@@ -81,23 +103,27 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         int64_t outLen = 0;
         jpdfium_repair_pdf(data, static_cast<int64_t>(size), &out, &outLen,
                            JPDFIUM_REPAIR_NORMALIZE_XREF | JPDFIUM_REPAIR_FIX_STARTXREF);
+        checkReopens(out, outLen);
         freeBuffer(out);
 
         out = nullptr;
         outLen = 0;
         int32_t pagesRecovered = 0;
         jpdfium_pdfio_try_repair(data, static_cast<int64_t>(size), &out, &outLen, &pagesRecovered);
+        checkReopens(out, outLen);
         freeBuffer(out);
 
         out = nullptr;
         outLen = 0;
         jpdfium_rust_repair_lopdf(data, static_cast<int64_t>(size), &out, &outLen);
+        checkReopens(out, outLen);
         freeBuffer(out);
 
         if (size <= kMaxCompressInputSize) {
             out = nullptr;
             outLen = 0;
             jpdfium_rust_compress_pdf(data, static_cast<int64_t>(size), &out, &outLen, 5);
+            checkReopens(out, outLen);
             freeBuffer(out);
         }
     }
@@ -115,7 +141,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
 
     int32_t count = 0;
-    if (jpdfium_doc_page_count(doc, &count) == JPDFIUM_OK && count > 0 && count <= 16) {
+    // No page-count ceiling, so large documents still reach render and
+    // redact. Page 0 gets the full sequence and the last page gets text.
+    if (jpdfium_doc_page_count(doc, &count) == JPDFIUM_OK && count > 0) {
         int64_t page = 0;
         if (jpdfium_page_open(doc, 0, &page) == JPDFIUM_OK) {
             uint8_t* rgba = nullptr;
@@ -146,6 +174,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             jpdfium_page_close(page);
         }
 
+        if (count > 1) {
+            int64_t lastPage = 0;
+            if (jpdfium_page_open(doc, count - 1, &lastPage) == JPDFIUM_OK) {
+                char* json = nullptr;
+                if (jpdfium_text_get_chars(lastPage, &json) == JPDFIUM_OK) freeJson(json);
+                jpdfium_page_close(lastPage);
+            }
+        }
+
         // Merge / N-up layout - imports pages of the same doc into a grid. The
         // bridge takes the raw FPDF_DOCUMENT (the JVM passes it via
         // jpdfium_doc_raw_handle), NOT the bridge's int64 doc handle - passing
@@ -165,8 +202,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     uint8_t* out = nullptr;
     int64_t outLen = 0;
-    if (jpdfium_doc_save_bytes(doc, &out, &outLen) == JPDFIUM_OK) freeBuffer(out);
-    if (jpdfium_doc_save_incremental(doc, &out, &outLen) == JPDFIUM_OK) freeBuffer(out);
+    if (jpdfium_doc_save_bytes(doc, &out, &outLen) == JPDFIUM_OK) {
+        checkReopens(out, outLen);
+        freeBuffer(out);
+    }
+    if (jpdfium_doc_save_incremental(doc, &out, &outLen) == JPDFIUM_OK) {
+        checkReopens(out, outLen);
+        freeBuffer(out);
+    }
 
     jpdfium_doc_close(doc);
     return 0;

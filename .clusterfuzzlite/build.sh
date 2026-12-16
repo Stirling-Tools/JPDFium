@@ -62,7 +62,7 @@ cmake -S native -B build-fuzz \
   -DJPDFIUM_BUILD_TESTS=OFF \
   -DJPDFIUM_SANITIZE="${SANITIZER:-address}"
 
-read -r -a targets <<< "jpdfium_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz"
+read -r -a targets <<< "jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz"
 cmake --build build-fuzz --parallel --target "${targets[@]}"
 
 for target in "${targets[@]}"; do
@@ -106,7 +106,7 @@ trap 'rm -rf "$SEED_DIR"' EXIT
 find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 \
   | sort -z | xargs -0 -I{} cp {} "$SEED_DIR/"
 cp native/bridge/fuzz/regressions/*.pdf "$SEED_DIR/" 2>/dev/null || true
-for target in jpdfium_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz; do
+for target in jpdfium_fuzz jpdfium_parse_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz; do
   if compgen -G "$SEED_DIR/*.pdf" >/dev/null; then
     (cd "$SEED_DIR" && zip -q -j "$OUT/${target}_seed_corpus.zip" ./*.pdf)
   fi
@@ -160,7 +160,9 @@ import zipfile
 
 seed_dir = pathlib.Path(sys.argv[1])
 out = pathlib.Path(sys.argv[2])
-pdfs = sorted(p for p in seed_dir.glob("*.pdf"))[:40]
+pdfs = sorted(p for p in seed_dir.glob("*.pdf"))
+step = max(1, (len(pdfs) + 39) // 40)
+pdfs = pdfs[::step][:40]
 if pdfs:
     tail = b"\x01\x02\x03\x04\x05\x00\x06\x07\x00\x08\x00\x09\x00\x0a\x00"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:

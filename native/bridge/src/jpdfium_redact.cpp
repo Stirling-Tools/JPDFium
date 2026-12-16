@@ -823,6 +823,10 @@ bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out,
 bool appearanceValueSafe(const QPDFObjectHandle& value, const QPDFObjectHandle& annot) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
+    // State-dictionary appearances need the annotation's /AS state: without
+    // it PDFium's flatten dereferences a null object (fuzz crash
+    // 43314b97: widget /AP /N dictionary with no /AS).
+    if (!annot.hasKey("/AS") || !annot.getKey("/AS").isName()) return false;
     const std::set<std::string> keys = value.getKeys();
     if (keys.empty()) return false;
     for (const std::string& key : keys) {

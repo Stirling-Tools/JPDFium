@@ -1120,10 +1120,20 @@ public final class PdfDocument implements AutoCloseable {
                         jpegs.add(encodeJpeg(img, 0.85f));
                     }
                 }
-                for (int i = 0; i < count; i++) {
-                    JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i], heights[i]);
+                try {
+                    for (int i = 0; i < count; i++) {
+                        JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i],
+                                heights[i], false);
+                    }
+                    JpdfiumLib.docVerifyRoundtrip(handle);
+                    JpdfiumLib.docRebuildClean(handle);
+                } catch (JPDFiumException e) {
+                    if (e.isContentMutated()) {
+                        invalidateOpenPages();
+                        markContentModified();
+                    }
+                    throw e;
                 }
-                JpdfiumLib.docRebuildClean(handle);
                 invalidateOpenPages();
                 markContentModified();
             }
@@ -1480,6 +1490,12 @@ public final class PdfDocument implements AutoCloseable {
      * @param dpi       render resolution (150 = good quality, 300 = high quality)
      */
     public void convertPageToImage(int pageIndex, int dpi) {
+        convertPageToImage(pageIndex, dpi, true);
+    }
+
+    /** With {@code verify} false the per-page whole-document round-trip is skipped;
+     *  batch callers must call {@link #verifyRoundtrip()} once after the last page. */
+    public void convertPageToImage(int pageIndex, int dpi, boolean verify) {
         ensureOpen();
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
         // Page rasterization has no form environment; bake widget appearances
@@ -1488,11 +1504,30 @@ public final class PdfDocument implements AutoCloseable {
         try (PdfPage page = page(pageIndex)) {
             page.flattenForDisplay();
         }
-        JpdfiumLib.pageToImage(handle, pageIndex, dpi);
+        try {
+            JpdfiumLib.pageToImage(handle, pageIndex, dpi, verify);
+        } catch (JPDFiumException e) {
+            if (e.isContentMutated()) {
+                invalidateOpenPages();
+                markContentModified();
+            }
+            throw e;
+        }
         // The page is replaced by an image, so the document no longer matches
         // the bytes it was opened with.
         invalidateOpenPages();
         markContentModified();
+    }
+
+    /** Verifies the document still saves and reopens after unverified page replacements. */
+    public void verifyRoundtrip() {
+        ensureOpen();
+        try {
+            JpdfiumLib.docVerifyRoundtrip(handle);
+        } catch (JPDFiumException e) {
+            if (e.isContentMutated()) invalidateOpenPages();
+            throw e;
+        }
     }
 
     /**

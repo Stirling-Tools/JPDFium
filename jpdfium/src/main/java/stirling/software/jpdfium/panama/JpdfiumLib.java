@@ -1649,9 +1649,20 @@ public final class JpdfiumLib {
     }
 
     public static void pageToImage(long doc, int pageIndex, int dpi) {
+        pageToImage(doc, pageIndex, dpi, true);
+    }
+
+    /**
+     * Rasterizes one page, optionally skipping the whole-document round-trip check.
+     *
+     * @param verify false skips the per-page round-trip; call {@link #docVerifyRoundtrip} once after
+     */
+    public static void pageToImage(long doc, int pageIndex, int dpi, boolean verify) {
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
         PdfiumRuntime.execute(() -> {
-            check(JpdfiumH.jpdfium_page_to_image(doc, pageIndex, dpi), "pageToImage");
+            check(verify
+                    ? JpdfiumH.jpdfium_page_to_image(doc, pageIndex, dpi)
+                    : JpdfiumH.jpdfium_page_to_image_nv(doc, pageIndex, dpi), "pageToImage");
         });
     }
 
@@ -1662,15 +1673,38 @@ public final class JpdfiumLib {
     }
 
     public static void pageReplaceWithJpeg(long doc, int pageIndex, byte[] jpegData, float wPt, float hPt) {
+        pageReplaceWithJpeg(doc, pageIndex, jpegData, wPt, hPt, true);
+    }
+
+    /**
+     * Replaces a page with JPEG data, optionally verifying the document round-trip.
+     *
+     * @param verify round-trip-verify the document after this replacement. Batch callers pass
+     *     false per page and verify once via {@link #docVerifyRoundtrip(long)} instead of paying
+     *     a full document save/reopen per page.
+     */
+    public static void pageReplaceWithJpeg(long doc, int pageIndex, byte[] jpegData, float wPt,
+                                           float hPt, boolean verify) {
         if (jpegData == null || jpegData.length == 0) {
             throw new IllegalArgumentException("jpegData must not be empty");
         }
         PdfiumRuntime.execute(() -> {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment seg = arena.allocateFrom(JAVA_BYTE, jpegData);
-                check(JpdfiumH.jpdfium_page_replace_with_jpeg(doc, pageIndex, seg, jpegData.length, wPt, hPt),
-                        "pageReplaceWithJpeg");
+                int rc = verify
+                        ? JpdfiumH.jpdfium_page_replace_with_jpeg(
+                                doc, pageIndex, seg, jpegData.length, wPt, hPt)
+                        : JpdfiumH.jpdfium_page_replace_with_jpeg_nv(
+                                doc, pageIndex, seg, jpegData.length, wPt, hPt);
+                check(rc, "pageReplaceWithJpeg");
             }
+        });
+    }
+
+    /** Verifies the document still round-trips after unverified batch replacements. */
+    public static void docVerifyRoundtrip(long doc) {
+        PdfiumRuntime.execute(() -> {
+            check(JpdfiumH.jpdfium_doc_verify_roundtrip(doc), "docVerifyRoundtrip");
         });
     }
 
