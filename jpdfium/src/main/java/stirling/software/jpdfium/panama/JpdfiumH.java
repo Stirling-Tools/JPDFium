@@ -2766,18 +2766,41 @@ public class JpdfiumH extends JpdfiumH$shared {
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
 
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_page_to_image_nv(int64_t doc, int32_t pageIndex, int32_t dpi)
+     * }
+     */
     public static FunctionDescriptor jpdfium_page_to_image_nv$descriptor() {
         return jpdfium_page_to_image_nv.DESC;
     }
 
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_page_to_image_nv(int64_t doc, int32_t pageIndex, int32_t dpi)
+     * }
+     */
     public static MethodHandle jpdfium_page_to_image_nv$handle() {
         return jpdfium_page_to_image_nv.HANDLE;
     }
 
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_page_to_image_nv(int64_t doc, int32_t pageIndex, int32_t dpi)
+     * }
+     */
     public static MemorySegment jpdfium_page_to_image_nv$address() {
         return jpdfium_page_to_image_nv.ADDR;
     }
 
+    /**
+     * {@snippet lang=c :
+     * int32_t jpdfium_page_to_image_nv(int64_t doc, int32_t pageIndex, int32_t dpi)
+     * }
+     */
     public static int jpdfium_page_to_image_nv(long doc, int pageIndex, int dpi) {
         var mh$ = jpdfium_page_to_image_nv.HANDLE;
         try {
