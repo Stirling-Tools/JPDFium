@@ -63,7 +63,7 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      - uses: DavidAnson/markdownlint-cli2-action@43213749550a578ed5491917c9f25d5f19fcb12d # v24.2.0
+      - uses: DavidAnson/markdownlint-cli2-action@899776199ce462dca5349b1d4892059c56d45d3a # v24.2.0
         with:
           globs: 'README.md,CONTRIBUTING.md,docs/**/*.md'
 
