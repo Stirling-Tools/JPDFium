@@ -24,7 +24,7 @@ allprojects {
                 "org.apache.commons:commons-lang3:3.22.0",
                 "org.apache.logging.log4j:log4j-api:2.26.1",
                 "org.apache.logging.log4j:log4j-core:2.26.1",
-                "org.codehaus.plexus:plexus-utils:4.2.0"
+                "org.codehaus.plexus:plexus-utils:4.3.0"
             )
         }
     }
