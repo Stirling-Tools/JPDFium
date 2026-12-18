@@ -493,7 +493,11 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
+      # Keep the PR gate reproducible from the committed seeds: reusing the
+      # evolving corpus cache makes each run explore different mutation paths
+      # and fail intermittently on native PDFium crashes.
       - name: Restore Jazzer corpus
+        if: github.event_name != 'pull_request'
         uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
         with:
           path: jpdfium-fuzz/build/fuzz/corpus
@@ -587,6 +591,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
       - name: Restore Jazzer corpus
+        if: github.event_name != 'pull_request'
         uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
         with:
           path: jpdfium-vips/build/fuzz/corpus
