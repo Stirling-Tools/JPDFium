@@ -107,16 +107,10 @@ fn zopfli_compress_zlib(input: &[u8], iterations: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// Shared system-font database for SVG text rendering (loaded lazily once).
-fn system_fontdb() -> std::sync::Arc<usvg::fontdb::Database> {
-    static DB: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> =
-        std::sync::OnceLock::new();
-    DB.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        std::sync::Arc::new(db)
-    })
-    .clone()
+/// Shared system-font resolver for SVG text rendering (loaded lazily once).
+fn system_fonts() -> &'static usvg::FontdbResolver {
+    static RESOLVER: std::sync::OnceLock<usvg::FontdbResolver> = std::sync::OnceLock::new();
+    RESOLVER.get_or_init(usvg::FontdbResolver::system)
 }
 
 /// Compress a PDF using lopdf + zopfli for superior FlateDecode streams.
@@ -778,18 +772,18 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     // Untrusted SVG: allow only inline data: images. The default string
     // resolver reads image files from the local filesystem, which would let a
     // crafted document embed host files into the raster.
-    // usvg's default font database is empty, so <text> in an SVG would parse
-    // but rasterize with no fonts at all. Load the system fonts once (shared,
-    // read-only) instead of per conversion.
-    let options = usvg::Options {
-        fontdb: system_fontdb(),
-        image_href_resolver: usvg::ImageHrefResolver {
+    // usvg's default font resolver has no fonts, so <text> in an SVG would
+    // parse but rasterize with no fonts at all. Load the system fonts once
+    // (shared, lazy) through the font resolver instead of per conversion.
+    let options = usvg::Options::default();
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..usvg::Options::default()
+        font: system_fonts(),
     };
-    let tree = match usvg::Tree::from_data(data, &options) {
+    let tree = match usvg::Tree::from_data(data, &options, &resolvers) {
         Ok(tree) => tree,
         Err(_) => return JPDFIUM_ERR_GENERIC,
     };
