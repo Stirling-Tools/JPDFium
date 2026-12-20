@@ -141,7 +141,6 @@ jobs:
       - name: Install libvips deps with vcpkg
         if: matrix.os == 'windows'
         env:
-          HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
           VCPKG_BINARY_SOURCES: clear;default,readwrite
           # Release-only mode is set by the selected -jpdfium overlay triplet;
           # VCPKG_BUILD_TYPE is not an environment setting. The MSVC 18 arm64
@@ -424,11 +423,12 @@ jobs:
       - name: x86_64 brew bootstrap (darwin-x64)
         if: matrix.platform == 'darwin-x64'
         env:
-          HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
           HOMEBREW_NO_INSTALL_FROM_API: "1"
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
           HOMEBREW_NO_ASK: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+          HOMEBREW_INTEGRATION_TEST: "1"
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license || true
           if [ ! -x /usr/local/bin/brew ]; then
@@ -448,7 +448,7 @@ jobs:
             sudo ln -sf /usr/local/Homebrew/bin/brew /usr/local/bin/brew
           fi
           sudo chown -R "$(whoami):admin" /usr/local/share/man 2>/dev/null || true
-          bash native/ci/setup-homebrew-intel-snapshot.sh
+          HOMEBREW_REQUIRE_OPENSSL_SNAPSHOT=1 bash native/ci/setup-homebrew-intel-snapshot.sh
           arch -x86_64 /usr/local/bin/brew --prefix
 
       - name: Pre-link python to unblock later brews (darwin-x64)
@@ -458,6 +458,8 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
           HOMEBREW_NO_ASK: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+          HOMEBREW_INTEGRATION_TEST: "1"
         run: |
           # Remove stale /usr/local/bin/python* links from the runner image
           # that conflict with Homebrew's own python@3.14 link step, then link
@@ -467,8 +469,14 @@ jobs:
             [ -L "$f" ] || continue
             case "$(readlink "$f")" in /Library/Frameworks/*) rm -f "$f";; esac
           done
-          arch -x86_64 /usr/local/bin/brew install python@3.14 || true
-          arch -x86_64 /usr/local/bin/brew link --overwrite python@3.14 || true
+          BREW=/usr/local/bin/brew
+          if ! arch -x86_64 "$BREW" list --versions python@3.14 >/dev/null 2>&1; then
+            arch -x86_64 "$BREW" install --quiet python@3.14
+          fi
+          # brew link warns "Already linked" if the keg is already linked.
+          if [ ! -e /usr/local/var/homebrew/linked/python@3.14 ]; then
+            arch -x86_64 "$BREW" link --overwrite python@3.14
+          fi
 
       - name: Build full-codec libvips (Linux + macOS)
         if: matrix.libc != 'musl' && (matrix.os == 'linux' || matrix.os == 'darwin')
