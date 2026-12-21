@@ -142,10 +142,16 @@ fi
 # can dead-strip unused objects/functions instead of shipping a complete
 # libqpdf dylib (2.5 MB) in every natives jar. PIC is required because the
 # archive ends up inside libjpdfium.so/.dylib.
-QPDF_CXX_FLAGS="-fPIC -ffunction-sections -fdata-sections"
+QPDF_CXX_FLAGS="-fPIC -ffunction-sections -fdata-sections -fno-ident -fmerge-all-constants"
 case " ${CXXFLAGS:-} " in
     *" -stdlib=libc++ "*) QPDF_CXX_FLAGS="${QPDF_CXX_FLAGS} -stdlib=libc++" ;;
 esac
+# Size-optimize qpdf itself; clang's -Oz shrinks the linked single library
+# ~2% over the implicit CMake Release -O3 (dead-stripped qpdf functions).
+QPDF_SIZE_FLAGS="-Os"
+if ${CXX:-c++} --version 2>/dev/null | grep -qi clang; then
+    QPDF_SIZE_FLAGS="-Oz"
+fi
 cmake -S "$WORK/qpdf" -B "$WORK/qpdf/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -156,8 +162,10 @@ cmake -S "$WORK/qpdf" -B "$WORK/qpdf/build" \
     -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_STATIC_LIBS=ON \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DCMAKE_C_FLAGS="-fPIC -ffunction-sections -fdata-sections" \
+    -DCMAKE_C_FLAGS="-fPIC -ffunction-sections -fdata-sections -fno-ident -fmerge-all-constants" \
     -DCMAKE_CXX_FLAGS="${QPDF_CXX_FLAGS}" \
+    -DCMAKE_C_FLAGS_RELEASE="${QPDF_SIZE_FLAGS} -DNDEBUG" \
+    -DCMAKE_CXX_FLAGS_RELEASE="${QPDF_SIZE_FLAGS} -DNDEBUG" \
     -DUSE_IMPLICIT_CRYPTO=OFF \
     -DBUILD_DOC=OFF -DBUILD_DOC_HTML=OFF -DBUILD_DOC_PDF=OFF \
     -DBUILD_DOC_DIST=OFF \

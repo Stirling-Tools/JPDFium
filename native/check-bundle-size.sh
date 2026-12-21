@@ -46,7 +46,10 @@ esac
 # the size budget, so require the trimmed carrier to be present.
 case "$PLATFORM" in
     windows-*)
-        if [ -z "$(find "$DIST_DIR" -maxdepth 1 -name 'icudt*.dll' -print -quit 2>/dev/null)" ]; then
+        # The component layout loads ICU data from a separate trimmed carrier.
+        # The single-library layout links ICU and embeds the trimmed data, so
+        # there is no icudt*.dll to ship (pdfium.dll is the component marker).
+        if [ -f "$DIST_DIR/pdfium.dll" ] && [ -z "$(find "$DIST_DIR" -maxdepth 1 -name 'icudt*.dll' -print -quit 2>/dev/null)" ]; then
             echo "FAIL: no trimmed icudt*.dll staged in $DIST_DIR (trimmed ICU missing)" >&2
             exit 1
         fi

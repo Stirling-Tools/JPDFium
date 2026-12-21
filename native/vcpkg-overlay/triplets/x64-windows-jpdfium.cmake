@@ -2,7 +2,8 @@
 set(VCPKG_BUILD_TYPE release)
 
 set(VCPKG_TARGET_ARCHITECTURE x64)
-set(VCPKG_CRT_LINKAGE dynamic)
+# Static single-library links pdfium.lib built with /MT (libcmt).
+set(VCPKG_CRT_LINKAGE static)
 set(VCPKG_LIBRARY_LINKAGE static)
 
 if(PORT STREQUAL "icu" OR PORT STREQUAL "dav1d")

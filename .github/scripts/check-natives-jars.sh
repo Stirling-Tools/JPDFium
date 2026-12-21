@@ -76,10 +76,15 @@ summarise() {
       if (rest == "") next
       if (rest == "native-libs.txt")    { manifest = $1; next }
       if (rest == "native-libs.sha256") { hashes = $1; next }
+      if (rest == "bundle.xz" && $1 > 0)    { bundle_xz = 1; next }
+      if (rest == "bundle.sizes" && $1 > 0) { bundle_sizes = 1; next }
       if ($1 > 0 && rest ~ /\.(so|dylib|dll)(\.[0-9]+)*(\.xz)?$/) payload++
       if ($1 > 0 && (rest == bridge || rest == bridge ".xz")) found = 1
     }
-    END { printf "%d %d %d %d\n", payload, manifest, hashes, found }
+    END {
+      if (payload == 0 && bundle_xz == 1 && bundle_sizes == 1 && dir ~ /^natives\/vips-/) payload = 1
+      printf "%d %d %d %d\n", payload, manifest, hashes, found
+    }
   '
 }
 

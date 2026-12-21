@@ -121,6 +121,9 @@ public final class NativeLoader {
      * caller falls through to its original error with details attached.
      */
     private static boolean tryDownloadedLoad(NativeNotFoundException classpathMiss) {
+        if (NativeDownloadPolicy.DISABLED) {
+            return false;
+        }
         Path jar;
         try {
             jar = NativeDownloader.fetchNativesJar(detectPlatform());

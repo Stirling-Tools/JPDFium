@@ -32,13 +32,11 @@ import org.apache.fontbox.ttf.TrueTypeFont;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.tukaani.xz.LZMA2Options;
-import org.tukaani.xz.XZInputStream;
 import org.tukaani.xz.XZOutputStream;
 
 class BundledFontManifestTest {
 
     private static final String MANIFEST = "/fonts/manifest.tsv";
-    private static final int XZ_DICT_LIMIT_KIB = 17 * 1024;
 
     @Test
     void malformedManifestFsTypeFallsBackToUnknown() {
@@ -86,14 +84,12 @@ class BundledFontManifestTest {
 
     @Test
     void everyBundledFontDecodesWithinTheDocumentedDictionaryLimit() throws Exception {
-        // Droid Sans Fallback Full is compressed with an 8 MiB LZMA2 dictionary
-        // and every other face with 1 MiB. PdfFontEmbedder caps the decoder at
-        // 17 MiB, so decoding the whole pack under that bound pins the claim.
+        // The solid fonts.pack.xz archive uses a 16 MiB LZMA2 dictionary (or
+        // per-face <= 8 MiB in unpacked layouts). PdfFontEmbedder caps the
+        // decoder at 17 MiB, so decoding every face under that bound pins it.
         for (Row row : manifestRows()) {
-            try (InputStream raw = open(row.resource());
-                    XZInputStream xz = new XZInputStream(raw, XZ_DICT_LIMIT_KIB)) {
-                assertTrue(xz.read() >= 0, row.resource() + " is empty");
-            }
+            byte[] data = decompress(row.resource());
+            assertTrue(data.length > 0, row.resource() + " is empty");
         }
     }
 
@@ -112,9 +108,13 @@ class BundledFontManifestTest {
             assertTrue(new String(in.readAllBytes(), StandardCharsets.UTF_8).contains(
                     "DroidSansFallbackFull.ttf.xz"));
         }
-        try (InputStream in = PdfFontEmbedder.openBundledResource("/fonts/LiberationSans-Regular.ttf.xz")) {
-            assertNotNull(in, "a face must resolve through the default class path");
-            assertEquals(0xFD, in.read(), "the face must start with the XZ magic byte");
+        InputStream pack = PdfFontEmbedder.openBundledResource("/fonts/fonts.pack.xz");
+        InputStream face = pack != null
+                ? pack
+                : PdfFontEmbedder.openBundledResource("/fonts/LiberationSans-Regular.ttf.xz");
+        try (InputStream in = face) {
+            assertNotNull(in, "the font archive or individual face must resolve on the class path");
+            assertEquals(0xFD, in.read(), "the font payload must start with the XZ magic byte");
         }
     }
 
@@ -221,17 +221,8 @@ class BundledFontManifestTest {
         return rows;
     }
 
-    private static InputStream open(String resource) {
-        InputStream in = PdfFontEmbedder.openBundledResource("/fonts/" + resource);
-        assertNotNull(in, resource + " must be on the class path");
-        return in;
-    }
-
     private static byte[] decompress(String resource) throws IOException {
-        try (InputStream raw = open(resource);
-                XZInputStream xz = new XZInputStream(raw, XZ_DICT_LIMIT_KIB)) {
-            return xz.readAllBytes();
-        }
+        return PdfFontEmbedder.bundledProgram(resource);
     }
 
     private static String normalize(String name) {

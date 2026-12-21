@@ -183,7 +183,7 @@ done
 echo "Prebuilt $ASSET not available in release $TAG (${REPOS[*]})."
 if [ "${JPDFIUM_ALLOW_SOURCE_FALLBACK:-0}" != "1" ]; then
     echo "ERROR: set JPDFIUM_ALLOW_SOURCE_FALLBACK=1 to build PDFium from source." >&2
-    exit 1
+    exit "${JPDFIUM_ASSET_MISSING_EXIT:-1}"
 fi
 echo "Falling back to building PDFium from source via setup-pdfium.sh..."
 

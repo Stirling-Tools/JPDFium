@@ -20,6 +20,42 @@ tasks.named<Jar>("jar") {
     exclude("pdfs/**")
 }
 
+tasks.named<Jar>("sourcesJar") {
+    // Fixtures and the binary ICC profile are not source code; the main jar
+    // already excludes pdfs, so keep the published sources artifact lean too.
+    exclude("pdfs/**")
+    exclude("icc/**")
+}
+
+val cliFeature = sourceSets.create("cliFeature")
+
+val graalVmBuilderJars = run {
+    val home = listOfNotNull(
+        System.getenv("GRAALVM_HOME"),
+        System.getenv("JAVA_HOME"),
+        System.getProperty("java.home")
+    )
+        .filter { it.isNotBlank() }
+        .firstOrNull { file("$it/lib/svm/builder").isDirectory }
+    if (home != null) {
+        files(
+            fileTree(file("$home/lib/svm/builder")) { include("*.jar") },
+            fileTree(file("$home/lib/svm")) { include("*.jar") }
+        )
+    } else {
+        files()
+    }
+}
+
+val compileCliFeatureJava = tasks.named<JavaCompile>("compileCliFeatureJava") {
+    options.compilerArgs.remove("-Werror")
+    onlyIf { !graalVmBuilderJars.isEmpty }
+}
+
+dependencies {
+    "cliFeatureCompileOnly"(graalVmBuilderJars)
+}
+
 graalvmNative {
     metadataRepository {
         enabled.set(false)
@@ -58,6 +94,38 @@ graalvmNative {
             buildArgs.add("--no-fallback")
             buildArgs.add("-H:+ReportExceptionStackTraces")
             buildArgs.add("--future-defaults=all")
+            // Optimize generated code for size for distributable CLI binaries;
+            // older GraalVM toolchains without -O can pass sizeOpt=false.
+            val cliSizeOpt = (findProperty("jpdfium.native.cli.sizeOpt")?.toString() ?: "true")
+                .toBoolean()
+            if (cliSizeOpt) {
+                buildArgs.add("-Os")
+                // Coarser code-info index granularity (4096) trims ~528 KB on
+                // darwin-arm64 with no functional change (IP->metadata stride).
+                buildArgs.add("-H:+UnlockExperimentalVMOptions")
+                buildArgs.add("-H:CodeInfoIndexGranularity=4096")
+                // Disabling trivial method inlining cuts ~1.72 MB on darwin-arm64
+                // with no impact on native PDFium throughput.
+                buildArgs.add("-H:-AOTTrivialInline")
+                // Standalone CLI embeds its own platform native library, so
+                // fold out NativeDownloader and its HTTP/TLS/CA-cert closure.
+                buildArgs.add("--initialize-at-build-time=stirling.software.jpdfium.panama.NativeDownloadPolicy")
+                buildArgs.add("-Djpdfium.native.download.disabled=true")
+                // Windows NIO loads Cp1252 while initializing sun.nio.fs.Util.
+                // Register only Cp1252 via a build-time Feature so all CLI
+                // platforms (including Windows) drop -H:+AddAllCharsets.
+                val cliTarget = (findProperty("jpdfium.testNatives") ?: HostPlatform.detect()).toString()
+                buildArgs.add("-H:-AddAllCharsets")
+                if (cliTarget.startsWith("windows-")) {
+                    buildArgs.add("-J--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.hosted.jdk.localization=ALL-UNNAMED")
+                    buildArgs.add("--features=stirling.software.jpdfium.cli.Cp1252OnlyFeature")
+                    classpath.from(cliFeature.output)
+                }
+            }
+            // The CLI embeds the native payload, not the test PDF fixtures.
+            resources {
+                excludedPatterns.add(".*pdfs/.*")
+            }
             buildArgs.add("-R:MaxHeapSize=$maxHeap")
             // Default to compatibility for distributed CLI binaries to ensure portability
             val march = project.findProperty("jpdfium.native.march")?.toString() ?: "compatibility"
@@ -79,6 +147,13 @@ configurations.named("testRuntimeClasspath") { extendsFrom(localNatives) }
 configurations.named("nativeImageClasspath") { extendsFrom(localNatives) }
 configurations.findByName("nativeImageCliClasspath")?.extendsFrom(localNatives)
 configurations.findByName("nativeImageTestClasspath")?.extendsFrom(localNatives)
+
+tasks.matching { it.name == "nativeCliCompile" }.configureEach {
+    val target = (findProperty("jpdfium.testNatives") ?: HostPlatform.detect()).toString()
+    if (target.startsWith("windows-")) {
+        dependsOn(compileCliFeatureJava)
+    }
+}
 
 // CI helper: materialize the exact xz runtime jar so compatibility checks can
 // put it on the module path without a vendored copy in the repository.
