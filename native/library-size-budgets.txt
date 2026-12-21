@@ -34,4 +34,5 @@ skia.dll         8000000
 libpdfium*      10500000
 pdfium.dll      10500000
 libjpdfium*     28000000
-jpdfium.dll     15600000
+# Windows single-library (static) build is one large DLL.
+jpdfium.dll     45000000

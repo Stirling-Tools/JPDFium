@@ -256,11 +256,17 @@ if(JPDFIUM_USE_PDFIUM)
         endif()
         if(MSVC)
             set(CMAKE_FIND_LIBRARY_SUFFIXES .lib)
-            set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
         else()
             set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
         endif()
         message(STATUS "Single library: PDFium ICU ${PDFIUM_ICU_MAJOR}, data ${JPDFIUM_ICU_DATA}")
+    endif()
+
+    if(MSVC)
+        # Both the static PDFium archive and the vcpkg jpdfium triplet build
+        # static vcpkg archives against the static CRT (/MT). Match it in the
+        # bridge for component builds too so snapshot/publish jobs link cleanly.
+        set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
     endif()
 
     add_library(jpdfium SHARED
@@ -297,6 +303,17 @@ if(JPDFIUM_USE_PDFIUM)
         target_compile_options(jpdfium PRIVATE -fno-gnu-unique)
     endif()
 
+    # The third-party static archives are already compiled, so this shrinks
+    # the bridge + embedded ICU blob without touching upstream optimization.
+    # Measured ~1.6% smaller darwin-arm64 dylib with clang -Oz vs -O3.
+    if(MSVC)
+        target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:/O1>")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-Oz>")
+    else()
+        target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-Os>")
+    endif()
+
     # Size/perf: only JPDFIUM_EXPORT symbols leave the bridge, and the linker
     # may drop bridge and static-dependency code the JVM never calls. PDFium's
     # FPDF_* exports keep default visibility so the FFM bindings resolve them.
@@ -316,6 +333,12 @@ if(JPDFIUM_USE_PDFIUM)
     check_ipo_supported(RESULT _jpdfium_ipo_ok OUTPUT _jpdfium_ipo_msg)
     if(_jpdfium_ipo_ok AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT _jpdfium_san_flags)
         set_property(TARGET jpdfium PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        # CMake selects thin LTO on Clang; full LTO let the linker drop
+        # another ~50 KB from the bridge-only bitcode (measured locally).
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-flto=full>")
+            target_link_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-flto=full>")
+        endif()
     endif()
 
     if(PDFIUM_LINK_MODE STREQUAL "static")
@@ -330,7 +353,9 @@ if(JPDFIUM_USE_PDFIUM)
             set_property(TARGET jpdfium APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bridge/jpdfium.exports")
         elseif(MSVC)
             target_link_options(jpdfium PRIVATE "/WHOLEARCHIVE:${PDFIUM_LIB}")
-            target_link_libraries(jpdfium PRIVATE "${PDFIUM_LIB}")
+            # The static archive carries PE imports from Chromium's Windows SDK
+            # link line that pdfium.dll used to resolve itself.
+            target_link_libraries(jpdfium PRIVATE "${PDFIUM_LIB}" winmm fontsub)
         else()
             # On Linux, force the LLVM linker (lld) when consuming a PDFium
             # static archive built by Chromium's bundled clang. GNU binutils
@@ -588,7 +613,13 @@ if(JPDFIUM_USE_PDFIUM)
         if(APPLE)
             set(_jpdfium_system_libs c c++ m z iconv pthread)
         elseif(WIN32)
-            set(_jpdfium_system_libs advapi32 bcrypt crypt32 kernel32 user32 ws2_32)
+            # PDFium's static archive imports these Windows system DLLs
+            # directly (winmm for timeGetTime, fontsub for
+            # CreateFontPackage, etc.); component pdfium.dll hid them.
+            set(_jpdfium_system_libs
+                advapi32 bcrypt crypt32 fontsub gdi32 kernel32 ole32
+                oleaut32 psapi secur32 shell32 shlwapi user32 userenv
+                uuid version winmm winspool ws2_32)
         else()
             set(_jpdfium_system_libs c m dl rt pthread stdc++ gcc_s)
         endif()

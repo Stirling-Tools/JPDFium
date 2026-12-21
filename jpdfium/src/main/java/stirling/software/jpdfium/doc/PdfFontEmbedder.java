@@ -7,7 +7,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -666,16 +665,19 @@ public final class PdfFontEmbedder {
 
     private record OpenedResource(InputStream stream, ClassLoader loader) {}
 
-    private static OpenedResource findBundledResource(String name, ClassLoader preferred) {
-        String path = !name.isEmpty() && name.charAt(0) == '/' ? name.substring(1) : name;
+    private static List<ClassLoader> bundledLoaders(ClassLoader preferred) {
         Set<ClassLoader> loaders = new LinkedHashSet<>();
         if (preferred != null) loaders.add(preferred);
         loaders.addAll(Arrays.asList(
                 Thread.currentThread().getContextClassLoader(),
                 PdfFontEmbedder.class.getClassLoader(),
                 ClassLoader.getSystemClassLoader()));
-        for (ClassLoader loader : loaders) {
-            if (loader == null) continue;
+        return loaders.stream().filter(l -> l != null).toList();
+    }
+
+    private static OpenedResource findBundledResource(String name, ClassLoader preferred) {
+        String path = !name.isEmpty() && name.charAt(0) == '/' ? name.substring(1) : name;
+        for (ClassLoader loader : bundledLoaders(preferred)) {
             InputStream stream = loader.getResourceAsStream(path);
             if (stream != null) return new OpenedResource(stream, loader);
         }
@@ -782,6 +784,30 @@ public final class PdfFontEmbedder {
         return 0;
     }
 
+    /**
+     * Upper half of x-MacRoman, the encoding of platform 1 TrueType name records. Decoding it
+     * here keeps the JDK's MacRoman charset out of native images that do not enable
+     * {@code -H:+AddAllCharsets}.
+     */
+    private static final String MAC_ROMAN_HIGH =
+            "\u00C4\u00C5\u00C7\u00C9\u00D1\u00D6\u00DC\u00E1\u00E0\u00E2\u00E4\u00E3\u00E5\u00E7\u00E9\u00E8"
+                    + "\u00EA\u00EB\u00ED\u00EC\u00EE\u00EF\u00F1\u00F3\u00F2\u00F4\u00F6\u00F5\u00FA\u00F9\u00FB\u00FC"
+                    + "\u2020\u00B0\u00A2\u00A3\u00A7\u2022\u00B6\u00DF\u00AE\u00A9\u2122\u00B4\u00A8\u2260\u00C6\u00D8"
+                    + "\u221E\u00B1\u2264\u2265\u00A5\u00B5\u2202\u2211\u220F\u03C0\u222B\u00AA\u00BA\u03A9\u00E6\u00F8"
+                    + "\u00BF\u00A1\u00AC\u221A\u0192\u2248\u2206\u00AB\u00BB\u2026\u00A0\u00C0\u00C3\u00D5\u0152\u0153"
+                    + "\u2013\u2014\u201C\u201D\u2018\u2019\u00F7\u25CA\u00FF\u0178\u2044\u20AC\u2039\u203A\uFB01\uFB02"
+                    + "\u2021\u00B7\u201A\u201E\u2030\u00C2\u00CA\u00C1\u00CB\u00C8\u00CD\u00CE\u00CF\u00CC\u00D3\u00D4"
+                    + "\uF8FF\u00D2\u00DA\u00DB\u00D9\u0131\u02C6\u02DC\u00AF\u02D8\u02D9\u02DA\u00B8\u02DD\u02DB\u02C7";
+
+    static String decodeMacRoman(byte[] raw) {
+        char[] out = new char[raw.length];
+        for (int i = 0; i < raw.length; i++) {
+            int b = raw[i] & 0xFF;
+            out[i] = b < 0x80 ? (char) b : MAC_ROMAN_HIGH.charAt(b - 0x80);
+        }
+        return new String(out);
+    }
+
     private static List<String> names(ByteBuffer b, int face) {
         List<String> names = new ArrayList<>();
         for (int i = 0, n = b.getShort(face + 4) & 0xFFFF; i < n; i++) {
@@ -799,18 +825,18 @@ public final class PdfFontEmbedder {
                 byte[] raw = new byte[b.getShort(q + 8) & 0xFFFF];
                 b.get(strings + (b.getShort(q + 10) & 0xFFFF), raw);
                 names.add(
-                        new String(
-                                raw,
-                                platform == 1
-                                        ? Charset.forName("x-MacRoman")
-                                        : StandardCharsets.UTF_16BE));
+                        platform == 1
+                                ? decodeMacRoman(raw)
+                                : new String(raw, StandardCharsets.UTF_16BE));
             }
         }
         return names;
     }
 
-    /** XZ decoder cap in KiB: Droid Sans Fallback Full uses an 8 MiB dictionary, other faces 1 MiB. */
+    /** XZ decoder cap in KiB: solid fonts.pack.xz uses a 16 MiB dictionary. */
     private static final int XZ_DICT_LIMIT_KIB = 17 * 1024;
+    private static final String FONT_PACK_INDEX = "/fonts/fonts.pack.tsv";
+    private static final String FONT_PACK_ARCHIVE = "/fonts/fonts.pack.xz";
 
     /** Load one bundled face the way embedding does, so the manifest test pins that path. */
     static byte[] bundledProgram(String resource) throws IOException {
@@ -821,28 +847,112 @@ public final class PdfFontEmbedder {
         return program(face);
     }
 
+    private static String resourcePath(String name) {
+        return !name.isEmpty() && name.charAt(0) == '/' ? name.substring(1) : name;
+    }
+
+    private static byte[] readDirectFont(InputStream raw, String resource) throws IOException {
+        try (XZInputStream xz = new XZInputStream(raw, XZ_DICT_LIMIT_KIB)) {
+            byte[] data = xz.readNBytes(32 * 1024 * 1024 + 1);
+            if (data.length > 32 * 1024 * 1024) {
+                throw new IOException("bundled font exceeds 32 MiB: " + resource);
+            }
+            return data;
+        }
+    }
+
+    private static byte[] readBundledFontBytes(String resource, ClassLoader preferred)
+            throws IOException {
+        String directPath = resourcePath(resource);
+        String indexPath = resourcePath(FONT_PACK_INDEX);
+        String archivePath = resourcePath(FONT_PACK_ARCHIVE);
+        String fileName = resource.startsWith(FONT_RESOURCE_ROOT)
+                ? resource.substring(FONT_RESOURCE_ROOT.length())
+                : resource;
+        boolean sawPack = false;
+        for (ClassLoader loader : bundledLoaders(preferred)) {
+            try (InputStream raw = loader.getResourceAsStream(directPath)) {
+                if (raw != null) {
+                    return readDirectFont(raw, resource);
+                }
+            }
+            try (InputStream indexStream = loader.getResourceAsStream(indexPath)) {
+                if (indexStream == null) continue;
+                sawPack = true;
+                List<String> lines =
+                        new String(indexStream.readAllBytes(), StandardCharsets.UTF_8)
+                                .lines()
+                                .toList();
+                try (InputStream pack = loader.getResourceAsStream(archivePath)) {
+                    if (pack == null) {
+                        throw new IOException("bundled font pack is missing: " + FONT_PACK_ARCHIVE);
+                    }
+                    byte[] data = readFontFromPack(pack, lines, fileName);
+                    if (data != null) return data;
+                }
+            }
+        }
+        throw new IOException(
+                (sawPack
+                                ? "bundled font resource is missing from pack: "
+                                : "bundled font resource is missing: ")
+                        + resource);
+    }
+
+    private static byte[] readFontFromPack(InputStream pack, List<String> lines, String fileName)
+            throws IOException {
+        try (XZInputStream xz = new XZInputStream(pack, XZ_DICT_LIMIT_KIB)) {
+            for (String line : lines) {
+                if (line.isBlank()) continue;
+                int tab = line.indexOf('\t');
+                if (tab <= 0) {
+                    throw new IOException("malformed " + FONT_PACK_INDEX + " row: " + line);
+                }
+                String entryName = line.substring(0, tab).trim();
+                int size;
+                try {
+                    size = Integer.parseInt(line.substring(tab + 1).trim());
+                } catch (NumberFormatException e) {
+                    throw new IOException("invalid bundled font size for " + entryName, e);
+                }
+                if (size < 0 || size > 32 * 1024 * 1024) {
+                    throw new IOException(
+                            "invalid bundled font size for " + entryName + ": " + size);
+                }
+                if (entryName.equals(fileName)) {
+                    byte[] data = xz.readNBytes(size);
+                    if (data.length != size) {
+                        throw new IOException("truncated bundled font pack for " + entryName);
+                    }
+                    return data;
+                }
+                long remaining = size;
+                while (remaining > 0) {
+                    long skipped = xz.skip(remaining);
+                    if (skipped <= 0) {
+                        if (xz.read() < 0) {
+                            throw new IOException(
+                                    "truncated bundled font pack before " + fileName);
+                        }
+                        remaining--;
+                    } else {
+                        remaining -= skipped;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     private static byte[] program(Face face) throws IOException {
         synchronized (PROGRAMS) {
             byte[] cached = PROGRAMS.get(face);
             if (cached != null) return cached;
         }
         if (face.resource() != null) {
-            byte[] data;
             ClassLoader preferred =
                     face.resourceLoader() == null ? null : face.resourceLoader().get();
-            try (InputStream raw = openBundledResource(face.resource(), preferred)) {
-                if (raw == null) {
-                    throw new IOException("bundled font resource is missing: " + face.resource());
-                }
-                // The cap is the decoder memory in KiB: Droid Sans Fallback Full
-                // uses an 8 MiB LZMA2 dictionary and other faces 1 MiB.
-                try (XZInputStream xz = new XZInputStream(raw, XZ_DICT_LIMIT_KIB)) {
-                    data = xz.readNBytes(32 * 1024 * 1024 + 1);
-                    if (data.length > 32 * 1024 * 1024) {
-                        throw new IOException("bundled font exceeds 32 MiB: " + face.resource());
-                    }
-                }
-            }
+            byte[] data = readBundledFontBytes(face.resource(), preferred);
             synchronized (PROGRAMS) {
                 byte[] raced = PROGRAMS.get(face);
                 if (raced != null) return raced;

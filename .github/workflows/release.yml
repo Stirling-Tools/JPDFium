@@ -217,6 +217,8 @@ jobs:
           sudo chown -R "$(whoami):admin" /usr/local/share/man 2>/dev/null || true
           bash native/ci/setup-homebrew-intel-snapshot.sh
           # Build tools only generate files; pinned Intel bottles are fine.
+          # The static single-library layout skips the component-only
+          # meson/harfbuzz path, so meson is not installed.
           brew install cmake ninja
           # qpdf is rebuilt from source below, so brew only
           # needs the bridge deps plus qpdf's zlib/libjpeg inputs.
@@ -649,8 +651,9 @@ jobs:
   # + the Rust static lib) via -H:IncludeResources, and NativeLoader extracts
   # and loads them at first run. Result: one executable, everything included.
   #
-  # windows-arm64 is intentionally absent: no GraalVM Native Image distribution
-  # exists for Windows ARM64 (Oracle GraalVM ships Windows x64 only).
+  # windows-arm64 is intentionally absent: neither GraalVM CE (latest or
+  # 25.0.1) nor Oracle GraalVM publishes a Windows ARM64 JDK/native-image
+  # distribution.
   cli-binaries:
     name: Build CLI binary (${{ matrix.platform }})
     needs: build-natives
@@ -681,7 +684,65 @@ jobs:
         if: matrix.platform == 'darwin-x64'
         run: sudo softwareupdate --install-rosetta --agree-to-license || true
 
+      - name: Set up size-optimized GraalVM CE
+        if: matrix.platform != 'darwin-x64' && matrix.platform != 'windows-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          REF="graal-25.6.5.1"
+          BASE="https://github.com/graalvm/graalvm-ce-builds/releases/download/${REF}"
+          case "${{ matrix.platform }}" in
+            linux-x64)    ASSET="graalvm-community-jdk-25i6-25.0.5.1_linux-x64_bin.tar.gz"; EXPECTED="d792848db26f1602f0a5cf2cd9279d9a652d32ab450d891ce616c9ca67e359d0" ;;
+            linux-arm64)  ASSET="graalvm-community-jdk-25i6-25.0.5.1_linux-aarch64_bin.tar.gz"; EXPECTED="d8e6edf0009bb5d70c6a670eb030d36aa804795427306434c0f7f63c01435307" ;;
+            darwin-arm64) ASSET="graalvm-community-jdk-25i6-25.0.5.1_macos-aarch64_bin.tar.gz"; EXPECTED="19ef5175f18fe2a957a5ec4cc3dd263a164e88ae621cf80ee1c715ede72469f0" ;;
+            *) echo "unsupported platform ${{ matrix.platform }}" >&2; exit 1 ;;
+          esac
+          DEST="$RUNNER_TEMP/graalvm-ce"
+          rm -rf "$DEST" && mkdir -p "$DEST"
+          ARCHIVE="$RUNNER_TEMP/$ASSET"
+          curl -fsSL --max-time 600 --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$ASSET" -o "$ARCHIVE"
+          if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          else
+            ACTUAL="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+          fi
+          [ "$EXPECTED" = "$ACTUAL" ] || { echo "GraalVM CE checksum mismatch" >&2; exit 1; }
+          tar -xzf "$ARCHIVE" -C "$DEST" --strip-components=1
+          if [ -d "$DEST/Contents/Home" ]; then DEST="$DEST/Contents/Home"; fi
+          echo "JAVA_HOME=$DEST" >> "$GITHUB_ENV"
+          echo "$DEST/bin" >> "$GITHUB_PATH"
+          "$DEST/bin/java" -version
+          "$DEST/bin/native-image" --version
+
+      - name: Set up size-optimized GraalVM CE (Windows)
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $base = 'https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.6.5.1'
+          $asset = 'graalvm-community-jdk-25i6-25.0.5.1_windows-x64_bin.zip'
+          # Pinned digest (matches the GitHub release asset digest).
+          $expected = '1f534c46337f838880553c47f973a3d769b4058036288afcec930e2abddf06a1'
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          & curl.exe -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 600 -o $archive "$base/$asset"
+          if ($LASTEXITCODE -ne 0) { throw 'GraalVM CE download failed' }
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash
+          if ($actual.ToLowerInvariant() -ne $expected.ToLowerInvariant()) { throw 'GraalVM CE checksum mismatch' }
+          $dest = Join-Path $env:RUNNER_TEMP 'graalvm-ce'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          Expand-Archive -Path $archive -DestinationPath $dest
+          $jdkHome = (Get-ChildItem $dest -Directory | Select-Object -First 1).FullName
+          "JAVA_HOME=$jdkHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$jdkHome\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$jdkHome\bin\java.exe" -version
+
       - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+        # GraalVM CE no longer publishes a macOS x64 build. Its older 25.0.1
+        # x64 archive supports -Os and passes the CLI smoke (tested: 48.1 MB),
+        # but outputs a bigger image than current Oracle GraalVM, so keep
+        # Oracle on the Intel leg for size.
+        if: matrix.platform == 'darwin-x64'
         with:
           java-version: '25'
           distribution: 'graalvm'
@@ -699,29 +760,94 @@ jobs:
 
       - name: Build CLI native image (bundles everything)
         run: |
-          if [ "${{ matrix.platform }}" = "darwin-x64" ]; then
-            arch -x86_64 ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || true
+          SIZE_OPT=""
+          if [ "${{ matrix.platform }}" = "windows-x64" ] && [ -f "$JAVA_HOME/bin/native-image.cmd" ]; then
+            HELP_OUT="$(cmd //c "$(cygpath -w "$JAVA_HOME/bin/native-image.cmd")" --help 2>&1 || true)"
           else
-            ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=${{ matrix.platform }} --no-daemon
+            HELP_OUT="$("$JAVA_HOME/bin/native-image" --help 2>&1 || true)"
           fi
+          if printf '%s\n' "$HELP_OUT" | grep -qE '^[[:space:]]+-O([[:space:]<]|$)'; then
+            SIZE_OPT="-Pjpdfium.native.cli.sizeOpt=true"
+          else
+            echo "native-image does not advertise -O; building CLI without -Os" >&2
+            SIZE_OPT="-Pjpdfium.native.cli.sizeOpt=false"
+          fi
+          for attempt in 1 2 3; do
+            if [ "${{ matrix.platform }}" = "darwin-x64" ]; then
+              (arch -x86_64 ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 $SIZE_OPT --no-daemon || \
+                ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 $SIZE_OPT --no-daemon) && break
+            else
+              ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=${{ matrix.platform }} $SIZE_OPT --no-daemon && break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "ERROR: nativeCliCompile failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "nativeCliCompile attempt $attempt failed; retrying in 20s..." >&2
+            sleep 20
+          done
 
       - name: Package binary
         shell: bash
         run: |
+          PLATFORM="${{ matrix.platform }}"
           SRC="jpdfium/build/native/nativeCliCompile/jpdfium"
-          if [ "${{ matrix.platform }}" = "windows-x64" ]; then SRC="${SRC}.exe"; fi
+          if [ "$PLATFORM" = "windows-x64" ]; then SRC="${SRC}.exe"; fi
           if [ -f "$SRC" ]; then
             mkdir -p native/dist/cli
-            cp -v "$SRC" "native/dist/cli/jpdfium-${{ matrix.platform }}"
+            cp -v "$SRC" "native/dist/cli/jpdfium-$PLATFORM"
+            if [[ "$PLATFORM" == darwin-* ]]; then
+              OUT="native/dist/cli/jpdfium-$PLATFORM"
+              BEFORE="$(wc -c < "$OUT")"
+              echo "before strip: $BEFORE bytes"
+              cp "$OUT" "${OUT}.stripped"
+              strip -x "${OUT}.stripped"
+              codesign --force --sign - "${OUT}.stripped"
+              AFTER="$(wc -c < "${OUT}.stripped")"
+              if [ "$AFTER" -lt "$BEFORE" ]; then
+                mv "${OUT}.stripped" "$OUT"
+                echo "after strip:  $AFTER bytes"
+              else
+                rm -f "${OUT}.stripped"
+                echo "strip+codesign grew binary ($AFTER >= $BEFORE bytes); keeping unstripped"
+              fi
+            elif [[ "$PLATFORM" == linux-* ]]; then
+              echo "before strip: $(wc -c < "native/dist/cli/jpdfium-$PLATFORM") bytes"
+              strip --strip-unneeded "native/dist/cli/jpdfium-$PLATFORM"
+              echo "after strip:  $(wc -c < "native/dist/cli/jpdfium-$PLATFORM") bytes"
+            fi
           else
-            echo "WARN: CLI binary missing for ${{ matrix.platform }}: $SRC"
+            echo "ERROR: CLI binary missing for $PLATFORM: $SRC" >&2
+            exit 1
           fi
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+      - name: Smoke test packaged CLI binary
+        shell: bash
+        run: |
+          BIN="$PWD/native/dist/cli/jpdfium-${{ matrix.platform }}"
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then
+            # Windows CreateProcess requires the .exe suffix even though the
+            # published release asset keeps the upstream extensionless name.
+            cp "$BIN" "$BIN.exe"
+            BIN="$BIN.exe"
+          fi
+          bash native/cli-native-smoke.sh "$BIN" "$RUNNER_TEMP/cli-native-smoke"
+
+      - name: Upload validated CLI binary
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-${{ matrix.platform }}
           path: native/dist/cli/jpdfium-${{ matrix.platform }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload CLI smoke diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-diagnostics-${{ matrix.platform }}
+          path: ${{ runner.temp }}/cli-native-smoke
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1375,3 +1501,4 @@ jobs:
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           bucket: ${{ vars.R2_BUCKET || 'stirling-maven' }}
+

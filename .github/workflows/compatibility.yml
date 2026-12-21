@@ -43,7 +43,7 @@ jobs:
       - name: Resolve last release version
         id: ver
         run: |
-          TAG=$(gh release list --limit 20 --exclude-drafts --json tagName -q '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+          TAG=$(gh release list --limit 20 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
           if [ -z "$TAG" ]; then
             echo "No previous release tag found — skipping binary-compat check (first release)."
             echo "skip=true" >> "$GITHUB_OUTPUT"

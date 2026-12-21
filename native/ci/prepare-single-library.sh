@@ -31,7 +31,12 @@ PC_DIR="$(bash "${NATIVE_DIR}/fetch-icu-headers.sh" "${ICU_MAJOR}" 1)"
 echo "${PLATFORM}: PDFium bundles ICU ${ICU_MAJOR}; headers ${PC_DIR}; data ${DATA}"
 
 if [ -n "${GITHUB_ENV:-}" ]; then
-    echo "PKG_CONFIG_PATH=${PC_DIR}${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}" >> "${GITHUB_ENV}"
+    if command -v cygpath >/dev/null 2>&1 && [ -n "${MSYSTEM:-}" ]; then
+        PC_DIR_ENV="$(cygpath -m "${PC_DIR}")"
+        echo "PKG_CONFIG_PATH=${PC_DIR_ENV}${PKG_CONFIG_PATH:+;${PKG_CONFIG_PATH}}" >> "${GITHUB_ENV}"
+    else
+        echo "PKG_CONFIG_PATH=${PC_DIR}${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}" >> "${GITHUB_ENV}"
+    fi
 fi
 
 case "${PLATFORM}" in

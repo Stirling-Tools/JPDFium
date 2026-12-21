@@ -60,13 +60,8 @@ public final class VipsNatives {
             String vips = null;
             String glib = null;
             String gobject = null;
-            List<Path> extracted = new ArrayList<>();
-            for (String lib : libs) {
-                Path out = extract(base + lib, dir);
-                if (out == null) {
-                    continue;
-                }
-                extracted.add(out);
+            List<Path> extracted = extractAll(base, libs, dir);
+            for (Path out : extracted) {
                 String n = Objects.requireNonNull(out.getFileName(), "extracted library has no name")
                         .toString();
                 if (vips == null && isVipsLib(n)) {
@@ -244,6 +239,114 @@ public final class VipsNatives {
             throw e;
         } catch (Throwable t) {
             throw new UnsatisfiedLinkError("Could not load vips plugins: " + t);
+        }
+    }
+
+    /**
+     * Extracts a solid 16-byte-aligned BCJ+LZMA2 bundle ({@code bundle.xz} +
+     * {@code bundle.sizes}) when present, returning an empty list otherwise.
+     */
+    static List<Path> extractAll(String base, List<String> libs, Path dir) throws IOException {
+        List<Path> extracted = new ArrayList<>(extractSolidBundle(base, dir));
+        if (extracted.isEmpty()) {
+            for (String lib : libs) {
+                Path out = extract(base + lib, dir);
+                if (out != null) {
+                    extracted.add(out);
+                }
+            }
+        }
+        return extracted;
+    }
+
+    static List<Path> extractSolidBundle(String base, Path dir) throws IOException {
+        List<String> sizeLines = readIndex(base + "bundle.sizes");
+        if (sizeLines.isEmpty()) {
+            return List.of();
+        }
+        try (InputStream packed = VipsNatives.class.getResourceAsStream(base + "bundle.xz")) {
+            if (packed == null) {
+                return List.of();
+            }
+            return extractSolidBundleStream(sizeLines, packed, dir);
+        }
+    }
+
+    static List<Path> extractSolidBundleStream(List<String> sizeLines, InputStream packed, Path dir)
+            throws IOException {
+        List<Path> extracted = new ArrayList<>(sizeLines.size());
+        byte[] buf = new byte[64 * 1024];
+        try (XZInputStream xz = new XZInputStream(packed)) {
+            for (String line : sizeLines) {
+                int tab = line.indexOf('\t');
+                if (tab <= 0) {
+                    throw new IOException("Malformed bundle.sizes line: " + line);
+                }
+                String name = line.substring(0, tab);
+                if (name.isEmpty()
+                        || ".".equals(name)
+                        || name.contains("/")
+                        || name.contains("\\")
+                        || name.contains("..")) {
+                    throw new IOException("Unsafe library name in bundle.sizes: " + name);
+                }
+                long remaining;
+                try {
+                    remaining = Long.parseLong(line.substring(tab + 1).trim());
+                } catch (NumberFormatException e) {
+                    throw new IOException("Malformed size in bundle.sizes for " + name, e);
+                }
+                if (remaining < 0) {
+                    throw new IOException("Negative size in bundle.sizes for " + name);
+                }
+                long totalSize = remaining;
+                Path target = dir.resolve(name);
+                try {
+                    try (var out = Files.newOutputStream(target)) {
+                        while (remaining > 0) {
+                            int want = (int) Math.min(buf.length, remaining);
+                            int read = xz.read(buf, 0, want);
+                            if (read < 0) {
+                                throw new IOException("Unexpected EOF in bundle.xz for " + name);
+                            }
+                            out.write(buf, 0, read);
+                            remaining -= read;
+                        }
+                    }
+                    long pad = -totalSize & 15L;
+                    while (pad > 0) {
+                        int want = (int) Math.min(buf.length, pad);
+                        int skipped = xz.read(buf, 0, want);
+                        if (skipped < 0) {
+                            throw new IOException(
+                                    "Unexpected EOF in bundle.xz padding for " + name);
+                        }
+                        pad -= skipped;
+                    }
+                } catch (IOException | RuntimeException e) {
+                    try {
+                        Files.deleteIfExists(target);
+                    } catch (IOException suppressed) {
+                        e.addSuppressed(suppressed);
+                    }
+                    throw e;
+                }
+                target.toFile().deleteOnExit();
+                extracted.add(target);
+            }
+            if (xz.read() != -1) {
+                throw new IOException("Unexpected trailing data in bundle.xz");
+            }
+            return extracted;
+        } catch (IOException | RuntimeException e) {
+            for (Path prev : extracted) {
+                try {
+                    Files.deleteIfExists(prev);
+                } catch (IOException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+            }
+            throw e;
         }
     }
 

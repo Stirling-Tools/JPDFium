@@ -663,15 +663,22 @@ prune_unused_windows_icu() {
     local f
     for f in "$DIST_DIR"/*.dll; do
         [ -e "$f" ] || continue
+        # dumpbin echoes the queried file's own name in its header; don't
+        # let that make every icudt*.dll look imported by itself.
+        case "$(basename "$f" | tr 'A-Z' 'a-z')" in
+            icudt[0-9]*.dll) continue ;;
+        esac
         "$db" //dependents "$f" 2>/dev/null \
-            | grep -oiE 'icudt[0-9]+\.dll' | tr 'A-Z' 'a-z' >> "$imports" || true
+            | grep -oiE 'icu(dt|uc)[0-9]+\.dll' | tr 'A-Z' 'a-z' >> "$imports" || true
     done
     sort -u -o "$imports" "$imports"
     for f in "$DIST_DIR"/icudt*.dll; do
         [ -e "$f" ] || continue
-        local base
+        local base major
         base=$(basename "$f" | tr 'A-Z' 'a-z')
-        grep -qx "$base" "$imports" || rm -f "$f"
+        major=${base#icudt}
+        major=${major%.dll}
+        grep -qx "$base" "$imports" || grep -qx "icuuc${major}.dll" "$imports" || rm -f "$f"
     done
     rm -f "$imports"
 }

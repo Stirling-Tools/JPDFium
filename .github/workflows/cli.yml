@@ -31,12 +31,26 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
-        with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          native-image-job-reports: 'true'
+      - name: Set up size-optimized GraalVM CE
+        shell: bash
+        run: |
+          set -euo pipefail
+          REF="graal-25.6.5.1"
+          BASE="https://github.com/graalvm/graalvm-ce-builds/releases/download/${REF}"
+          ASSET="graalvm-community-jdk-25i6-25.0.5.1_linux-x64_bin.tar.gz"
+          # Pinned digest (matches the GitHub release asset digest).
+          EXPECTED="d792848db26f1602f0a5cf2cd9279d9a652d32ab450d891ce616c9ca67e359d0"
+          DEST="$RUNNER_TEMP/graalvm-ce"
+          rm -rf "$DEST" && mkdir -p "$DEST"
+          ARCHIVE="$RUNNER_TEMP/$ASSET"
+          curl -fsSL --max-time 600 --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$ASSET" -o "$ARCHIVE"
+          ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          [ "$EXPECTED" = "$ACTUAL" ] || { echo "GraalVM CE checksum mismatch" >&2; exit 1; }
+          tar -xzf "$ARCHIVE" -C "$DEST" --strip-components=1
+          echo "JAVA_HOME=$DEST" >> "$GITHUB_ENV"
+          echo "$DEST/bin" >> "$GITHUB_PATH"
+          "$DEST/bin/java" -version
+          "$DEST/bin/native-image" --version
 
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
 
@@ -108,6 +122,14 @@ jobs:
 
       - name: Build CLI native image
         run: ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=linux-x64 --no-daemon
+
+      - name: Strip CLI native binary
+        shell: bash
+        run: |
+          BIN="jpdfium/build/native/nativeCliCompile/jpdfium"
+          echo "before: $(wc -c < "$BIN") bytes"
+          strip --strip-unneeded "$BIN"
+          echo "after:  $(wc -c < "$BIN") bytes"
 
       - name: CLI native image smoke + no-corruption checks
         run: bash native/cli-native-smoke.sh "$GITHUB_WORKSPACE/jpdfium/build/native/nativeCliCompile/jpdfium" "$RUNNER_TEMP/cli-native-smoke"

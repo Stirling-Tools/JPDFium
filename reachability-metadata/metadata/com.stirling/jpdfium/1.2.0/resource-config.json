@@ -11,7 +11,7 @@
         "pattern": ".*pdfs/.*"
       },
       {
-        "pattern": ".*fonts/.*"
+        "pattern": "fonts/.*"
       },
       {
         "pattern": ".*META-INF/native-image/.*"

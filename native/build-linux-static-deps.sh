@@ -18,6 +18,7 @@ curl -fsSL --retry 3 --retry-delay 3 \
 tar xzf "$WORK/jpeg.tar.gz" -C "$WORK"
 cmake -S "$WORK/libjpeg-turbo-${JPEG_TURBO_TAG}" -B "$WORK/jpeg-build" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS_RELEASE="-Os -DNDEBUG -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -fmerge-all-constants -ffunction-sections -fdata-sections" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -37,7 +38,7 @@ curl -fsSL --retry 3 --retry-delay 3 \
 tar xzf "$WORK/unibreak.tar.gz" -C "$WORK"
 (
     cd "$WORK/libunibreak-${UNIBREAK_VERSION}"
-    ./configure --prefix="$PREFIX" --enable-static --disable-shared --with-pic CFLAGS="-O2 -fPIC"
+    ./configure --prefix="$PREFIX" --enable-static --disable-shared --with-pic CFLAGS="-Os -fPIC -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -fmerge-all-constants -ffunction-sections -fdata-sections"
     make -j"$NPROC"
     $SUDO make install
 )

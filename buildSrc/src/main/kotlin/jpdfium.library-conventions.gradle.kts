@@ -2,6 +2,10 @@ import com.diffplug.gradle.spotless.SpotlessExtension
 import com.github.spotbugs.snom.Confidence
 import com.github.spotbugs.snom.Effort
 import com.github.spotbugs.snom.SpotBugsTask
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.jvm.toolchain.JavaLanguageVersion
@@ -112,8 +116,75 @@ tasks.withType<Javadoc> {
         // are not validated separately.
         addBooleanOption("Xdoclint:all,-missing", true)
         addBooleanOption("Werror", true)
+        // Trim the documentation artifact: skip bundled web fonts and timestamps.
+        addBooleanOption("-no-fonts", true)
+        addBooleanOption("notimestamp", true)
         encoding = "UTF-8"
         charSet = "UTF-8"
+    }
+    doLast {
+        // Safely minify generated Javadoc HTML outside <pre> blocks to shrink
+        // javadoc.jar while preserving all API docs and code formatting.
+        val outDir = destinationDir ?: return@doLast
+        val preSplit = Regex("(<pre\\b.*?</pre>)", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val htmlComment = Regex("<!--(?!\\[).*?-->", RegexOption.DOT_MATCHES_ALL)
+        val lineWs = Regex("[ \\t]*\\n[ \\t]*")
+        val multiNl = Regex("\\n{2,}")
+        outDir.walkTopDown().filter { it.isFile && it.extension == "html" }.forEach { file ->
+            val text = file.readText(Charsets.UTF_8)
+            val result = StringBuilder(text.length)
+            var last = 0
+            for (m in preSplit.findAll(text)) {
+                val plain = text.substring(last, m.range.first)
+                    .replace(htmlComment, "")
+                    .replace(lineWs, "\n")
+                    .replace(multiNl, "\n")
+                result.append(plain).append(m.value)
+                last = m.range.last + 1
+            }
+            if (last < text.length) {
+                result.append(
+                    text.substring(last)
+                        .replace(htmlComment, "")
+                        .replace(lineWs, "\n")
+                        .replace(multiNl, "\n")
+                )
+            }
+            val minified = result.toString()
+            if (minified.length < text.length) {
+                file.writeText(minified, Charsets.UTF_8)
+            }
+        }
+    }
+}
+
+// Maximize standard DEFLATE compression (level 9) on library, sources, and
+// javadoc jars without altering archive compatibility or entry order.
+tasks.withType<Jar>().configureEach {
+    doLast {
+        if ((project.name == "jpdfium-fonts" && name == "jar") || name == "jmhJar") return@doLast
+        val jarFile = archiveFile.get().asFile
+        if (!jarFile.exists()) return@doLast
+        val tmp = File(jarFile.parentFile, jarFile.name + ".repack")
+        try {
+            ZipFile(jarFile).use { zip ->
+                ZipOutputStream(tmp.outputStream().buffered()).use { out ->
+                    out.setLevel(Deflater.BEST_COMPRESSION)
+                    zip.entries().asSequence().sortedBy { it.name }.forEach { entry ->
+                        val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                        val copy = ZipEntry(entry.name)
+                        copy.time = entry.time
+                        copy.method = ZipEntry.DEFLATED
+                        out.putNextEntry(copy)
+                        out.write(bytes)
+                        out.closeEntry()
+                    }
+                }
+            }
+            tmp.copyTo(jarFile, overwrite = true)
+        } finally {
+            tmp.delete()
+        }
     }
 }
 
@@ -123,7 +194,9 @@ tasks.withType<Javadoc> {
 // System.load) are restricted by design and run under --enable-native-access.
 tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"
-    options.compilerArgs.addAll(listOf("-Xlint:all", "-Xlint:-restricted", "-Werror"))
+    // Keep SourceFile + LineNumberTable for stack traces while dropping
+    // LocalVariableTable (~223 KB raw in jpdfium.jar).
+    options.compilerArgs.addAll(listOf("-g:lines,source", "-Xlint:all", "-Xlint:-restricted", "-Werror"))
     // Error Prone bug patterns as compile errors; generated jextract
     // bindings are excluded (regenerated, not hand-maintained).
     options.errorprone {

@@ -105,6 +105,27 @@ run_cargo_build() {
 echo "Building Rust static library (release)..."
 cd "${RUST_DIR}"
 
+# Trim repeated runner/crate source prefixes from panic location strings
+# (~10 KB raw saved and no CI home paths embedded in shipped natives).
+# Use CARGO_ENCODED_RUSTFLAGS (\x1f separator) so spaces in checkout or
+# CARGO_HOME paths are never split by Cargo.
+CARGO_REGISTRY_SRC="${CARGO_HOME:-${HOME}/.cargo}/registry/src"
+US="$(printf '\037')"
+ENCODED_FLAGS=""
+if [ -n "${CARGO_ENCODED_RUSTFLAGS+x}" ]; then
+    ENCODED_FLAGS="${CARGO_ENCODED_RUSTFLAGS}"
+elif [ -n "${RUSTFLAGS:-}" ]; then
+    IFS=$' \t\n\r' read -r -d '' -a _rustflags_arr < <(printf '%s' "${RUSTFLAGS}") || true
+    for _f in "${_rustflags_arr[@]}"; do
+        ENCODED_FLAGS="${ENCODED_FLAGS:+${ENCODED_FLAGS}${US}}${_f}"
+    done
+fi
+if [ -d "${CARGO_REGISTRY_SRC}" ]; then
+    ENCODED_FLAGS="${ENCODED_FLAGS:+${ENCODED_FLAGS}${US}}--remap-path-prefix=${CARGO_REGISTRY_SRC}=/r"
+fi
+ENCODED_FLAGS="${ENCODED_FLAGS:+${ENCODED_FLAGS}${US}}--remap-path-prefix=${RUST_DIR}=/s"
+export CARGO_ENCODED_RUSTFLAGS="${ENCODED_FLAGS}"
+
 # darwin-x64 cross-compile: the macOS x64 publish/snapshot leg runs on an
 # arm64 (macos-14) host with CMAKE_OSX_ARCHITECTURES=x86_64, so the C++ bridge
 # is compiled for x86_64. Build the Rust staticlib for that same arch - an

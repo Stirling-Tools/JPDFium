@@ -34,7 +34,7 @@ open_ok() {
 }
 
 page_count() {
-    "${BIN}" info "$1" --quiet 2>/dev/null | sed -n 's/^Pages: //p'
+    "${BIN}" info "$1" --quiet 2>/dev/null | tr -d '\r' | sed -n 's/^Pages: //p'
 }
 
 echo "jpdfium native smoke (binary: ${BIN})"
