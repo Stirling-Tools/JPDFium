@@ -37,7 +37,15 @@ class ConcurrencyTest {
 
     private static final int THREADS    = 8;
     private static final int THREADS_HI = 16;
-    private static final int ITERATIONS = 40;
+    private static final int ITERATIONS = resolveIterations();
+
+    private static int resolveIterations() {
+        int value = Integer.getInteger("jpdfium.soak.iterations", 40);
+        if (value < 1) {
+            throw new IllegalArgumentException("jpdfium.soak.iterations must be >= 1, got " + value);
+        }
+        return value;
+    }
 
     private static byte[] pdfBytes() throws IOException {
         return TestResources.read(ConcurrencyTest.class, "/pdfs/general/minimal.pdf");

@@ -12,9 +12,11 @@ import java.util.Random;
 import java.util.stream.Stream;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.panama.PdfiumBuffers;
+import stirling.software.jpdfium.panama.PdfiumRuntime;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -53,8 +55,27 @@ class RobustnessTest {
             new BadInput("pdf-truncated-1024",          truncate(realPdfBytes, 1024)),
             new BadInput("pdf-xref-corrupted",          corruptXref(realPdfBytes)),
             new BadInput("all-zeros-4096",              new byte[4096]),
-            new BadInput("pdf-header-then-garbage",     concat("%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII), randomBytes(512)))
+            new BadInput("pdf-header-then-garbage",     concat("%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII), randomBytes(512))),
+            new BadInput("pdf-header-with-nul",         "%PDF-1.7\u0000\n%%EOF\n".getBytes(StandardCharsets.ISO_8859_1)),
+            new BadInput("pdf-deep-nested-arrays",      deepNestedArraysPdf(200)),
+            new BadInput("pdf-self-referencing-pages",  minimalObjectPdf("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[2 0 R]/Count 1>>endobj\n")),
+            new BadInput("pdf-negative-stream-length",  minimalObjectPdf("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 64 64]/Contents 4 0 R>>endobj\n4 0 obj<</Length -5>>stream\nBT ET\nendstream\nendobj\n")),
+            new BadInput("pdf-negative-startxref",      "%PDF-1.7\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Size 2/Root 1 0 R>>\nstartxref\n-1\n%%EOF\n".getBytes(StandardCharsets.US_ASCII)),
+            new BadInput("pdf-invalid-utf16-title",     minimalObjectPdf("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\n3 0 obj<</Title<FEFFD800>>>endobj\n"))
         );
+    }
+
+    private static byte[] deepNestedArraysPdf(int depth) {
+        String body = "1 0 obj<</Type/Catalog/Pages 2 0 R/A "
+            + "[".repeat(depth) + "1" + "]".repeat(depth)
+            + ">>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\n";
+        return minimalObjectPdf(body);
+    }
+
+    private static byte[] minimalObjectPdf(String objects) {
+        String pdf = "%PDF-1.7\n" + objects
+            + "trailer<</Size 5/Root 1 0 R>>\nstartxref\n0\n%%EOF\n";
+        return pdf.getBytes(StandardCharsets.ISO_8859_1);
     }
 
     @ParameterizedTest(name = "[{index}] {0}")
@@ -78,11 +99,11 @@ class RobustnessTest {
     }
 
     @Test
-    @DisplayName("500 bad-input open attempts do not cause heap growth > 20 MB")
+    @DisplayName("500 bad-input open attempts do not leak tracked resources")
     void repeatedBadInputDoesNotLeakHeap() throws IOException {
         byte[] truncated = truncate(realPdf(), 64);
-        System.gc();
-        long beforeBytes = usedHeap();
+        PdfiumRuntime.LiveResources beforeResources = PdfiumRuntime.liveResources();
+        long beforeSharedBytes = PdfiumBuffers.liveSharedBytes();
 
         for (int i = 0; i < 500; i++) {
             try (PdfDocument _ = PdfDocument.open(truncated)) {
@@ -92,11 +113,10 @@ class RobustnessTest {
             }
         }
 
-        System.gc();
-        long afterBytes = usedHeap();
-        long growthMb = (afterBytes - beforeBytes) / (1024 * 1024);
-        assertTrue(growthMb < 20,
-            "Heap grew by " + growthMb + " MB after 500 bad-input open attempts -- possible leak");
+        assertEquals(beforeResources, PdfiumRuntime.liveResources(),
+            "live resources must return to baseline after 500 bad-input open attempts");
+        assertEquals(beforeSharedBytes, PdfiumBuffers.liveSharedBytes(),
+            "shared buffer bytes must return to baseline after 500 bad-input open attempts");
     }
 
     // Helpers
@@ -134,10 +154,5 @@ class RobustnessTest {
         System.arraycopy(a, 0, out, 0, a.length);
         System.arraycopy(b, 0, out, a.length, b.length);
         return out;
-    }
-
-    private static long usedHeap() {
-        Runtime rt = Runtime.getRuntime();
-        return rt.totalMemory() - rt.freeMemory();
     }
 }

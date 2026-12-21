@@ -86,7 +86,24 @@ jobs:
           sudo apt-get install -y --no-install-recommends icc-profiles-free || true
 
       - name: Build patched PDFium
-        run: bash native/setup-pdfium.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PIN_TAG="$(grep -vE '^[[:space:]]*(#|$)' native/pdfium.version | head -n1 | tr -d '[:space:]')"
+          SHORT_SHA="${PIN_TAG##*-}"
+          EMBEDPDF_PIN_SHA="$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/embedpdf/pdfium/commits/${SHORT_SHA}" \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')"
+          [[ "$EMBEDPDF_PIN_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "ERROR: failed to resolve full SHA for ${PIN_TAG} (got '${EMBEDPDF_PIN_SHA}')" >&2
+            exit 1
+          }
+          echo "Pinning Ghent PDFium build to ${PIN_TAG} (${EMBEDPDF_PIN_SHA})"
+          export EMBEDPDF_PIN_SHA
+          bash native/setup-pdfium.sh
 
       - name: Build JPDFium bridge against patched PDFium
         id: build-native

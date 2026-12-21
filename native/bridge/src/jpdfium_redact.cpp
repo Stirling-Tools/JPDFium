@@ -1232,10 +1232,12 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
 #endif
         if (matchCount) *matchCount = logicalMatchCount(matches);
 
+#ifdef JPDFIUM_HAS_PCRE2
         if (rejectedPatterns > 0 && compiledCount == 0) {
             FPDFText_ClosePage(tp);
             return JPDFIUM_ERR_INVALID;
         }
+#endif
 
         if (matches.empty()) {
             FPDFText_ClosePage(tp);

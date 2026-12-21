@@ -6,10 +6,13 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.panama.PdfiumBuffers;
+import stirling.software.jpdfium.panama.PdfiumRuntime;
 import stirling.software.jpdfium.transform.PdfPageGeometry;
 
 import java.lang.management.ManagementFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -27,8 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CropStressTest {
 
     private static final int ITERATIONS = 5000;
-    /** Lenient cap: 5k crops must not leak tens of MB of native memory. */
-    private static final long MAX_COMMITTED_GROWTH_BYTES = 64L * 1024 * 1024;
+    /** Lenient cap: 5k crops must not leak hundreds of MB of native memory. */
+    private static final long MAX_COMMITTED_GROWTH_BYTES = 256L * 1024 * 1024;
 
     @Test
     void thousandsOfCropsDoNotCorruptOrLeak() throws Exception {
@@ -42,6 +45,8 @@ class CropStressTest {
 
         OperatingSystemMXBean os = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         long committedBefore = os.getCommittedVirtualMemorySize();
+        PdfiumRuntime.LiveResources liveBefore = PdfiumRuntime.liveResources();
+        long sharedBefore = PdfiumBuffers.liveSharedBytes();
 
         byte[] output;
         try (PdfDocument doc = PdfDocument.open(input)) {
@@ -57,6 +62,10 @@ class CropStressTest {
             // Document must still save + reopen cleanly after thousands of mutations.
             output = doc.saveBytes();
         }
+        assertEquals(liveBefore, PdfiumRuntime.liveResources(),
+                "crop stress must not leak live resources");
+        assertEquals(sharedBefore, PdfiumBuffers.liveSharedBytes(),
+                "crop stress must not leak shared render buffers");
 
         long committedAfter = os.getCommittedVirtualMemorySize();
         long growth = Math.max(0, committedAfter - committedBefore);

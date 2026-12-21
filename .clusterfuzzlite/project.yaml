@@ -3,6 +3,7 @@ language: c++
 main_repo: "https://github.com/Stirling-Tools/JPDFium"
 sanitizers:
   - address
+  - undefined
 fuzzing_engines:
   - libfuzzer
 architectures:

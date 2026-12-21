@@ -127,6 +127,35 @@ class DeterminismTest {
         }
     }
 
+    @Test
+    @DisplayName("Text extraction and save round-trip preserve page count and text")
+    void textAndSaveRoundTripAreDeterministic() throws Exception {
+        byte[] src = pdfBytes();
+        int originalPages;
+        String firstText;
+        byte[] saved;
+
+        try (PdfDocument doc = PdfDocument.open(src.clone())) {
+            originalPages = doc.pageCount();
+            try (PdfPage page = doc.page(0)) {
+                firstText = page.extractTextJson();
+                assertEquals(firstText, page.extractTextJson(),
+                    "Repeated extractTextJson() differed on unchanged page");
+            }
+            saved = doc.saveBytes();
+            assertTrue(saved.length > 0, "saveBytes() must return non-empty bytes");
+        }
+
+        try (PdfDocument reopened = PdfDocument.open(saved)) {
+            assertEquals(originalPages, reopened.pageCount(),
+                "saveBytes() round-trip changed page count");
+            try (PdfPage page = reopened.page(0)) {
+                assertEquals(firstText, page.extractTextJson(),
+                    "saveBytes() round-trip changed extracted text JSON");
+            }
+        }
+    }
+
     // Helper
 
     private static byte[] pdfBytes() throws IOException {

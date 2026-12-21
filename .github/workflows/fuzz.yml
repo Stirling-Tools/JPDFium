@@ -31,6 +31,7 @@ jobs:
   native-fuzz:
     name: Native bridge libFuzzer (ASan/UBSan, real PDFium)
     runs-on: ubuntu-latest
+    timeout-minutes: 300
     env:
       # PDFium's JBIG2 and Type3 paths have slow units that can exceed the
       # 90s timeout under ASan. Keep them visible as uploaded artifacts and
@@ -55,8 +56,8 @@ jobs:
 
       - name: Install native deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config clang lld \
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake ninja-build pkg-config clang lld \
             libpcre2-dev libfreetype6-dev libicu-dev icu-devtools \
             libqpdf-dev libpugixml-dev libunibreak-dev
           # Fail fast if the libFuzzer runtime is missing - without it
@@ -65,7 +66,7 @@ jobs:
 
       - name: Build qpdf 12 for the bridge
         run: |
-          sudo apt-get install -y libjpeg-dev zlib1g-dev
+          sudo apt-get install -y -o Acquire::Retries=5 libjpeg-dev zlib1g-dev
           bash native/build-qpdf-native-crypto.sh
 
       - name: Fetch prebuilt PDFium
@@ -351,18 +352,20 @@ jobs:
             local rc=0
             "$@" || rc=$?
             if [ "$rc" -eq 70 ] && [ "$IGNORE_TIMEOUTS" = "1" ]; then
-              echo "::warning::fuzzer timeout ignored under timeout policy"
+              TIMEOUT_COUNT=$((TIMEOUT_COUNT + 1))
+              echo "::warning::fuzzer timeout ignored under timeout policy ($1)"
               return 0
             fi
             return "$rc"
           }
+          TIMEOUT_COUNT=0
           PARSE_DURATION=$(( DURATION / 2 ))
           [ "$PARSE_DURATION" -ge 60 ] || PARSE_DURATION=60
           run_timed native/build-fuzz/jpdfium_parse_fuzz \
             -max_total_time="$PARSE_DURATION" \
             -max_len=4194304 \
             -timeout=60 \
-            -ignore_timeouts=$IGNORE_TIMEOUTS \
+            -ignore_timeouts="$IGNORE_TIMEOUTS" \
             -fork=1 \
             -ignore_ooms=0 \
             -use_value_profile=1 \
@@ -399,7 +402,6 @@ jobs:
             -timeout=90 \
             -ignore_timeouts="$IGNORE_TIMEOUTS" \
             -use_value_profile=1 \
-            -dict=native/bridge/fuzz/pdf.dict \
             -rss_limit_mb=4096 \
             -print_final_stats=1 \
             -artifact_prefix=native/build-fuzz/artifacts/ \
@@ -454,6 +456,9 @@ jobs:
               -artifact_prefix=native/build-fuzz/artifacts/ \
               "$corpus"
           done
+          if [ "$TIMEOUT_COUNT" -gt 0 ]; then
+            echo "::warning::$TIMEOUT_COUNT fuzzer target(s) hit timeout (exit 70); inspect uploaded artifacts"
+          fi
 
       # Also upload on success when ignored timeouts left slow-unit artifacts
       # behind, so they stay visible without failing the job.
@@ -467,6 +472,11 @@ jobs:
             native/build-fuzz/artifacts/
             native/build-fuzz/corpus/
             native/build-fuzz/parse-corpus/
+            native/build-fuzz/lifecycle-corpus/
+            native/build-fuzz/codec-corpus/
+            native/build-fuzz/font-corpus/
+            native/build-fuzz/stream-corpus/
+            native/build-fuzz/filter-corpus/
             native/build-fuzz/document-ops-corpus/
             native/build-fuzz/redact-corpus/
           if-no-files-found: warn
@@ -478,6 +488,7 @@ jobs:
   java-fuzz:
     name: Java Jazzer (PDF + images, real PDFium)
     runs-on: ubuntu-latest
+    timeout-minutes: 300
     defaults:
       run:
         shell: bash
@@ -515,8 +526,8 @@ jobs:
 
       - name: Install native deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config clang lld \
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake ninja-build pkg-config clang lld \
             libpcre2-dev libfreetype6-dev libicu-dev \
             libqpdf-dev libpugixml-dev libunibreak-dev libjpeg-dev zlib1g-dev
 
@@ -549,7 +560,7 @@ jobs:
             -Pjpdfium.fuzz.duration="$DURATION" "${SEED[@]}" --no-daemon --stacktrace
 
       - name: Upload crash artifacts
-        if: failure()
+        if: failure() || hashFiles('jpdfium-fuzz/build/fuzz/artifacts/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: java-fuzz-artifacts-${{ github.run_id }}
@@ -575,6 +586,7 @@ jobs:
   vips-fuzz:
     name: libvips Jazzer (image decode)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -609,8 +621,8 @@ jobs:
 
       - name: Install system libvips
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 --no-install-recommends \
             libvips-dev libvips42 libheif-dev libwebp-dev
 
       - name: Run Jazzer target
@@ -627,7 +639,7 @@ jobs:
             -Pjpdfium.fuzz.duration="$DURATION" --no-daemon --stacktrace
 
       - name: Upload crash artifacts
-        if: failure()
+        if: failure() || hashFiles('jpdfium-vips/build/fuzz/artifacts/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vips-fuzz-artifacts-${{ github.run_id }}

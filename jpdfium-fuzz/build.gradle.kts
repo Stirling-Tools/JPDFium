@@ -50,8 +50,16 @@ val imageExtensions = listOf(
 )
 
 val pdfCorpus = tasks.register<Sync>("pdfCorpus") {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     from(rootProject.file("jpdfium/src/test/resources/pdfs")) {
         include("**/*.pdf")
+        eachFile {
+            if (file.length() > maxSeedBytes) exclude()
+            relativePath = RelativePath(true, name)
+        }
+    }
+    from(rootProject.file("native/bridge/fuzz/regressions")) {
+        include("*.pdf")
         eachFile {
             if (file.length() > maxSeedBytes) exclude()
             relativePath = RelativePath(true, name)
@@ -94,6 +102,7 @@ fun registerJazzerTask(
             "--instrumentation_includes=stirling.software.jpdfium.**",
             "--max_duration=$duration",
             "--reproducer_path=$fuzzDir/reproducers",
+            "-timeout=60",
             "-artifact_prefix=$fuzzDir/artifacts/"
         )
         // A fixed seed keeps the pull-request gate reproducible.

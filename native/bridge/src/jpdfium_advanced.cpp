@@ -44,8 +44,8 @@
 #include <pcre2.h>
 
 struct Pcre2Pattern8 {
-    pcre2_code* code;
-    pcre2_match_data* match_data;
+    pcre2_code* code = nullptr;
+    pcre2_match_data* match_data = nullptr;
     bool utf8 = false;
 };
 

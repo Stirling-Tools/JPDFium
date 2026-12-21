@@ -206,6 +206,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         checkReopens(out, outLen);
         freeBuffer(out);
     }
+    out = nullptr;
+    outLen = 0;
     if (jpdfium_doc_save_incremental(doc, &out, &outLen) == JPDFIUM_OK) {
         checkReopens(out, outLen);
         freeBuffer(out);

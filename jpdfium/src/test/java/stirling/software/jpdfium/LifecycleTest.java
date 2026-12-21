@@ -24,11 +24,16 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -454,17 +459,25 @@ class LifecycleTest {
     void slowChannelDoesNotBlockUnrelatedWork() throws Exception {
         assumeTrue(NativeRuntime.isFull(), "concurrency probe requires real native library");
         try (PdfDocument doc = PdfDocument.open(pdfPath())) {
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            AtomicBoolean firstWrite = new AtomicBoolean(true);
             AtomicInteger writes = new AtomicInteger();
             WritableByteChannel slow = new WritableByteChannel() {  // NOPMD - in-memory test channel
                 private boolean open = true;
 
                 @Override
                 public int write(ByteBuffer src) throws IOException {
-                    try {
-                        Thread.sleep(5);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new IOException(e);
+                    if (firstWrite.compareAndSet(true, false)) {
+                        entered.countDown();
+                        try {
+                            if (!release.await(15, TimeUnit.SECONDS)) {
+                                throw new IOException("timed out waiting for release");
+                            }
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(e);
+                        }
                     }
                     int n = src.remaining();
                     src.position(src.limit());
@@ -482,23 +495,29 @@ class LifecycleTest {
                     open = false;
                 }
             };
+            AtomicReference<Throwable> saverFailure = new AtomicReference<>();
             Thread saver = new Thread(() -> {
                 try {
                     JpdfiumLib.docSaveTo(doc.nativeHandle(), slow);
-                } catch (IOException e) {
-                    throw new IllegalStateException(e);
+                } catch (Throwable e) {
+                    saverFailure.set(e);
                 }
             });
             saver.start();
-            // Unrelated native work proceeds while the save drains slowly.
-            long deadline = System.currentTimeMillis() + 15000;
-            int observed = 0;
-            while (saver.isAlive() && System.currentTimeMillis() < deadline) {
-                observed = doc.pageCount();
-                Thread.sleep(10);
+            try {
+                assertTrue(entered.await(15, TimeUnit.SECONDS),
+                        "save never entered the slow channel");
+                // Unrelated native work proceeds while the save is held inside write().
+                int observed = doc.pageCount();
+                assertTrue(observed > 0);
+            } finally {
+                release.countDown();
+                saver.join(15_000);
             }
-            saver.join(15000);
-            assertTrue(observed > 0);
+            assertFalse(saver.isAlive(), "saver thread must terminate");
+            if (saverFailure.get() != null) {
+                throw new AssertionError("save failed", saverFailure.get());
+            }
             assertTrue(writes.get() > 0);
         }
     }

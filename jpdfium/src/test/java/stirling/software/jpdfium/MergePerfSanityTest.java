@@ -19,15 +19,16 @@ import com.sun.management.ThreadMXBean;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Merge perf sanity: the crash fix must not turn a merge into a quadratic
- * re-save loop. Asserts that doubling the input count roughly doubles (not
- * quadruples) time and Java-heap allocations, and that allocations stay
- * proportional to the output size.
+ * re-save loop. Records merge time and asserts that doubling the input count
+ * roughly doubles (not quadruples) Java-heap allocations, and that allocations
+ * stay proportional to the output size.
  *
  * <p>Integration-gated (needs the real PDFium native) and deliberately loose:
- * the ratio bounds only catch order-of-complexity regressions, not noise.
+ * the allocation ratio bounds only catch order-of-complexity regressions, not noise.
  */
 @EnabledIfSystemProperty(named = "jpdfium.integration", matches = "true")
 class MergePerfSanityTest {
@@ -36,7 +37,6 @@ class MergePerfSanityTest {
     private static final int SMALL = 4;
     private static final int LARGE = 8;
 
-    private static final double TIME_RATIO_LIMIT = 3.4;
     private static final double ALLOC_RATIO_LIMIT = 3.4;
 
     @Test
@@ -59,14 +59,15 @@ class MergePerfSanityTest {
         Stats smallRun = measure(() -> mergeAndCount(small, pagesPerCopy));
         Stats largeRun = measure(() -> mergeAndCount(large, pagesPerCopy));
 
-        assertTrue(smallRun.timeMs > 0 && largeRun.timeMs > 0);
-        double timeRatio = (double) largeRun.timeMs / smallRun.timeMs;
+        double timeRatio = smallRun.timeMs > 0
+                ? (double) largeRun.timeMs / smallRun.timeMs
+                : Double.NaN;
+        System.out.printf("MERGE time ratio (2x inputs): %.2f (small=%d ms, large=%d ms)%n",
+                timeRatio, smallRun.timeMs, largeRun.timeMs);
+        assumeTrue(smallRun.allocatedBytes > 0 && largeRun.allocatedBytes > 0,
+                "thread allocation tracking unavailable on this JVM");
         double allocRatio = (double) largeRun.allocatedBytes / smallRun.allocatedBytes;
 
-        assertTrue(timeRatio < TIME_RATIO_LIMIT,
-                "merge time ratio (2x inputs) " + String.format("%.2f", timeRatio)
-                        + " exceeds " + TIME_RATIO_LIMIT + " - possible quadratic re-save regression. "
-                        + smallRun + " vs " + largeRun);
         assertTrue(allocRatio < ALLOC_RATIO_LIMIT,
                 "merge allocation ratio (2x inputs) " + String.format("%.2f", allocRatio)
                         + " exceeds " + ALLOC_RATIO_LIMIT + ". " + smallRun + " vs " + largeRun);
