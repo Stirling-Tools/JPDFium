@@ -4,6 +4,7 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentCatalog;
+import org.apache.pdfbox.pdmodel.PDDocumentInformation;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDMetadata;
 import org.apache.pdfbox.pdmodel.graphics.color.PDOutputIntent;
@@ -255,6 +256,33 @@ class PdfxMetadataSafetyTest {
             String xmp = new String(metadata.exportXMPMetadata().readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(xmp.contains("GTS_PDFXVersion"), "version metadata missing");
             assertTrue(xmp.contains(PdfXStandard.PDF_X_4.gtsVersion()), "version was not updated");
+        }
+    }
+
+    @Test
+    void preservesAuthorAndSubjectInInfo() throws Exception {
+        assumeTrue(PdfOutputIntent.isSupported(), "QPDF output-intent support unavailable");
+
+        byte[] input;
+        try (PDDocument document = new PDDocument()) {
+            document.addPage(new PDPage());
+            PDDocumentInformation info = document.getDocumentInformation();
+            info.setAuthor("Jane Doe");
+            info.setSubject("Retention test");
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            document.save(out);
+            input = out.toByteArray();
+        }
+
+        byte[] output = PdfOutputIntent.applyPdfxMetadata(input, CMYK,
+                PdfOutputIntent.Spec.pdfx("FOGRA39", "FOGRA39"),
+                PdfXStandard.PDF_X_4.gtsVersion(), PdfXStandard.PDF_X_4.gtsConformance());
+        try (PDDocument document = Loader.loadPDF(output)) {
+            PDDocumentInformation info = document.getDocumentInformation();
+            assertEquals("Jane Doe", info.getAuthor(),
+                    "PDF/X conversion must not erase /Author");
+            assertEquals("Retention test", info.getSubject(),
+                    "PDF/X conversion must not erase /Subject");
         }
     }
 }

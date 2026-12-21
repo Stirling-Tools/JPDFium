@@ -198,18 +198,15 @@ static constexpr double kOriginMarginEm = 0.01;
 // generated chars (the spaces and line breaks PDFium inserts) have no text
 // object to take a size from.
 static double charEm(FPDF_TEXTPAGE textPage, int index, FS_MATRIX* matrix) {
-    if (!FPDFText_GetTextObject(textPage, index)) return 0;
+    FPDF_PAGEOBJECT obj = FPDFText_GetTextObject(textPage, index);
+    if (!obj || !FPDFTextObj_GetFont(obj)) return 0;
     FS_MATRIX m;
     if (!FPDFText_GetMatrix(textPage, index, &m)) return 0;
     if (matrix) *matrix = m;
-    // FPDFText_GetFontSize dereferences the char font without a null check
-    // (chars whose font failed to load crash it, and every font-derived
-    // text API with it). The loose char box is font-independent; its height
-    // in page space is the em size in page space up to the glyph bbox factor.
-    FS_RECTF looseBox{};
-    if (!FPDFText_GetLooseCharBox(textPage, index, &looseBox)) return 0;
-    const double em = looseBox.top - looseBox.bottom;
-    return em > 0 ? em : 0;
+    // Loose box height is ascent-descent, not the em; a fontless char reports size 1.
+    double size = FPDFText_GetFontSize(textPage, index);
+    double scale = std::hypot(static_cast<double>(m.c), static_cast<double>(m.d));
+    return size > 0 && scale > 0 ? size * scale : 0;
 }
 
 // The box a redaction must cover for one character. Invisible text (render
