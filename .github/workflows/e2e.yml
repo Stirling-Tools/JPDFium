@@ -11,10 +11,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   corpus-e2e:
-    name: Corpus + integration e2e
+    name: Corpus + integration e2e (real PDFium)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -23,27 +31,63 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: Install jextract
-        run: |
-          JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/openjdk-25-jextract+2-4_linux-x64_bin.tar.gz"
-          mkdir -p "$HOME/jextract-install"
-          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
-          tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
-          echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
-      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
-      - run: bash native/build-stub.sh
-      - name: Corpus redaction + determinism + robustness
+      - name: Install build deps (Linux)
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake ninja-build pkg-config \
+            libpcre2-dev libfreetype6-dev libicu-dev \
+            libqpdf-dev libpugixml-dev libunibreak-dev \
+            lld patchelf
+      - name: Fetch prebuilt PDFium (pinned)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash native/fetch-prebuilt-pdfium.sh linux-x64
+      - name: Build real native bridge
+        run: bash native/build-real.sh
+      - name: Stage binaries and bundle runtime deps
+        env:
+          JPDFIUM_SKIP_SIZE_BUDGET: '1'
+        run: |
+          mkdir -p native/dist/linux-x64
+          find native/build-real -maxdepth 3 -type f -name 'libjpdfium.so' \
+            -exec cp -v {} native/dist/linux-x64/ \;
+          if [ -d native/pdfium/lib ]; then
+            find native/pdfium/lib -maxdepth 1 -type f -name 'lib*.so*' \
+              -exec cp -v {} native/dist/linux-x64/ \;
+          fi
+          bash native/bundle-runtime-deps.sh linux-x64
+      - name: Determinism + robustness + fuzz regressions (real PDFium)
         run: |
           ./gradlew :jpdfium:test \
-            --tests "stirling.software.jpdfium.CorpusRedactTest" \
+            -Pjpdfium.testNatives=linux-x64 \
+            -Djpdfium.integration=true \
             --tests "stirling.software.jpdfium.DeterminismTest" \
             --tests "stirling.software.jpdfium.RobustnessTest" \
+            --tests "stirling.software.jpdfium.FuzzRegressionCorpusTest" \
             --no-daemon --stacktrace
+      - name: Corpus redaction (real PDFium, 4g heap)
+        run: |
+          ./gradlew :jpdfium:corpusTest \
+            -Pjpdfium.testNatives=linux-x64 \
+            -Djpdfium.bench.xmx=4g \
+            --tests "stirling.software.jpdfium.CorpusRedactTest" \
+            --no-daemon --stacktrace
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: corpus-e2e-reports-${{ github.run_id }}
+          path: |
+            jpdfium/build/reports/tests/test/
+            jpdfium/build/reports/tests/corpusTest/
+            **/hs_err_pid*.log
 
   samples-e2e:
     name: Samples E2E (88 features via RunAllSamples)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -60,13 +104,14 @@ jobs:
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
-      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
+      - run: sudo apt-get update -o Acquire::Retries=5 && sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake
       - run: bash native/build-stub.sh
       - run: ./gradlew runAllSamples --no-daemon
 
   flaky-guard:
     name: Flaky-test guard (3× rerun)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -83,7 +128,7 @@ jobs:
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
-      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
+      - run: sudo apt-get update -o Acquire::Retries=5 && sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake
       - run: bash native/build-stub.sh
       - name: Run tests 3× to surface flakes
         run: |

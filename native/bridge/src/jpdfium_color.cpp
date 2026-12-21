@@ -337,10 +337,10 @@ bool ImageUsesDct(FPDF_PAGEOBJECT obj) {
 }
 
 struct PendingImage {
-    FPDF_PAGE page;
-    FPDF_PAGEOBJECT object;
-    uint8_t* jpeg;
-    int64_t length;
+    FPDF_PAGE page = nullptr;
+    FPDF_PAGEOBJECT object = nullptr;
+    uint8_t* jpeg = nullptr;
+    int64_t length = 0;
 };
 
 // Returns 1 when the image was converted, 0 when it was skipped, -1 on failure.

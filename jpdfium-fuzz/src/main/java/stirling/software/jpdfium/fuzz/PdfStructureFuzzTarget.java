@@ -66,7 +66,7 @@ public final class PdfStructureFuzzTarget {
                     int mergedPages = parts.get(0).pageCount() + parts.get(1).pageCount();
                     try (PdfDocument merged = PdfMerge.merge(List.of(parts.get(0), parts.get(1)))) {
                         byte[] mergedBytes = merged.saveBytes();
-                        try (PdfDocument reopened = PdfDocument.open(mergedBytes)) {
+                        try (PdfDocument reopened = PdfEditFuzzTarget.reopen(mergedBytes, "merged bytes")) {
                             requirePages(reopened, "merged", mergedPages);
                         }
                     }
@@ -78,7 +78,7 @@ public final class PdfStructureFuzzTarget {
             }
 
             byte[] saved = document.saveBytes();
-            try (PdfDocument reopened = PdfDocument.open(saved)) {
+            try (PdfDocument reopened = PdfEditFuzzTarget.reopen(saved, "saved bytes after structure edit")) {
                 // PDFium may canonicalize a malformed/duplicate page tree on
                 // save. The fuzz contract is a valid, non-empty output when
                 // the input had pages; exact preservation is asserted for

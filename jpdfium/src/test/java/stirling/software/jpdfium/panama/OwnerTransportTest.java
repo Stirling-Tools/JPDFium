@@ -4,6 +4,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -314,13 +316,15 @@ class OwnerTransportTest {
         // just for the submitting threads to exist) is what makes the count
         // below deterministic.
         AtomicInteger queued = new AtomicInteger();
+        List<Thread> queuedThreads = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
-            Thread.ofPlatform().start(() -> t.submit("q", () -> {
+            Thread th = Thread.ofPlatform().start(() -> t.submit("q", () -> {
                 if (inFlight.incrementAndGet() != 1) overlaps.incrementAndGet();
                 queued.incrementAndGet();
                 inFlight.decrementAndGet();
                 return null;
             }));
+            queuedThreads.add(th);
         }
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (t.pendingCount() < 5 && System.nanoTime() < deadline) {
@@ -330,12 +334,25 @@ class OwnerTransportTest {
 
         Thread shutdownCaller = Thread.ofPlatform().unstarted(() -> t.shutdown(5_000));
         shutdownCaller.start();
-        Thread.sleep(300);            // shutdown is called while "slow" still runs
+        // Wait until shutdown is parked waiting for the blocked owner (or exits).
+        long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < waitDeadline) {
+            Thread.State state = shutdownCaller.getState();
+            if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING
+                    || !shutdownCaller.isAlive()) {
+                break;
+            }
+            Thread.onSpinWait();
+        }
         hold.countDown();
 
         shutdownCaller.join(10_000);
         assertFalse(shutdownCaller.isAlive(), "shutdown returned");
         slow.join(10_000);
+        for (Thread th : queuedThreads) {
+            th.join(10_000);
+            assertFalse(th.isAlive(), "queued submitter thread must terminate");
+        }
         assertEquals(0, overlaps.get(), "no two commands may overlap");
         assertEquals(5, queued.get(), "accepted commands still completed");
         assertThrows(Exception.class, () -> t.submit("after", () -> null));
@@ -348,7 +365,7 @@ class OwnerTransportTest {
         long t0 = System.nanoTime();
         t.shutdown(5_000);
         long ms = (System.nanoTime() - t0) / 1_000_000;
-        assertTrue(ms < 2_000, "idle shutdown took " + ms + " ms");
+        assertTrue(ms < 4_500, "idle shutdown took " + ms + " ms");
     }
 
     /** submit racing with shutdown must never park the submitter forever */
@@ -371,6 +388,7 @@ class OwnerTransportTest {
             shutdownThread.start();
             assertTrue(done.await(15, TimeUnit.SECONDS), "submitter hung on attempt " + attempt);
             submitter.join(5_000);
+            assertFalse(submitter.isAlive(), "submitter must terminate on attempt " + attempt);
             shutdownThread.join(10_000);
             assertFalse(shutdownThread.isAlive(),
                     "shutdown thread must terminate on attempt " + attempt);

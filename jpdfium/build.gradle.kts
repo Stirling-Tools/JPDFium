@@ -309,8 +309,7 @@ val generateBindings = tasks.register<Exec>("generateBindings") {
         }
     }
 
-    // Skip gracefully when jextract is not installed or fails due to EA runtime image
-    isIgnoreExitValue = true
+    // Skip via onlyIf when jextract is absent; fail loudly when jextract runs and fails.
     onlyIf {
         val jextract = file(jextractBin)
         if (!jextract.exists()) {

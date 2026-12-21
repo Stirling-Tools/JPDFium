@@ -853,6 +853,9 @@ bool documentRoundTrips(FPDF_DOCUMENT doc, bool maySkip) {
     struct StagedGuard {
         FILE* file = nullptr;
         std::string path;
+        StagedGuard(FILE* f, std::string p) : file(f), path(std::move(p)) {}
+        StagedGuard(const StagedGuard&) = delete;
+        StagedGuard& operator=(const StagedGuard&) = delete;
         ~StagedGuard() {
             if (file) std::fclose(file);
             if (!path.empty()) std::remove(path.c_str());
@@ -1035,9 +1038,9 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
 
 namespace {
 struct JpegMemAccess {
-    FPDF_FILEACCESS fa;
-    const uint8_t* data;
-    size_t size;
+    FPDF_FILEACCESS fa{};
+    const uint8_t* data = nullptr;
+    size_t size = 0;
 };
 
 int jpegMemGetBlock(void* param, unsigned long position, unsigned char* pBuf, unsigned long size) {

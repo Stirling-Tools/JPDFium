@@ -35,7 +35,7 @@ public final class PdfEditFuzzTarget {
             }
 
             byte[] saved = document.saveBytes();
-            try (PdfDocument reopened = PdfDocument.open(saved)) {
+            try (PdfDocument reopened = reopen(saved, "saved bytes after edit")) {
                 reopened.metadata();
                 if (reopened.pageCount() > 0) {
                     try (PdfPage page = reopened.page(0)) {
@@ -47,6 +47,15 @@ public final class PdfEditFuzzTarget {
             // Malformed input and invalid documents take this path.
         } finally {
             FuzzResources.assertNoLeak();
+        }
+    }
+
+    // Only a failed re-open is a bug; later page or text errors stay expected.
+    static PdfDocument reopen(byte[] bytes, String what) {
+        try {
+            return PdfDocument.open(bytes);
+        } catch (JPDFiumException | IllegalArgumentException reopenFailed) {
+            throw new AssertionError(what + " must re-open", reopenFailed);
         }
     }
 }

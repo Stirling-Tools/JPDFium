@@ -85,7 +85,6 @@ class LargeDocumentSuiteTest {
                     assertTrue(d.pageCount() > 0);
                 }
                 System.gc();
-                Thread.sleep(50);
             }
             var live = PdfiumRuntime.liveResources();
             assertEquals(baseline.documents(), live.documents(),

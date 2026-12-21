@@ -9,10 +9,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   java-analysis:
     name: Java - SpotBugs + Checkstyle + PMD + Spotless
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -29,7 +34,7 @@ jobs:
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
-      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
+      - run: sudo apt-get update -o Acquire::Retries=5 && sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake
 
       - name: Build stub bridge
         run: bash native/build-stub.sh
@@ -40,14 +45,15 @@ jobs:
   cpp-analysis:
     name: C++ - clang-tidy + cppcheck + clang-format
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
       - name: Install analysers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-tidy cppcheck clang-format build-essential cmake ninja-build pkg-config \
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 clang-tidy cppcheck clang-format build-essential cmake ninja-build pkg-config \
             libpcre2-dev libfreetype6-dev libicu-dev libqpdf-dev libpugixml-dev libunibreak-dev
       - name: clang-format check
         run: |
@@ -57,12 +63,84 @@ jobs:
       - name: cppcheck
         run: |
           cppcheck --enable=warning,performance,portability \
+            --std=c++23 \
             --inline-suppr --error-exitcode=1 \
             --suppress=missingIncludeSystem \
             -I native/bridge/include \
-            native/bridge/src 2>&1 | tee /tmp/cppcheck.txt
+            -I native/bridge/src \
+            native/bridge/src native/bridge/fuzz 2>&1 | tee /tmp/cppcheck.txt
 
-      - name: clang-tidy
+      - name: clang-tidy (stub bridge)
         run: |
           cmake -S native -B /tmp/build-tidy -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DENABLE_CLANG_TIDY=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build /tmp/build-tidy
+
+  cpp-tidy-real:
+    name: C++ - clang-tidy (real PDFium bridge, advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install analysers and native build deps
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 clang clang-tidy build-essential cmake ninja-build pkg-config \
+            libpcre2-dev libfreetype6-dev libicu-dev libqpdf-dev libpugixml-dev libunibreak-dev lld
+      - name: Fetch prebuilt PDFium (pinned)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash native/fetch-prebuilt-pdfium.sh linux-x64
+      - name: Generate compile_commands.json (real bridge)
+        run: |
+          cmake -S native -B /tmp/build-tidy-real -G Ninja \
+            -DJPDFIUM_USE_PDFIUM=ON \
+            -DPDFIUM_DIR="$GITHUB_WORKSPACE/native/pdfium" \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_BUILD_TYPE=Release
+      - name: Run clang-tidy across real bridge sources (advisory report)
+        # Advisory until pre-existing findings in the real bridge are cleared;
+        # overrides WarningsAsErrors in .clang-tidy so every file is scanned,
+        # while still failing on tool/config/signal/report-write errors.
+        # Scans native/bridge/src only to match the non-fuzzer compile database.
+        run: |
+          set -euo pipefail
+          mapfile -d '' cpp_files < <(find native/bridge/src -name '*.cpp' -print0 | sort -z)
+          test "${#cpp_files[@]}" -gt 0 || { echo "::error::No C++ bridge files found for clang-tidy"; exit 1; }
+          test -f /tmp/build-tidy-real/compile_commands.json || { echo "::error::compile_commands.json missing"; exit 1; }
+          set +e
+          clang-tidy -p /tmp/build-tidy-real --warnings-as-errors='' "${cpp_files[@]}" \
+            2>&1 | tee /tmp/clang-tidy-real.log
+          pipe_rc=("${PIPESTATUS[@]}")
+          set -e
+          tidy_rc="${pipe_rc[0]}"
+          tee_rc="${pipe_rc[1]}"
+          if [ "$tee_rc" -ne 0 ]; then
+            echo "::error::Failed to write /tmp/clang-tidy-real.log (tee exited $tee_rc)"
+            exit "$tee_rc"
+          fi
+          if [ "$tidy_rc" -ge 128 ]; then
+            echo "::error::clang-tidy (real bridge) terminated by signal (exit $tidy_rc); report may be incomplete"
+            exit "$tidy_rc"
+          fi
+          if grep -qE 'Error while processing|unknown argument:|LLVM ERROR:|Error parsing' /tmp/clang-tidy-real.log; then
+            echo "::error::clang-tidy (real bridge) encountered a tool/configuration error; see clang-tidy-real-log artifact"
+            exit 1
+          fi
+          if [ "$tidy_rc" -ne 0 ]; then
+            if [ ! -s /tmp/clang-tidy-real.log ]; then
+              echo "::error::clang-tidy (real bridge) exited $tidy_rc with empty output"
+              exit "$tidy_rc"
+            fi
+            echo "::warning::clang-tidy (real bridge) reported findings; inspect clang-tidy-real-log artifact"
+          fi
+      - name: Upload real-bridge clang-tidy report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clang-tidy-real-log-${{ github.run_id }}
+          path: /tmp/clang-tidy-real.log
+          if-no-files-found: warn

@@ -11,10 +11,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   bundle-verify:
     name: Bundle verify (symbols, RPATH, linkage, sizes)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -31,7 +36,7 @@ jobs:
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
-      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake patchelf binutils
+      - run: sudo apt-get update -o Acquire::Retries=5 && sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake patchelf binutils
       - run: bash native/build-stub.sh
       - run: ./gradlew publishToMavenLocal -Pjpdfium.version=0.0.0-bundle-check --no-daemon
       - name: Verify jars contain natives + native-libs.txt
@@ -58,7 +63,7 @@ jobs:
         run: |
           find ~/.m2/repository/com/stirling -name "*.jar" ! -name "*-sources*" ! -name "*-javadoc*" -exec ls -lh {} \; | awk '{print $5, $9}' | sort -k2
       - name: Licenses check
-        run: bash .github/scripts/check-licenses.sh || true
+        run: bash .github/scripts/check-licenses.sh
 
   # The bundled natives jar must be consumable in restricted environments
   # (Debian LXC, Proxmox, Nix sandboxes): no bundled ELF lib may demand an
@@ -71,6 +76,7 @@ jobs:
   restricted-env-compat:
     name: Restricted-env compat (no execstack + hermetic bundle)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -92,8 +98,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
       - name: Install build deps (Linux)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config \
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake ninja-build pkg-config \
             libpcre2-dev libfreetype6-dev libicu-dev \
             libqpdf-dev libpugixml-dev libunibreak-dev \
             lld patchelf binutils

@@ -20,6 +20,7 @@ jobs:
   soak-concurrency:
     name: Concurrency Soak (16 threads x 200 iterations)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -63,6 +64,7 @@ jobs:
   nightly-leak-check:
     name: Nightly Native Memory Leak Check (500 cycles, Linux RSS)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -98,6 +100,7 @@ jobs:
   nightly-robustness:
     name: Nightly Full Robustness & Determinism Suite
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -140,6 +143,7 @@ jobs:
   benchmark-baseline-update:
     name: Update JMH Baseline (main only)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -181,7 +185,8 @@ jobs:
         uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
         with:
           path: jpdfium/build/results/jmh/baseline.json
-          key: jmh-baseline-v2-main
+          # Matches ci.yml restore-keys prefix (jmh-baseline-v3-main-).
+          key: jmh-baseline-v3-main-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload baseline artifact (long-term retention)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -189,6 +194,79 @@ jobs:
           name: jmh-baseline-${{ github.run_id }}
           path: jpdfium/build/results/jmh/baseline.json
           retention-days: 90
+
+  # -------------------------------------------------------------------------
+  # Job 5: Real-PDFium soak, leak, determinism, and fuzz-regression suite
+  # -------------------------------------------------------------------------
+  nightly-real-bridge:
+    name: Nightly Real-PDFium Soak, Leak & Determinism (Linux x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+
+      - name: Install build deps (Linux)
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake ninja-build pkg-config \
+            libpcre2-dev libfreetype6-dev libicu-dev \
+            libqpdf-dev libpugixml-dev libunibreak-dev \
+            lld patchelf
+
+      - name: Fetch prebuilt PDFium (pinned)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash native/fetch-prebuilt-pdfium.sh linux-x64
+
+      - name: Build real native bridge
+        run: bash native/build-real.sh
+
+      - name: Stage binaries and bundle runtime deps
+        env:
+          JPDFIUM_SKIP_SIZE_BUDGET: '1'
+        run: |
+          mkdir -p native/dist/linux-x64
+          find native/build-real -maxdepth 3 -type f -name 'libjpdfium.so' \
+            -exec cp -v {} native/dist/linux-x64/ \;
+          if [ -d native/pdfium/lib ]; then
+            find native/pdfium/lib -maxdepth 1 -type f -name 'lib*.so*' \
+              -exec cp -v {} native/dist/linux-x64/ \;
+          fi
+          bash native/bundle-runtime-deps.sh linux-x64
+
+      - name: Run real-PDFium soak, leak, determinism, and regression tests
+        run: |
+          ./gradlew :jpdfium:test \
+            -Pjpdfium.testNatives=linux-x64 \
+            -Djpdfium.soak.iterations=200 \
+            --tests "stirling.software.jpdfium.ConcurrencyTest" \
+            --tests "stirling.software.jpdfium.NativeMemoryLeakTest" \
+            --tests "stirling.software.jpdfium.DeterminismTest" \
+            --tests "stirling.software.jpdfium.RobustnessTest" \
+            --tests "stirling.software.jpdfium.FuzzRegressionCorpusTest" \
+            --no-daemon --stacktrace
+
+      - name: Upload reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-real-bridge-reports-${{ github.run_id }}
+          path: |
+            jpdfium/build/reports/tests/test/
+            **/hs_err_pid*.log
 
   # -------------------------------------------------------------------------
   # Jazzer targets run in fuzz.yml (java-fuzz job, :jpdfium-fuzz module).

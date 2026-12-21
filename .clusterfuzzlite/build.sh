@@ -36,7 +36,14 @@ bash native/build-qpdf-native-crypto.sh
 # same libc++ flags before CMake resolves pkg-config.
 PUGIXML_TAG=v1.16
 PUGIXML_WORK="$(mktemp -d)"
-trap 'rm -rf "$PUGIXML_WORK"' EXIT
+SEED_DIR=""
+cleanup() {
+  rm -rf "$PUGIXML_WORK"
+  if [ -n "$SEED_DIR" ]; then
+    rm -rf "$SEED_DIR"
+  fi
+}
+trap cleanup EXIT
 git clone --depth 1 -b "$PUGIXML_TAG" https://github.com/zeux/pugixml.git "$PUGIXML_WORK/src"
 cmake -S "$PUGIXML_WORK/src" -B "$PUGIXML_WORK/build" \
   -DCMAKE_BUILD_TYPE=Release \
@@ -102,7 +109,6 @@ done
 # Seed PDF-based targets with a bounded, deterministic spread of real PDFs.
 # The lifecycle target gets its own JPLF-framed corpus below.
 SEED_DIR="$(mktemp -d)"
-trap 'rm -rf "$SEED_DIR"' EXIT
 find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 \
   | sort -z | xargs -0 -I{} cp {} "$SEED_DIR/"
 cp native/bridge/fuzz/regressions/*.pdf "$SEED_DIR/" 2>/dev/null || true
@@ -110,12 +116,16 @@ for target in jpdfium_fuzz jpdfium_parse_fuzz jpdfium_document_ops_fuzz jpdfium_
   if compgen -G "$SEED_DIR/*.pdf" >/dev/null; then
     (cd "$SEED_DIR" && zip -q -j "$OUT/${target}_seed_corpus.zip" ./*.pdf)
   fi
+  cp native/bridge/fuzz/pdf.dict "$OUT/${target}.dict"
 done
+cp native/bridge/fuzz/pdf.dict "$OUT/jpdfium_lifecycle_fuzz.dict"
 
 # The filter target has a tiny grammar-specific seed set; keep it explicit.
 printf '\00087cURD]~>' > "$SEED_DIR/ascii85.seed"
 printf '\0064142>' > "$SEED_DIR/asciihex.seed"
 printf '\002\002AB\200' > "$SEED_DIR/runlength.seed"
+python3 -c 'import sys,zlib; sys.stdout.buffer.write(bytes([5])+zlib.compress(b"AB"))' \
+  > "$SEED_DIR/flate.seed"
 (cd "$SEED_DIR" && zip -q -j "$OUT/jpdfium_filter_fuzz_seed_corpus.zip" ./*.seed)
 
 # Codec and stream targets need their own formats; PDF seeds are rejected.
@@ -144,7 +154,7 @@ for root in /usr/share/fonts /usr/local/share/fonts; do
     cp "$font" "$FONT_DIR/$(printf '%04d' "$FONT_COUNT").font"
     FONT_COUNT=$((FONT_COUNT + 1))
     [ "$FONT_COUNT" -ge 40 ] && break
-  done < <(find "$root" -type f \( -iname '*.ttf' -o -iname '*.otf' \) -size -5M -print0 2>/dev/null | sort -z)
+  done < <(find "$root" -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -size -5M -print0 2>/dev/null | sort -z)
   [ "$FONT_COUNT" -ge 40 ] && break
 done
 if [ -d "$FONT_DIR" ] && compgen -G "$FONT_DIR/*" >/dev/null; then
@@ -164,7 +174,14 @@ pdfs = sorted(p for p in seed_dir.glob("*.pdf"))
 step = max(1, (len(pdfs) + 39) // 40)
 pdfs = pdfs[::step][:40]
 if pdfs:
-    tail = b"\x01\x02\x03\x04\x05\x00\x06\x07\x00\x08\x00\x09\x00\x0a\x00"
+    # Aligned (opcode, slot) pairs matching fuzz.yml: open slot 0, render,
+    # undersized render, progressive start/continue, text, redact mark+commit,
+    # save variants, page-to-image, stale text check, close, then open slot 1,
+    # strip metadata, close.
+    tail = (
+        b"\x00\x00\x02\x00\x03\x00\x04\x00\x05\x00\x08\x00\x09\x00"
+        b"\x0a\x00\x07\x00\x08\x00\x01\x00\x00\x01\x06\x00\x01\x01"
+    )
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for index, pdf in enumerate(pdfs):
             data = pdf.read_bytes()

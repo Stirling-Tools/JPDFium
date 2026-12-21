@@ -814,22 +814,42 @@ public final class PdfCorpus {
                     continue;
                 }
 
-                HttpRequest req = HttpRequest.newBuilder()
-                        .uri(URI.create(entry.url()))
-                        .timeout(TIMEOUT)
-                        .build();
-
-                try {
-                    HttpResponse<Path> resp = client.send(req, HttpResponse.BodyHandlers.ofFile(dest));
-                    if (resp.statusCode() != 200) {
+                String failure = null;
+                for (int attempt = 1; attempt <= 3; attempt++) {
+                    HttpRequest req = HttpRequest.newBuilder()
+                            .uri(URI.create(entry.url()))
+                            .timeout(TIMEOUT)
+                            .build();
+                    try {
+                        HttpResponse<Path> resp = client.send(req, HttpResponse.BodyHandlers.ofFile(dest));
+                        int status = resp.statusCode();
+                        if (status == 200) {
+                            result.add(dest);
+                            failure = null;
+                            break;
+                        }
                         Files.deleteIfExists(dest);
-                        failures.add(entry.name() + " (HTTP " + resp.statusCode() + ")");
-                        continue;
+                        failure = "HTTP " + status;
+                        boolean retryable = status == 429 || (status >= 500 && status <= 599);
+                        if (!retryable || attempt == 3) {
+                            break;
+                        }
+                    } catch (IOException e) {
+                        Files.deleteIfExists(dest);
+                        failure = e.getMessage();
+                        if (attempt == 3) {
+                            break;
+                        }
                     }
-                    result.add(dest);
-                } catch (IOException e) {
-                    Files.deleteIfExists(dest);
-                    failures.add(entry.name() + " (" + e.getMessage() + ")");
+                    try {
+                        Thread.sleep(500L * attempt);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
+                }
+                if (failure != null) {
+                    failures.add(entry.name() + " (" + failure + ")");
                 }
             }
 

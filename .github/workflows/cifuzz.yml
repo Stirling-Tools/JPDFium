@@ -25,29 +25,39 @@ jobs:
   code-change:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined]
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      - name: Build fuzzers
+      - name: Build fuzzers (${{ matrix.sanitizer }})
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: c++
-          sanitizer: address
+          sanitizer: ${{ matrix.sanitizer }}
       # Run the ClusterFuzzLite-built binaries directly. The hosted
       # run_fuzzers container's corpus download currently fails with a GitHub
       # API 401 even with actions:read and a fresh token; the build check above
       # still validates the ClusterFuzzLite integration, and this step keeps
       # the actual fuzzing deterministic.
-      - name: Run fuzzers
+      - name: Run fuzzers (${{ matrix.sanitizer }})
+        # Keep address strictly blocking; undefined runs advisory on PRs until
+        # the runner log is triaged against instrumented dependencies (batch
+        # remains strictly failing on schedule/dispatch).
+        continue-on-error: ${{ matrix.sanitizer == 'undefined' }}
         env:
           ASAN_OPTIONS: detect_container_overflow=0
           LSAN_OPTIONS: suppressions=native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
           SEED_ROOT="$(mktemp -d)"
           trap 'rm -rf "$SEED_ROOT"' EXIT
-          for binary in build-out/jpdfium_*_fuzz; do
+          for binary in build-out/jpdfium_fuzz build-out/jpdfium_*_fuzz; do
             [ -x "$binary" ] || continue
             echo "== $binary =="
             name="$(basename "$binary")"
@@ -58,10 +68,14 @@ jobs:
               unzip -q -o "$seed_zip" -d "$SEED_ROOT/$name"
               corpus=("$SEED_ROOT/$name")
             fi
+            dict_arg=()
+            if [ -f "build-out/${name}.dict" ]; then
+              dict_arg=("-dict=build-out/${name}.dict")
+            fi
             rc=0
             "$binary" -max_total_time=30 -max_len=1048576 -timeout=180 \
               -ignore_timeouts=1 -rss_limit_mb=4096 -print_final_stats=1 \
-              "${corpus[@]}" || rc=$?
+              "${dict_arg[@]}" "${corpus[@]}" || rc=$?
             if [ "$rc" = 70 ]; then
               echo "::warning::$binary timed out on an input (exit 70); ignored per -ignore_timeouts=1"
               continue
@@ -74,24 +88,33 @@ jobs:
   batch:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined]
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      - name: Build fuzzers
+      - name: Build fuzzers (${{ matrix.sanitizer }})
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: c++
-          sanitizer: address
-      - name: Run fuzzers
+          sanitizer: ${{ matrix.sanitizer }}
+      - name: Run fuzzers (${{ matrix.sanitizer }})
         env:
           ASAN_OPTIONS: detect_container_overflow=0
           LSAN_OPTIONS: suppressions=native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
           SEED_ROOT="$(mktemp -d)"
+          ART_DIR="$GITHUB_WORKSPACE/cifuzz-artifacts/${{ matrix.sanitizer }}"
+          mkdir -p "$ART_DIR"
           trap 'rm -rf "$SEED_ROOT"' EXIT
-          for binary in build-out/jpdfium_*_fuzz; do
+          batch_rc=0
+          for binary in build-out/jpdfium_fuzz build-out/jpdfium_*_fuzz; do
             [ -x "$binary" ] || continue
             echo "== $binary =="
             name="$(basename "$binary")"
@@ -102,7 +125,32 @@ jobs:
               unzip -q -o "$seed_zip" -d "$SEED_ROOT/$name"
               corpus=("$SEED_ROOT/$name")
             fi
+            dict_arg=()
+            if [ -f "build-out/${name}.dict" ]; then
+              dict_arg=("-dict=build-out/${name}.dict")
+            fi
+            rc=0
             "$binary" -max_total_time=120 -max_len=1048576 -timeout=180 \
-              -ignore_timeouts=1 -rss_limit_mb=4096 -print_final_stats=1 \
-              "${corpus[@]}"
+              -rss_limit_mb=4096 -print_final_stats=1 \
+              -artifact_prefix="${ART_DIR}/${name}-" \
+              "${dict_arg[@]}" "${corpus[@]}" || rc=$?
+            if [ "$rc" = 70 ]; then
+              echo "::error::$binary timed out on an input (exit 70); artifact saved under cifuzz-artifacts/${{ matrix.sanitizer }}"
+              batch_rc=70
+              continue
+            fi
+            if [ "$rc" != 0 ]; then
+              exit "$rc"
+            fi
           done
+          if [ "$batch_rc" != 0 ]; then
+            exit "$batch_rc"
+          fi
+
+      - name: Upload batch fuzz artifacts
+        if: failure() || hashFiles('cifuzz-artifacts/*/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cifuzz-batch-artifacts-${{ matrix.sanitizer }}-${{ github.run_id }}
+          path: cifuzz-artifacts/${{ matrix.sanitizer }}/
+          if-no-files-found: ignore
