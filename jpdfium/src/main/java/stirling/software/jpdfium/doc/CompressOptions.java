@@ -125,7 +125,7 @@ public final class CompressOptions {
     /**
      * Number of zopfli iterations for the DEFLATE recompression pass.
      * Higher values produce smaller output at the cost of more CPU time.
-     * Typical values: 5 (fast), 15 (default), 100 (maximum quality).
+     * Typical values: 5 (fast), 15 (default), 50 (maximum quality).
      * Only used when {@link #useZopfliDeflate()} is {@code true}.
      */
     public int zopfliIterations() { return zopfliIterations; }
@@ -295,10 +295,10 @@ public final class CompressOptions {
          * <p>Higher values produce smaller output at the cost of more CPU time.
          * Ignored unless {@link #useZopfliDeflate(boolean)} is {@code true}.
          *
-         * @param iterations iteration count (5=fast, 15=default, 100=maximum)
+         * @param iterations iteration count (5=fast, 15=default, 50=maximum), clamped to 1-50
          */
         public Builder zopfliIterations(int iterations) {
-            this.zopfliIterations = Math.max(1, iterations);
+            this.zopfliIterations = Math.min(50, Math.max(1, iterations));
             return this;
         }
 

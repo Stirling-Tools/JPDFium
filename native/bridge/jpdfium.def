@@ -20,4 +20,12 @@ EXPORTS
     jpdfium_rust_encode_jpeg_ex
     jpdfium_rust_encode_ccitt_g4
     jpdfium_rust_encode_jbig2
+    jpdfium_rust_text_shape
+    jpdfium_rust_text_shape_packed
+    jpdfium_rust_shape_clusters
+    jpdfium_rust_shape_session_create
+    jpdfium_rust_shape_session_clusters
+    jpdfium_rust_shape_session_destroy
+    jpdfium_rust_font_subset
+    jpdfium_rust_font_subset_glyphs
     jpdfium_has_rust

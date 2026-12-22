@@ -194,12 +194,14 @@ struct CmapEntry {
     std::string utf16be;  // destination UTF-16BE bytes
 };
 
+enum class CmapParseStatus : std::uint8_t { Parsed, Unsupported, BudgetExceeded };
+
 // NOTE: qpdf's tokenizer returns the DECODED BYTES of hex strings in
 // getValue(), so CMap operands arrive as raw byte strings and are consumed
 // as such (no hex re-parse). bfchar/bfrange operands are required to be hex
 // strings by the PDF spec, which makes this exact.
-bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& out) {
-    if (!buf) return false;
+CmapParseStatus parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& out) {
+    if (!buf) return CmapParseStatus::Unsupported;
     std::string data(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
     QPDFTokenizer tok;
     auto is = std::make_shared<BufferInputSource>("tounicode", data);
@@ -207,28 +209,40 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
     // Line-number index: bfchar/bfrange entries are one per LINE, so an entry
     // is flushed when the token stream crosses a newline.
     std::vector<size_t> lineStarts;
-    lineStarts.push_back(0);
+    if (lineStarts.empty()) lineStarts.push_back(0);
     for (size_t i = 0; i < data.size(); i++)
         if (data[i] == '\n') lineStarts.push_back(i + 1);
     auto lineOf = [&](qpdf_offset_t pos) -> size_t {
+        if (pos <= 0) return 0;
         auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), static_cast<size_t>(pos));
         return static_cast<size_t>(it - lineStarts.begin()) - 1;
     };
 
+    constexpr size_t kMaxToUnicodeEntries = 1u << 20;
+    constexpr size_t kMaxToUnicodeDestBytes = size_t{4} * size_t{1024} * size_t{1024};
     enum class CmapSection : std::uint8_t { None, BfChar, BfRange };
     CmapSection section = CmapSection::None;
     std::vector<std::string> pendingHex;
     size_t pendingLine = 0;
+    size_t totalDestBytes = 0;
     bool havePending = false;
+    bool overflow = false;
 
     auto flushBfChar = [&]() {
         if (pendingHex.size() >= 2) {
             const std::string& codeBytes = pendingHex[0];
             const std::string& uniBytes = pendingHex[1];
-            if (!codeBytes.empty()) {
-                int code = 0;
-                for (unsigned char c : codeBytes) code = (code << 8) | c;
-                out.push_back(CmapEntry{code, static_cast<int>(codeBytes.size()), uniBytes});
+            if (!codeBytes.empty() && codeBytes.size() <= 2) {
+                if (out.size() >= kMaxToUnicodeEntries ||
+                    uniBytes.size() > kMaxToUnicodeDestBytes - totalDestBytes) {
+                    overflow = true;
+                } else {
+                    uint32_t code = 0;
+                    for (unsigned char c : codeBytes) code = (code << 8) | c;
+                    totalDestBytes += uniBytes.size();
+                    out.push_back(CmapEntry{static_cast<int>(code),
+                                            static_cast<int>(codeBytes.size()), uniBytes});
+                }
             }
         }
         pendingHex.clear();
@@ -239,27 +253,57 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
             const std::string& loBytes = pendingHex[0];
             const std::string& hiBytes = pendingHex[1];
             const std::string& uniBytes = pendingHex[2];
-            if (!loBytes.empty() && loBytes.size() == hiBytes.size() && !uniBytes.empty()) {
-                int lo = 0, hi = 0;
+            if (!loBytes.empty() && loBytes.size() <= 2 && loBytes.size() == hiBytes.size() &&
+                !uniBytes.empty()) {
+                uint32_t lo = 0, hi = 0;
                 for (unsigned char c : loBytes) lo = (lo << 8) | c;
                 for (unsigned char c : hiBytes) hi = (hi << 8) | c;
-                if (pendingHex.size() == 3) {
-                    // consecutive form: lo..hi -> u..u+n
-                    int unicode = 0;
-                    for (unsigned char c : uniBytes) unicode = (unicode << 8) | c;
-                    for (int code = lo; code <= hi; code++) {
-                        std::string ub(2, '\0');
-                        ub[0] = static_cast<char>((unicode >> 8) & 0xFF);
-                        ub[1] = static_cast<char>(unicode & 0xFF);
-                        out.push_back(CmapEntry{code, static_cast<int>(loBytes.size()), ub});
-                        unicode++;
-                    }
-                } else {
-                    // list form: pendingHex[2..] are the unicodes
-                    for (int code = lo, k = 2;
-                         code <= hi && k < static_cast<int>(pendingHex.size()); code++, k++) {
-                        out.push_back(
-                            CmapEntry{code, static_cast<int>(loBytes.size()), pendingHex[k]});
+                if (lo <= hi && hi <= 0xFFFFu) {
+                    const uint32_t span = hi - lo + 1u;
+                    if (out.size() + span > kMaxToUnicodeEntries) {
+                        overflow = true;
+                    } else if (pendingHex.size() == 3) {
+                        // consecutive form: lo..hi -> u..u+n (increment trailing UTF-16BE unit,
+                        // keeping any prefix bytes for surrogate pairs or ligatures).
+                        if (uniBytes.size() == 1 || (uniBytes.size() % 2) == 0) {
+                            std::string baseUb =
+                                (uniBytes.size() == 1) ? std::string{'\0', uniBytes[0]} : uniBytes;
+                            const size_t n = baseUb.size();
+                            const uint32_t lastUnit =
+                                (static_cast<uint32_t>(static_cast<unsigned char>(baseUb[n - 2]))
+                                 << 8) |
+                                static_cast<uint32_t>(static_cast<unsigned char>(baseUb[n - 1]));
+                            if (lastUnit <= 0xFFFFu - (span - 1u)) {
+                                if (n > (kMaxToUnicodeDestBytes - totalDestBytes) / span) {
+                                    overflow = true;
+                                } else {
+                                    for (uint32_t off = 0; off < span; ++off) {
+                                        const uint32_t u = lastUnit + off;
+                                        std::string ub = baseUb;
+                                        ub[n - 2] = static_cast<char>((u >> 8) & 0xFFu);
+                                        ub[n - 1] = static_cast<char>(u & 0xFFu);
+                                        totalDestBytes += n;
+                                        out.push_back(CmapEntry{static_cast<int>(lo + off),
+                                                                static_cast<int>(loBytes.size()),
+                                                                std::move(ub)});
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // list form: pendingHex[2..] are the unicodes
+                        for (uint32_t off = 0, k = 2;
+                             off < span && k < static_cast<uint32_t>(pendingHex.size());
+                             ++off, ++k) {
+                            if (pendingHex[k].size() > kMaxToUnicodeDestBytes - totalDestBytes) {
+                                overflow = true;
+                                break;
+                            }
+                            totalDestBytes += pendingHex[k].size();
+                            out.push_back(CmapEntry{static_cast<int>(lo + off),
+                                                    static_cast<int>(loBytes.size()),
+                                                    pendingHex[k]});
+                        }
                     }
                 }
             }
@@ -315,7 +359,8 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
         flushBfChar();
     else if (section == CmapSection::BfRange)
         flushBfRange();
-    return !out.empty();
+    if (overflow) return CmapParseStatus::BudgetExceeded;
+    return out.empty() ? CmapParseStatus::Unsupported : CmapParseStatus::Parsed;
 }
 
 // Rebuild a ToUnicode CMap keeping only entries whose charcode is in |used|.
@@ -566,12 +611,16 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
     SanitizeStats st;
     try {
         QPDF q;
+        q.setSuppressWarnings(true);
         q.processMemoryFile("redacted.pdf", reinterpret_cast<const char*>(input), inputLen);
 
         const std::vector<std::string>& lits = core.redactedLiterals;
         const std::vector<RedactZone>& zones = core.redactZones;
 
         QPDFObjectHandle trailer = q.getTrailer();
+        QPDFObjectHandle root = (trailer.hasKey("/Root") && trailer.getKey("/Root").isDictionary())
+                                    ? trailer.getKey("/Root")
+                                    : QPDFObjectHandle();
 
         // 2. /Info scrub.
         if (trailer.hasKey("/Info")) {
@@ -580,43 +629,54 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
         }
 
         // 7. Structure tree strip (ActualText is a verbatim text copy).
+        // Per ISO 32000-1 Table 28 these sit on the Catalog (/Root); also
+        // strip any non-standard duplicate on the trailer.
+        if (root.isDictionary() && root.hasKey("/StructTreeRoot")) {
+            root.removeKey("/StructTreeRoot");
+            st.structTreeRemoved = true;
+        }
         if (trailer.hasKey("/StructTreeRoot")) {
             trailer.removeKey("/StructTreeRoot");
             st.structTreeRemoved = true;
         }
+        if (root.isDictionary() && root.hasKey("/MarkInfo")) root.removeKey("/MarkInfo");
         if (trailer.hasKey("/MarkInfo")) trailer.removeKey("/MarkInfo");
 
         // XMP surgery via pugixml; wholesale removal when unavailable.
-        // The /Metadata entry can sit on the trailer OR the catalog.
-        bool haveMeta = trailer.hasKey("/Metadata");
-        if (!haveMeta && trailer.hasKey("/Root") && trailer.getKey("/Root").isDictionary() &&
-            trailer.getKey("/Root").hasKey("/Metadata")) {
-            haveMeta = true;
-        }
-        if (haveMeta) {
+        // Scrub both Catalog (/Root) and non-standard trailer /Metadata,
+        // deduplicating if both point to the same indirect stream.
 #ifdef JPDFIUM_HAS_PUGIXML
-            QPDFObjectHandle meta = trailer.hasKey("/Metadata")
-                                        ? trailer.getKey("/Metadata")
-                                        : trailer.getKey("/Root").getKey("/Metadata");
+        std::set<QPDFObjGen> scrubbedMeta;
+        auto scrubMetaOwner = [&](QPDFObjectHandle owner) {
+            if (!owner.isDictionary() || !owner.hasKey("/Metadata")) return;
+            QPDFObjectHandle meta = owner.getKey("/Metadata");
+            if (meta.isIndirect() && !scrubbedMeta.insert(meta.getObjGen()).second) return;
             auto buf = streamDataRequired(meta, "/Metadata stream");
             if (buf) {
                 std::string xml(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
                 scrubXmpXml(xml, lits);
                 auto newBuf = std::make_shared<Buffer>(xml.size());
-                memcpy(newBuf->getBuffer(), xml.data(), xml.size());
+                if (!xml.empty()) memcpy(newBuf->getBuffer(), xml.data(), xml.size());
                 meta.replaceStreamData(newBuf, QPDFObjectHandle::newNull(),
                                        QPDFObjectHandle::newNull());
                 st.xmpScrubbed = true;
             }
+        };
+        scrubMetaOwner(root);
+        scrubMetaOwner(trailer);
 #else
+        if (root.isDictionary() && root.hasKey("/Metadata")) {
+            root.removeKey("/Metadata");
+            st.xmpScrubbed = true;  // wholesale
+        }
+        if (trailer.hasKey("/Metadata")) {
             trailer.removeKey("/Metadata");
             st.xmpScrubbed = true;  // wholesale
-#endif
         }
+#endif
 
         // Catalog-level actions and dictionaries.
-        if (trailer.hasKey("/Root") && trailer.getKey("/Root").isDictionary()) {
-            QPDFObjectHandle root = trailer.getKey("/Root");
+        if (root.isDictionary()) {
             removeActionKeys(root);
             if (root.hasKey("/Names") && root.getKey("/Names").isDictionary()) {
                 QPDFObjectHandle names = root.getKey("/Names");
@@ -770,7 +830,15 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             bool haveMapping = false;
             if (font.hasKey("/ToUnicode")) {
                 auto cmapBuf = streamData(font.getKey("/ToUnicode"));
-                if (cmapBuf && parseToUnicode(cmapBuf, cmapEntries)) {
+                CmapParseStatus parseStatus = CmapParseStatus::Unsupported;
+                if (cmapBuf) {
+                    parseStatus = parseToUnicode(cmapBuf, cmapEntries);
+                }
+                if (parseStatus == CmapParseStatus::BudgetExceeded) {
+                    reportJson = "{\"error\":\"tounicode entry limit exceeded\"}";
+                    return -1;
+                }
+                if (parseStatus == CmapParseStatus::Parsed) {
                     haveMapping = true;
                     int c1 = 0, c2 = 0;
                     for (const auto& e : cmapEntries) (e.codeBytes == 2 ? c2 : c1)++;

@@ -57,5 +57,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         jpdfium_doc_close(doc);
     }
 
+    // Raw RGBA (image_format = 3) boundary: valid, truncated, and mismatched geometry.
+    int64_t rgbaDoc = 0;
+    if (jpdfium_image_to_pdf(data, static_cast<int64_t>(size), 595.0f, 842.0f, 0.0f, 0, 3,
+                             &rgbaDoc) == JPDFIUM_OK) {
+        jpdfium_doc_close(rgbaDoc);
+    }
+    if (size >= 8) {
+        const uint8_t trunc[7] = {data[0], data[1], data[2], data[3], data[4], data[5], data[6]};
+        int64_t badDoc = 0;
+        if (jpdfium_image_to_pdf(trunc, static_cast<int64_t>(sizeof(trunc)), 100.0f, 100.0f, 0.0f,
+                                 0, 3, &badDoc) == JPDFIUM_OK) {
+            jpdfium_doc_close(badDoc);
+        }
+    }
+
     return 0;
 }

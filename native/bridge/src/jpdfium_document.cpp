@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -478,7 +479,7 @@ int32_t jpdfium_doc_open_protected(const char* path, const char* password, int64
 int32_t jpdfium_doc_page_count(int64_t doc, int32_t* count) {
     try {
         DocWrapper* w = decodeDoc(doc);
-        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        if (!w || !w->core || !w->core->doc || !count) return JPDFIUM_ERR_INVALID;
         *count = FPDF_GetPageCount(w->core->doc);
         return JPDFIUM_OK;
 
@@ -744,53 +745,58 @@ int32_t jpdfium_doc_save(int64_t doc, const char* path) {
 }
 
 int32_t jpdfium_doc_save_bytes(int64_t doc, uint8_t** data, int64_t* len) {
-    DocWrapper* w = decodeDoc(doc);
-    if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
-    // Same contract as jpdfium_doc_save_to_file: a half-finished redaction is
-    // not savable, and that refusal wins over the pending-marks one.
-    if (w->core->hasIncompleteRedaction()) return JPDFIUM_ERR_REDACT_INCOMPLETE;
-    if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
+    try {
+        if (!data || !len) return JPDFIUM_ERR_INVALID;
+        DocWrapper* w = decodeDoc(doc);
+        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        // Same contract as jpdfium_doc_save_to_file: a half-finished redaction is
+        // not savable, and that refusal wins over the pending-marks one.
+        if (w->core->hasIncompleteRedaction()) return JPDFIUM_ERR_REDACT_INCOMPLETE;
+        if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
 
-    struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t> buf;
-        bool overflowed = false;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* bw = static_cast<BufWriter*>(self);
-            if (!inMemorySaveFits(bw->buf.size(), size)) {
-                bw->overflowed = true;
-                return 0;
+        struct BufWriter : FPDF_FILEWRITE {
+            std::vector<uint8_t> buf;
+            bool overflowed = false;
+            static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
+                auto* bw = static_cast<BufWriter*>(self);
+                if (!inMemorySaveFits(bw->buf.size(), size)) {
+                    bw->overflowed = true;
+                    return 0;
+                }
+                try {
+                    auto* src = static_cast<const uint8_t*>(data);
+                    bw->buf.insert(bw->buf.end(), src, src + size);
+                    return 1;
+                } catch (...) {
+                    return 0;  // never let exceptions cross the C callback
+                }
             }
-            try {
-                auto* src = static_cast<const uint8_t*>(data);
-                bw->buf.insert(bw->buf.end(), src, src + size);
-                return 1;
-            } catch (...) {
-                return 0;  // never let exceptions cross the C callback
-            }
+        } bw;
+        bw.version = 1;
+        bw.WriteBlock = BufWriter::Write;
+
+        if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) {
+            return bw.overflowed ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
         }
-    } bw;
-    bw.version = 1;
-    bw.WriteBlock = BufWriter::Write;
 
-    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) {
-        return bw.overflowed ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
+        int32_t sanitizeRc = applySaveStages(w, bw.buf);
+        if (sanitizeRc != JPDFIUM_OK) return sanitizeRc;
+        // The stages above may have grown the buffer past the writer cap.
+        if (bw.buf.size() > kMaxInMemorySaveBytes) return JPDFIUM_ERR_TOO_LARGE;
+
+        size_t sz = bw.buf.size();
+        // malloc(0) is permitted to return NULL, which is indistinguishable from an
+        // allocation failure; an empty save result is legitimate, so allocate one
+        // byte for it.
+        uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
+        if (!out) return JPDFIUM_ERR_NATIVE;
+        if (sz) memcpy(out, bw.buf.data(), sz);
+        *data = out;
+        *len = static_cast<int64_t>(sz);
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
     }
-
-    int32_t sanitizeRc = applySaveStages(w, bw.buf);
-    if (sanitizeRc != JPDFIUM_OK) return sanitizeRc;
-    // The stages above may have grown the buffer past the writer cap.
-    if (bw.buf.size() > kMaxInMemorySaveBytes) return JPDFIUM_ERR_TOO_LARGE;
-
-    size_t sz = bw.buf.size();
-    // malloc(0) is permitted to return NULL, which is indistinguishable from an
-    // allocation failure; an empty save result is legitimate, so allocate one
-    // byte for it.
-    uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
-    if (!out) return JPDFIUM_ERR_NATIVE;
-    if (sz) memcpy(out, bw.buf.data(), sz);
-    *data = out;
-    *len = static_cast<int64_t>(sz);
-    return JPDFIUM_OK;
 }
 
 void jpdfium_doc_close(int64_t doc) noexcept {
@@ -807,7 +813,7 @@ void jpdfium_doc_close(int64_t doc) noexcept {
 int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {
     try {
         DocWrapper* w = decodeDoc(doc);
-        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        if (!w || !w->core || !w->core->doc || !handle) return JPDFIUM_ERR_INVALID;
 
         FPDF_PAGE page = FPDF_LoadPage(w->core->doc, idx);
         if (!page) return JPDFIUM_ERR_NOT_FOUND;
@@ -923,7 +929,10 @@ int64_t jpdfium_page_doc_raw_handle(int64_t page) noexcept {
 int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float outputHeight,
                                       int32_t cols, int32_t rows, uint8_t** output,
                                       int64_t* outputLen) {
-    if (!srcDoc || !output || !outputLen || cols < 1 || rows < 1) return JPDFIUM_ERR_INVALID;
+    if (!srcDoc || !output || !outputLen || cols < 1 || rows < 1 || !std::isfinite(outputWidth) ||
+        !std::isfinite(outputHeight) || outputWidth <= 0.0f || outputHeight <= 0.0f) {
+        return JPDFIUM_ERR_INVALID;
+    }
 
     // FPDF_ImportNPagesToOne constructs every source page internally and
     // dereferences a malformed page dictionary without checking it. Reject a

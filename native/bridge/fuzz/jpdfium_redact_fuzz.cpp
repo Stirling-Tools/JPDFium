@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "jpdfium.h"
 
@@ -48,11 +49,95 @@ void makeWord(const uint8_t* data, size_t size, size_t offset, char* out, size_t
     out[n] = '\0';
 }
 
+std::string makeToUnicodeBudgetPdf() {
+    const std::string cmap =
+        "/CIDInit /ProcSet findresource begin\n"
+        "12 dict begin\n"
+        "begincmap\n"
+        "/CMapName /Budget def\n"
+        "/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        "1 beginbfrange\n<0000> <FFFF> <" +
+        std::string(132, '0') +
+        ">\nendbfrange\n"
+        "endcmap\n"
+        "CMapName currentdict /CMap defineresource pop\n"
+        "end\nend\n";
+    const std::string content = "BT /F1 12 Tf 72 720 Td (secret) Tj 72 700 Td (keep) Tj ET\n";
+    std::string objs[7];
+    objs[1] = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+    objs[2] = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+    objs[3] =
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n";
+    objs[4] =
+        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        "/ToUnicode 6 0 R >>\nendobj\n";
+    objs[5] = "5 0 obj\n<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content +
+              "endstream\nendobj\n";
+    objs[6] = "6 0 obj\n<< /Length " + std::to_string(cmap.size()) + " >>\nstream\n" + cmap +
+              "endstream\nendobj\n";
+
+    std::string body = "%PDF-1.4\n";
+    size_t offsets[7] = {};
+    for (int i = 1; i <= 6; ++i) {
+        offsets[i] = body.size();
+        body += objs[i];
+    }
+    std::string xref = "xref\n0 7\n0000000000 65535 f \n";
+    char line[64];
+    for (int i = 1; i <= 6; ++i) {
+        std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offsets[i]);
+        xref += line;
+    }
+    const size_t xrefOff = body.size();
+    body += xref;
+    char tail[128];
+    std::snprintf(tail, sizeof(tail), "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%zu\n%%EOF\n",
+                  xrefOff);
+    body += tail;
+    return body;
+}
+
+void runSanitizeBudgetRegression() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    const std::string pdf = makeToUnicodeBudgetPdf();
+    int64_t doc = 0;
+    if (jpdfium_doc_open_bytes(reinterpret_cast<const uint8_t*>(pdf.data()),
+                               static_cast<int64_t>(pdf.size()), &doc) != JPDFIUM_OK)
+        return;
+    jpdfium_doc_set_sanitize_on_save(doc, 1);
+    int64_t page = 0;
+    if (jpdfium_page_open(doc, 0, &page) == JPDFIUM_OK) {
+        const char* words[] = {"secret"};
+        int32_t matches = 0;
+        if (jpdfium_redact_words_ex(page, words, 1, 0xFF000000u, 0.0f, 0, 0, 1, 0, &matches) !=
+                JPDFIUM_OK ||
+            matches < 1)
+            abort();
+        jpdfium_page_close(page);
+    }
+    uint8_t* saved = nullptr;
+    int64_t savedLen = 0;
+    const int32_t savedRc = jpdfium_doc_save_bytes(doc, &saved, &savedLen);
+    freeBuffer(saved);
+    char* report = nullptr;
+    const int32_t reportRc = jpdfium_doc_sanitize_report(doc, &report);
+    const bool reported = reportRc == JPDFIUM_OK && report &&
+                          std::strstr(report, "tounicode entry limit exceeded") != nullptr;
+    jpdfium_doc_close(doc);
+    freeJson(report);
+    if (savedRc != JPDFIUM_ERR_REDACT_UNVERIFIABLE || !reported) abort();
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 16 || size > kMaxInputSize) return 0;
     ensureInit();
+    runSanitizeBudgetRegression();
 
     int64_t doc = 0;
     if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &doc) != JPDFIUM_OK) return 0;

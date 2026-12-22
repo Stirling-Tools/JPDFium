@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_internal.h"
 
 #ifdef JPDFIUM_HAS_QPDF
 
@@ -63,7 +64,7 @@ static void applySanitize(QPDF& qpdf, int32_t flags) {
         root.removeKey("/AA");
         if (root.hasKey("/Names")) {
             auto names = root.getKey("/Names");
-            if (names.hasKey("/JavaScript")) {
+            if (names.isDictionary() && names.hasKey("/JavaScript")) {
                 names.removeKey("/JavaScript");
             }
         }
@@ -139,6 +140,7 @@ static void applySanitize(QPDF& qpdf, int32_t flags) {
 QpdfResult sanitize(std::span<const uint8_t> input, int32_t flags) {
     try {
         auto qpdf = QPDF::create();
+        qpdf->setSuppressWarnings(true);
         qpdf->processMemoryFile("jpdfium-sanitize-in", reinterpret_cast<const char*>(input.data()),
                                 input.size());
 
@@ -161,6 +163,7 @@ static int sanitizeFile(const char* in_path, const char* out_path, int32_t flags
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
     try {
         auto qpdf = QPDF::create();
+        qpdf->setSuppressWarnings(true);
         qpdf->processFile(in_path);
         applySanitize(*qpdf, flags);
 
@@ -223,13 +226,16 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_sanitize(const uint8_t* input, int64_t input
         }
 
         auto& buf = result.buffer;
-        *outputLen = static_cast<int64_t>(buf->getSize());
-        *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(*outputLen)));
+        const size_t sz = buf->getSize();
+        if (sz == 0 || sz > kMaxInMemorySaveBytes) {
+            return sz == 0 ? -1 : JPDFIUM_ERR_TOO_LARGE;
+        }
+        *output = static_cast<uint8_t*>(malloc(sz));
         if (!*output) {
-            *outputLen = 0;
             return -1;
         }
-        std::memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
+        std::memcpy(*output, buf->getBuffer(), sz);
+        *outputLen = static_cast<int64_t>(sz);
         return 0;
 
     } catch (...) {

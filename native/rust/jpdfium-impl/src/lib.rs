@@ -79,12 +79,20 @@ unsafe fn malloc_copy(data: &[u8]) -> *mut u8 {
     ptr
 }
 
-/// Decompress ZLib (FlateDecode) bytes using flate2.
-/// Returns the raw content, or None on failure.
+/// Decompress ZLib (FlateDecode) bytes using flate2 with an upper bound to
+/// prevent decompression bombs from exhausting memory.
+/// Returns the raw content, or None on failure or overflow.
 fn flate2_decompress_zlib(data: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(data);
+    const MAX_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+    let decoder = ZlibDecoder::new(data);
     let mut output = Vec::new();
-    decoder.read_to_end(&mut output).ok()?;
+    decoder
+        .take(MAX_DECOMPRESSED_BYTES + 1)
+        .read_to_end(&mut output)
+        .ok()?;
+    if (output.len() as u64) > MAX_DECOMPRESSED_BYTES {
+        return None;
+    }
     Some(output)
 }
 
@@ -94,8 +102,8 @@ fn zopfli_compress_zlib(input: &[u8], iterations: u32) -> Option<Vec<u8>> {
     if input.is_empty() {
         return None;
     }
-    let iters = std::num::NonZeroU64::new(iterations.max(1) as u64)
-        .unwrap_or(std::num::NonZeroU64::new(15).unwrap());
+    let clamped = iterations.clamp(1, 100) as u64;
+    let iters = std::num::NonZeroU64::new(clamped)?;
     let options = Options {
         iteration_count: iters,
         ..Options::default()
@@ -133,28 +141,34 @@ pub unsafe extern "C" fn jpdfium_rust_compress_pdf(
     out_len: *mut i64,
     zopfli_iters: i32,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
     *out_ptr = std::ptr::null_mut();
     *out_len = 0;
 
-    if input.is_null() || input_len <= 0 {
+    if input.is_null() || input_len <= 0 || input_len as u64 > isize::MAX as u64 {
         return JPDFIUM_ERR_GENERIC;
     }
 
-    let input_slice = slice::from_raw_parts(input, input_len as usize);
-    let iterations = zopfli_iters.max(1) as u32;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let input_slice = slice::from_raw_parts(input, input_len as usize);
+        let iterations = zopfli_iters.clamp(1, 50) as u32;
 
-    match compress_pdf_impl(input_slice, iterations) {
-        Ok(bytes) => {
-            let ptr = malloc_copy(&bytes);
-            if ptr.is_null() {
-                return JPDFIUM_ERR_ALLOC;
+        match compress_pdf_impl(input_slice, iterations) {
+            Ok(bytes) => {
+                let ptr = malloc_copy(&bytes);
+                if ptr.is_null() {
+                    return JPDFIUM_ERR_ALLOC;
+                }
+                *out_ptr = ptr;
+                *out_len = bytes.len() as i64;
+                JPDFIUM_OK
             }
-            *out_ptr = ptr;
-            *out_len = bytes.len() as i64;
-            JPDFIUM_OK
+            Err(_) => JPDFIUM_ERR_GENERIC,
         }
-        Err(_) => JPDFIUM_ERR_GENERIC,
-    }
+    }));
+    result.unwrap_or(JPDFIUM_ERR_GENERIC)
 }
 
 fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -201,11 +215,9 @@ fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn s
                     .dict
                     .set("Filter", lopdf::Object::Name(b"FlateDecode".to_vec()));
             } else if still_filtered {
-                // flate2 decoded the stream but zopfli didn't help: store the
-                // decoded bytes re-compressed with the default FlateDecode so
-                // the Filter entry remains consistent.
-                stream.content = raw;
-                // Filter entry already present - leave it.
+                // flate2 decoded the stream but zopfli didn't shrink it: leave
+                // the original compressed stream bytes and Filter entry intact
+                // so the stored content matches its declared Filter.
             }
         }
     }
@@ -231,27 +243,33 @@ pub unsafe extern "C" fn jpdfium_rust_repair_lopdf(
     out_ptr: *mut *mut u8,
     out_len: *mut i64,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_REPAIR_FAILED;
+    }
     *out_ptr = std::ptr::null_mut();
     *out_len = 0;
 
-    if input.is_null() || input_len <= 0 {
+    if input.is_null() || input_len <= 0 || input_len as u64 > isize::MAX as u64 {
         return JPDFIUM_REPAIR_FAILED;
     }
 
-    let input_slice = slice::from_raw_parts(input, input_len as usize);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let input_slice = slice::from_raw_parts(input, input_len as usize);
 
-    match repair_lopdf_impl(input_slice) {
-        Ok(bytes) => {
-            let ptr = malloc_copy(&bytes);
-            if ptr.is_null() {
-                return JPDFIUM_REPAIR_FAILED;
+        match repair_lopdf_impl(input_slice) {
+            Ok(bytes) => {
+                let ptr = malloc_copy(&bytes);
+                if ptr.is_null() {
+                    return JPDFIUM_REPAIR_FAILED;
+                }
+                *out_ptr = ptr;
+                *out_len = bytes.len() as i64;
+                JPDFIUM_REPAIR_FIXED
             }
-            *out_ptr = ptr;
-            *out_len = bytes.len() as i64;
-            JPDFIUM_REPAIR_FIXED
+            Err(_) => JPDFIUM_REPAIR_FAILED,
         }
-        Err(_) => JPDFIUM_REPAIR_FAILED,
-    }
+    }));
+    result.unwrap_or(JPDFIUM_REPAIR_FAILED)
 }
 
 fn repair_lopdf_impl(input: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -288,48 +306,72 @@ pub unsafe extern "C" fn jpdfium_rust_resize_pixels(
     out_ptr: *mut *mut u8,
     out_len: *mut i64,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
     *out_ptr = std::ptr::null_mut();
     *out_len = 0;
 
+    const MAX_DIM: u64 = 16384;
+    const MAX_PIXELS: u64 = 16384 * 16384;
     if src_pixels.is_null()
         || src_len <= 0
+        || src_len as u64 > isize::MAX as u64
         || src_width <= 0
         || src_height <= 0
         || dst_width <= 0
         || dst_height <= 0
-        || !(1..=4).contains(&components)
+        || !(components == 1 || components == 3 || components == 4)
+        || (src_width as u64) > MAX_DIM
+        || (src_height as u64) > MAX_DIM
+        || (dst_width as u64) > MAX_DIM
+        || (dst_height as u64) > MAX_DIM
+        || (src_width as u64) * (src_height as u64) > MAX_PIXELS
+        || (dst_width as u64) * (dst_height as u64) > MAX_PIXELS
     {
         return JPDFIUM_ERR_GENERIC;
     }
-
-    let src_slice = slice::from_raw_parts(src_pixels, src_len as usize);
-
-    let pixel_type = match components {
-        1 => fir::PixelType::U8,
-        3 => fir::PixelType::U8x3,
-        4 => fir::PixelType::U8x4,
-        _ => return JPDFIUM_ERR_GENERIC,
+    let Some(needed) = (src_width as u64)
+        .checked_mul(src_height as u64)
+        .and_then(|px| px.checked_mul(components as u64))
+    else {
+        return JPDFIUM_ERR_GENERIC;
     };
-
-    match resize_pixels_impl(
-        src_slice,
-        src_width as u32,
-        src_height as u32,
-        dst_width as u32,
-        dst_height as u32,
-        pixel_type,
-    ) {
-        Ok(bytes) => {
-            let ptr = malloc_copy(&bytes);
-            if ptr.is_null() {
-                return JPDFIUM_ERR_ALLOC;
-            }
-            *out_ptr = ptr;
-            *out_len = bytes.len() as i64;
-            JPDFIUM_OK
-        }
-        Err(_) => JPDFIUM_ERR_GENERIC,
+    if (src_len as u64) < needed {
+        return JPDFIUM_ERR_GENERIC;
     }
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let src_slice = slice::from_raw_parts(src_pixels, needed as usize);
+
+        let pixel_type = match components {
+            1 => fir::PixelType::U8,
+            3 => fir::PixelType::U8x3,
+            4 => fir::PixelType::U8x4,
+            _ => return JPDFIUM_ERR_GENERIC,
+        };
+
+        match resize_pixels_impl(
+            src_slice,
+            src_width as u32,
+            src_height as u32,
+            dst_width as u32,
+            dst_height as u32,
+            pixel_type,
+        ) {
+            Ok(bytes) => {
+                let ptr = malloc_copy(&bytes);
+                if ptr.is_null() {
+                    return JPDFIUM_ERR_ALLOC;
+                }
+                *out_ptr = ptr;
+                *out_len = bytes.len() as i64;
+                JPDFIUM_OK
+            }
+            Err(_) => JPDFIUM_ERR_GENERIC,
+        }
+    }));
+    result.unwrap_or(JPDFIUM_ERR_GENERIC)
 }
 
 fn resize_pixels_impl(
@@ -491,30 +533,37 @@ pub unsafe extern "C" fn jpdfium_rust_compress_png(
     out_len: *mut i64,
     level: i32,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
     *out_ptr = std::ptr::null_mut();
     *out_len = 0;
 
-    if input.is_null() || input_len <= 0 {
+    if input.is_null() || input_len <= 0 || input_len as u64 > isize::MAX as u64 {
         return JPDFIUM_ERR_GENERIC;
     }
 
-    let input_slice = slice::from_raw_parts(input, input_len as usize);
-    let preset = level.clamp(0, 6) as u8;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let input_slice = slice::from_raw_parts(input, input_len as usize);
+        let preset = level.clamp(0, 6) as u8;
 
-    let options = oxipng::Options::from_preset(preset);
-    match oxipng::optimize_from_memory(input_slice, &options) {
-        Ok(optimized) if optimized.len() < input_slice.len() => {
-            let ptr = malloc_copy(&optimized);
-            if ptr.is_null() {
-                return JPDFIUM_ERR_ALLOC;
+        let mut options = oxipng::Options::from_preset(preset);
+        options.max_decompressed_size = Some(64 * 1024 * 1024);
+        match oxipng::optimize_from_memory(input_slice, &options) {
+            Ok(optimized) if optimized.len() < input_slice.len() => {
+                let ptr = malloc_copy(&optimized);
+                if ptr.is_null() {
+                    return JPDFIUM_ERR_ALLOC;
+                }
+                *out_ptr = ptr;
+                *out_len = optimized.len() as i64;
+                JPDFIUM_OK
             }
-            *out_ptr = ptr;
-            *out_len = optimized.len() as i64;
-            JPDFIUM_OK
+            Ok(_) => JPDFIUM_ERR_GENERIC,  // already optimal
+            Err(_) => JPDFIUM_ERR_GENERIC, // not a valid PNG
         }
-        Ok(_) => JPDFIUM_ERR_GENERIC,  // already optimal
-        Err(_) => JPDFIUM_ERR_GENERIC, // not a valid PNG
-    }
+    }));
+    result.unwrap_or(JPDFIUM_ERR_GENERIC)
 }
 
 /// Encode 4-component DeviceCMYK sample data as a CMYK JPEG byte stream.
@@ -757,7 +806,7 @@ pub extern "C" fn jpdfium_has_rust() -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     svg: *const u8,
-    svg_len: usize,
+    svg_len: i64,
     width: i32,
     height: i32,
     out_ptr: *mut *mut u8,
@@ -765,105 +814,129 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     out_w: *mut i32,
     out_h: *mut i32,
 ) -> i32 {
-    if svg.is_null() || svg_len == 0 || out_ptr.is_null() || out_len.is_null() {
+    if out_ptr.is_null() || out_len.is_null() {
         return JPDFIUM_ERR_GENERIC;
     }
-    let data = slice::from_raw_parts(svg, svg_len);
-    // Untrusted SVG: allow only inline data: images. The default string
-    // resolver reads image files from the local filesystem, which would let a
-    // crafted document embed host files into the raster.
-    // usvg's default font resolver has no fonts, so <text> in an SVG would
-    // parse but rasterize with no fonts at all. Load the system fonts once
-    // (shared, lazy) through the font resolver instead of per conversion.
-    let options = usvg::Options::default();
-    let resolvers = usvg::Resolvers {
-        image_href: usvg::ImageHrefResolver {
-            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _, _| None),
-        },
-        font: system_fonts(),
-    };
-    let tree = match usvg::Tree::from_data(data, &options, &resolvers) {
-        Ok(tree) => tree,
-        Err(_) => return JPDFIUM_ERR_GENERIC,
-    };
-    let size = tree.size();
-    let (natural_w, natural_h) = (size.width(), size.height());
-    if !(natural_w.is_finite() && natural_h.is_finite()) || natural_w <= 0.0 || natural_h <= 0.0 {
-        return JPDFIUM_ERR_GENERIC;
-    }
-    let (target_w, target_h, scale) = if width > 0 && height > 0 {
-        let scale = (width as f32 / natural_w).min(height as f32 / natural_h);
-        (
-            (natural_w * scale).round().max(1.0) as u32,
-            (natural_h * scale).round().max(1.0) as u32,
-            scale,
-        )
-    } else {
-        (
-            natural_w.round().max(1.0) as u32,
-            natural_h.round().max(1.0) as u32,
-            1.0,
-        )
-    };
-
-    // Untrusted input sets the output size: cap the dimensions and the total
-    // pixels before any allocation so a crafted SVG cannot OOM the JVM.
-    // 16384^2 = 268M pixels, the same 1 GiB RGBA bound the bridge renders use.
-    const MAX_DIM: u32 = 16384;
-    const MAX_PIXELS: u64 = 16384 * 16384;
-    if target_w == 0 || target_h == 0 || target_w > MAX_DIM || target_h > MAX_DIM {
-        return JPDFIUM_ERR_GENERIC;
-    }
-    if (target_w as u64) * (target_h as u64) > MAX_PIXELS {
-        return JPDFIUM_ERR_GENERIC;
-    }
-
-    // Render straight into a malloc'd buffer: PixmapMut borrows the exact
-    // memory the caller will free with jpdfium_rust_free, so there is no
-    // intermediate Vec and no second copy. Zero it first (PixmapMut over
-    // uninitialised memory would be UB).
-    let byte_len = (target_w as usize) * (target_h as usize) * 4;
-    let ptr = libc::malloc(byte_len) as *mut u8;
-    if ptr.is_null() {
-        return JPDFIUM_ERR_ALLOC;
-    }
-    std::ptr::write_bytes(ptr, 0, byte_len);
-    let buf = slice::from_raw_parts_mut(ptr, byte_len);
-    let mut pixmap = match tiny_skia::PixmapMut::from_bytes(buf, target_w, target_h) {
-        Some(pixmap) => pixmap,
-        None => {
-            libc::free(ptr as *mut libc::c_void);
-            return JPDFIUM_ERR_GENERIC;
-        }
-    };
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap,
-    );
-    // End the mutable borrow of `buf` before touching it again.
-    let _ = pixmap;
-
-    // tiny-skia stores premultiplied RGBA; the JVM and libvips want straight.
-    for px in buf.chunks_exact_mut(4) {
-        let a = px[3] as u32;
-        if a != 0 && a != 255 {
-            px[0] = ((px[0] as u32 * 255 + a / 2) / a) as u8;
-            px[1] = ((px[1] as u32 * 255 + a / 2) / a) as u8;
-            px[2] = ((px[2] as u32 * 255 + a / 2) / a) as u8;
-        }
-    }
-
-    *out_ptr = ptr;
-    *out_len = byte_len as i64;
+    *out_ptr = std::ptr::null_mut();
+    *out_len = 0;
     if !out_w.is_null() {
-        *out_w = target_w as i32;
+        *out_w = 0;
     }
     if !out_h.is_null() {
-        *out_h = target_h as i32;
+        *out_h = 0;
     }
-    JPDFIUM_OK
+    if svg.is_null() || svg_len <= 0 || svg_len as u64 > isize::MAX as u64 {
+        return JPDFIUM_ERR_GENERIC;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let data = slice::from_raw_parts(svg, svg_len as usize);
+        // Untrusted SVG: allow only inline data: images. The default string
+        // resolver reads image files from the local filesystem, which would let a
+        // crafted document embed host files into the raster.
+        // usvg's default font resolver has no fonts, so <text> in an SVG would
+        // parse but rasterize with no fonts at all. Load the system fonts once
+        // (shared, lazy) through the font resolver instead of per conversion.
+        let options = usvg::Options::default();
+        let resolvers = usvg::Resolvers {
+            image_href: usvg::ImageHrefResolver {
+                resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+                resolve_string: Box::new(|_, _, _| None),
+            },
+            font: system_fonts(),
+        };
+        let tree = match usvg::Tree::from_data(data, &options, &resolvers) {
+            Ok(tree) => tree,
+            Err(_) => return JPDFIUM_ERR_GENERIC,
+        };
+        let size = tree.size();
+        let (natural_w, natural_h) = (size.width(), size.height());
+        if !(natural_w.is_finite() && natural_h.is_finite()) || natural_w <= 0.0 || natural_h <= 0.0
+        {
+            return JPDFIUM_ERR_GENERIC;
+        }
+        let (target_w, target_h, scale) = if width > 0 && height > 0 {
+            let scale = (width as f32 / natural_w).min(height as f32 / natural_h);
+            (
+                (natural_w * scale).round().max(1.0) as u32,
+                (natural_h * scale).round().max(1.0) as u32,
+                scale,
+            )
+        } else {
+            (
+                natural_w.round().max(1.0) as u32,
+                natural_h.round().max(1.0) as u32,
+                1.0,
+            )
+        };
+
+        // Untrusted input sets the output size: cap the dimensions and the total
+        // pixels before any allocation so a crafted SVG cannot OOM the JVM.
+        // 16384^2 = 268M pixels, the same 1 GiB RGBA bound the bridge renders use.
+        const MAX_DIM: u32 = 16384;
+        const MAX_PIXELS: u64 = 16384 * 16384;
+        if target_w == 0 || target_h == 0 || target_w > MAX_DIM || target_h > MAX_DIM {
+            return JPDFIUM_ERR_GENERIC;
+        }
+        if (target_w as u64) * (target_h as u64) > MAX_PIXELS {
+            return JPDFIUM_ERR_GENERIC;
+        }
+
+        // Render straight into a malloc'd buffer: PixmapMut borrows the exact
+        // memory the caller will free with jpdfium_rust_free, so there is no
+        // intermediate Vec and no second copy. Zero it first (PixmapMut over
+        // uninitialised memory would be UB).
+        struct MallocGuard(*mut u8);
+        impl Drop for MallocGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        libc::free(self.0 as *mut libc::c_void);
+                    }
+                }
+            }
+        }
+        let byte_len = (target_w as usize) * (target_h as usize) * 4;
+        let ptr = libc::malloc(byte_len) as *mut u8;
+        if ptr.is_null() {
+            return JPDFIUM_ERR_ALLOC;
+        }
+        let guard = MallocGuard(ptr);
+        std::ptr::write_bytes(ptr, 0, byte_len);
+        let buf = slice::from_raw_parts_mut(ptr, byte_len);
+        let mut pixmap = match tiny_skia::PixmapMut::from_bytes(buf, target_w, target_h) {
+            Some(pixmap) => pixmap,
+            None => return JPDFIUM_ERR_GENERIC,
+        };
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap,
+        );
+        // End the mutable borrow of `buf` before touching it again.
+        let _ = pixmap;
+
+        // tiny-skia stores premultiplied RGBA; the JVM and libvips want straight.
+        for px in buf.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            if a != 0 && a != 255 {
+                px[0] = ((px[0] as u32 * 255 + a / 2) / a) as u8;
+                px[1] = ((px[1] as u32 * 255 + a / 2) / a) as u8;
+                px[2] = ((px[2] as u32 * 255 + a / 2) / a) as u8;
+            }
+        }
+
+        std::mem::forget(guard);
+        *out_ptr = ptr;
+        *out_len = byte_len as i64;
+        if !out_w.is_null() {
+            *out_w = target_w as i32;
+        }
+        if !out_h.is_null() {
+            *out_h = target_h as i32;
+        }
+        JPDFIUM_OK
+    }));
+    result.unwrap_or(JPDFIUM_ERR_GENERIC)
 }
 
 /// Free a buffer previously allocated by any jpdfium_rust_* function.
@@ -1054,7 +1127,11 @@ unsafe fn encode_jbig2(
         return JPDFIUM_ERR_INVALID;
     }
     let packed = slice::from_raw_parts(pixels, needed);
-    let mut raster = Vec::with_capacity(width as usize * height as usize);
+    let total_px = (width as usize) * (height as usize);
+    let mut raster = Vec::new();
+    if raster.try_reserve_exact(total_px).is_err() {
+        return JPDFIUM_ERR_ALLOC;
+    }
     for y in 0..height as usize {
         let row = &packed[y * row_bytes..(y + 1) * row_bytes];
         for x in 0..width as usize {
@@ -1081,15 +1158,17 @@ unsafe fn encode_jbig2(
     *page_out = page_ptr;
     *page_len = encoded.page_data.len() as i64;
     if let Some(globals) = encoded.global_data {
-        let globals_ptr = malloc_copy(&globals);
-        if globals_ptr.is_null() {
-            libc::free(page_ptr as *mut libc::c_void);
-            *page_out = std::ptr::null_mut();
-            *page_len = 0;
-            return JPDFIUM_ERR_ALLOC;
+        if !globals.is_empty() {
+            let globals_ptr = malloc_copy(&globals);
+            if globals_ptr.is_null() {
+                libc::free(page_ptr as *mut libc::c_void);
+                *page_out = std::ptr::null_mut();
+                *page_len = 0;
+                return JPDFIUM_ERR_ALLOC;
+            }
+            *globals_out = globals_ptr;
+            *globals_len = globals.len() as i64;
         }
-        *globals_out = globals_ptr;
-        *globals_len = globals.len() as i64;
     }
     JPDFIUM_OK
 }
@@ -1228,13 +1307,21 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape(
     utf8_text: *const c_char,
     font_size: f32,
 ) -> *mut c_char {
-    let result = unsafe {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         with_shaped_utf8(font_data, font_len, utf8_text, font_size, |buffer| {
             let infos = buffer.glyph_infos();
             let positions = buffer.glyph_positions();
             // One preallocated string avoids a temporary allocation per
             // glyph; this was ~15-20% of the Latin shaping call.
-            let mut json = String::with_capacity(infos.len() * 64 + 2);
+            let mut json = String::new();
+            let est = infos
+                .len()
+                .saturating_mul(64)
+                .saturating_add(2)
+                .min(64 * 1024 * 1024);
+            if json.try_reserve_exact(est).is_err() {
+                return std::ptr::null_mut();
+            }
             json.push('[');
             for (i, (info, pos)) in infos.iter().zip(positions).enumerate() {
                 if i > 0 {
@@ -1254,10 +1341,10 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape(
             json.push(']');
             malloc_cstring(&json)
         })
-    };
+    }));
     match result {
-        Ok(ptr) => ptr,
-        Err(_) => std::ptr::null_mut(),
+        Ok(Ok(ptr)) => ptr,
+        _ => std::ptr::null_mut(),
     }
 }
 
@@ -1298,12 +1385,15 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
         *count = 0;
     }
 
-    let result = unsafe {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         with_shaped_utf8(font_data, font_len, utf8_text, font_size, |buffer| {
             pack_shaped_glyphs(buffer, out, count)
         })
-    };
-    result.unwrap_or_else(|code| code)
+    }));
+    match result {
+        Ok(Ok(code)) | Ok(Err(code)) => code,
+        Err(_) => JPDFIUM_ERR_NATIVE,
+    }
 }
 
 /// Copy a shaped buffer into a libc allocation for the packed FFI.
@@ -1373,6 +1463,7 @@ pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
 ) -> i32 {
     if font_data.is_null()
         || font_len <= 0
+        || font_len as u64 > isize::MAX as u64
         || codepoints.is_null()
         || count <= 0
         || out.is_null()
@@ -1380,47 +1471,50 @@ pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
     {
         return JPDFIUM_ERR_INVALID;
     }
-    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
-    let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
-    let Some(font) = HarfFont::new(data, 0) else {
-        return JPDFIUM_ERR_INVALID;
-    };
-    if read_fonts::FontRef::from_index(data, 0)
-        .ok()
-        .and_then(|parsed| parsed.maxp().ok().map(|maxp| maxp.num_glyphs()))
-        .is_none_or(|glyphs| glyphs == 0)
-    {
-        return JPDFIUM_ERR_INVALID;
-    }
-    let shaper = HarfShaperFont::new(&font);
-
-    SHAPE_BUFFER.with(|cell| {
-        let Ok(mut buffer) = cell.try_borrow_mut() else {
-            return JPDFIUM_ERR_NATIVE;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+        let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
+        let Some(font) = HarfFont::new(data, 0) else {
+            return JPDFIUM_ERR_INVALID;
         };
-        buffer.clear();
-        buffer.set_direction(harfrust::Direction::LeftToRight);
-        buffer.set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
-        buffer.push_codepoints(cps);
-        buffer.set_language(shaping_language());
-        if checked_shape(
-            harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
-            &buffer,
-        )
-        .is_err()
+        if read_fonts::FontRef::from_index(data, 0)
+            .ok()
+            .and_then(|parsed| parsed.maxp().ok().map(|maxp| maxp.num_glyphs()))
+            .is_none_or(|glyphs| glyphs == 0)
         {
+            return JPDFIUM_ERR_INVALID;
+        }
+        let shaper = HarfShaperFont::new(&font);
+
+        SHAPE_BUFFER.with(|cell| {
+            let Ok(mut buffer) = cell.try_borrow_mut() else {
+                return JPDFIUM_ERR_NATIVE;
+            };
+            buffer.clear();
+            buffer.set_direction(harfrust::Direction::LeftToRight);
+            buffer.set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
+            buffer.push_codepoints(cps);
+            buffer.set_language(shaping_language());
+            if checked_shape(
+                harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
+                &buffer,
+            )
+            .is_err()
+            {
+                if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
+                    *buffer = HarfBuffer::new();
+                }
+                return JPDFIUM_ERR_NATIVE;
+            }
+            let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
+            fill_cluster_starts(cps.len(), buffer.glyph_infos(), slots);
             if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
                 *buffer = HarfBuffer::new();
             }
-            return JPDFIUM_ERR_NATIVE;
-        }
-        let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
-        fill_cluster_starts(cps.len(), buffer.glyph_infos(), slots);
-        if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
-            *buffer = HarfBuffer::new();
-        }
-        count
-    })
+            count
+        })
+    }));
+    result.unwrap_or(JPDFIUM_ERR_NATIVE)
 }
 
 /// Reset `slots` to identity and then extend each glyph's cluster over the
@@ -1482,34 +1576,44 @@ pub unsafe extern "C" fn jpdfium_rust_shape_session_create(
     font_data: *const u8,
     font_len: i64,
 ) -> *mut c_void {
-    if font_data.is_null() || font_len <= 0 {
+    if font_data.is_null() || font_len <= 0 || font_len as u64 > isize::MAX as u64 {
         return std::ptr::null_mut();
     }
-    // SAFETY: the caller guarantees the bytes outlive the session.
-    let data: &'static [u8] = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
-    let Some(font) = HarfFont::new(data, 0) else {
-        return std::ptr::null_mut();
-    };
-    let font = Box::new(font);
-    // SAFETY: `font` is boxed, so the reference targets an allocation that
-    // stays fixed until the session is destroyed.
-    let font_ref: &'static HarfFont = unsafe { &*(font.as_ref() as *const HarfFont) };
-    let shaper = HarfShaperFont::new(font_ref);
-    let language = shaping_language();
-    let plan = ShapePlan::new(
-        font_ref,
-        harfrust::Direction::LeftToRight,
-        None,
-        language.as_ref(),
-        &[],
-    );
-    let session = Box::new(ShapeSession {
-        buffer: ManuallyDrop::new(HarfBuffer::new()),
-        plan: ManuallyDrop::new(plan),
-        shaper: ManuallyDrop::new(shaper),
-        font: ManuallyDrop::new(font),
-    });
-    Box::into_raw(session) as *mut c_void
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees the bytes outlive the session.
+        let data: &'static [u8] = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+        if read_fonts::FontRef::from_index(data, 0)
+            .ok()
+            .and_then(|parsed| parsed.maxp().ok().map(|maxp| maxp.num_glyphs()))
+            .is_none_or(|glyphs| glyphs == 0)
+        {
+            return std::ptr::null_mut();
+        }
+        let Some(font) = HarfFont::new(data, 0) else {
+            return std::ptr::null_mut();
+        };
+        let font = Box::new(font);
+        // SAFETY: `font` is boxed, so the reference targets an allocation that
+        // stays fixed until the session is destroyed.
+        let font_ref: &'static HarfFont = unsafe { &*(font.as_ref() as *const HarfFont) };
+        let shaper = HarfShaperFont::new(font_ref);
+        let language = shaping_language();
+        let plan = ShapePlan::new(
+            font_ref,
+            harfrust::Direction::LeftToRight,
+            None,
+            language.as_ref(),
+            &[],
+        );
+        let session = Box::new(ShapeSession {
+            buffer: ManuallyDrop::new(HarfBuffer::new()),
+            plan: ManuallyDrop::new(plan),
+            shaper: ManuallyDrop::new(shaper),
+            font: ManuallyDrop::new(font),
+        });
+        Box::into_raw(session) as *mut c_void
+    }));
+    result.unwrap_or(std::ptr::null_mut())
 }
 
 /// Shape codepoints through a cached session. Same LTR/monotone-grapheme
@@ -1531,32 +1635,35 @@ pub unsafe extern "C" fn jpdfium_rust_shape_session_clusters(
     if session.is_null() || codepoints.is_null() || count <= 0 || out.is_null() || cap < count {
         return JPDFIUM_ERR_INVALID;
     }
-    // SAFETY: the caller passes a live session created by this module.
-    let session = unsafe { &mut *(session as *mut ShapeSession) };
-    let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
-    session.buffer.clear();
-    session
-        .buffer
-        .set_direction(harfrust::Direction::LeftToRight);
-    session
-        .buffer
-        .set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
-    session.buffer.push_codepoints(cps);
-    if checked_shape(
-        harfrust::shape(
-            &session.shaper,
-            &mut session.buffer,
-            ShapeOptions::new().plan(Some(&session.plan)),
-        ),
-        &session.buffer,
-    )
-    .is_err()
-    {
-        return JPDFIUM_ERR_NATIVE;
-    }
-    let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
-    fill_cluster_starts(cps.len(), session.buffer.glyph_infos(), slots);
-    count
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the caller passes a live session created by this module.
+        let session = unsafe { &mut *(session as *mut ShapeSession) };
+        let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
+        session.buffer.clear();
+        session
+            .buffer
+            .set_direction(harfrust::Direction::LeftToRight);
+        session
+            .buffer
+            .set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
+        session.buffer.push_codepoints(cps);
+        if checked_shape(
+            harfrust::shape(
+                &session.shaper,
+                &mut session.buffer,
+                ShapeOptions::new().plan(Some(&session.plan)),
+            ),
+            &session.buffer,
+        )
+        .is_err()
+        {
+            return JPDFIUM_ERR_NATIVE;
+        }
+        let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
+        fill_cluster_starts(cps.len(), session.buffer.glyph_infos(), slots);
+        count
+    }));
+    result.unwrap_or(JPDFIUM_ERR_NATIVE)
 }
 
 /// Destroy a session and release its plan, shaper, font and buffer.
@@ -1683,23 +1790,32 @@ pub unsafe extern "C" fn jpdfium_rust_font_subset(
     out_ptr: *mut *mut u8,
     out_len: *mut i64,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
+    unsafe {
+        *out_ptr = std::ptr::null_mut();
+        *out_len = 0;
+    }
     if font_data.is_null()
         || font_len <= 0
+        || font_len as u64 > isize::MAX as u64
         || codepoints.is_null()
         || count <= 0
-        || out_ptr.is_null()
-        || out_len.is_null()
     {
         return JPDFIUM_ERR_INVALID;
     }
-    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
-    let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
-    let mut flags = SubsetFlags::SUBSET_FLAGS_DEFAULT;
-    if retain_gids != 0 {
-        flags |= SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS;
-    }
-    let subset = subset_font_bytes(data, &[], cps, flags);
-    unsafe { write_subset(subset, out_ptr, out_len) }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+        let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
+        let mut flags = SubsetFlags::SUBSET_FLAGS_DEFAULT;
+        if retain_gids != 0 {
+            flags |= SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS;
+        }
+        let subset = subset_font_bytes(data, &[], cps, flags);
+        unsafe { write_subset(subset, out_ptr, out_len) }
+    }));
+    result.unwrap_or(JPDFIUM_ERR_NATIVE)
 }
 
 /// Subset a font to an explicit glyph set plus its Unicode mappings. Used by
@@ -1721,28 +1837,37 @@ pub unsafe extern "C" fn jpdfium_rust_font_subset_glyphs(
     out_ptr: *mut *mut u8,
     out_len: *mut i64,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
+    unsafe {
+        *out_ptr = std::ptr::null_mut();
+        *out_len = 0;
+    }
     if font_data.is_null()
         || font_len <= 0
+        || font_len as u64 > isize::MAX as u64
         || glyphs.is_null()
         || glyph_count <= 0
         || (unicode_count > 0 && unicodes.is_null())
-        || out_ptr.is_null()
-        || out_len.is_null()
     {
         return JPDFIUM_ERR_INVALID;
     }
-    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
-    let gids = unsafe { slice::from_raw_parts(glyphs, glyph_count as usize) };
-    let ucs = if unicode_count > 0 {
-        unsafe { slice::from_raw_parts(unicodes, unicode_count as usize) }
-    } else {
-        &[]
-    };
-    let flags = SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS
-        | SubsetFlags::SUBSET_FLAGS_GLYPH_NAMES
-        | SubsetFlags::SUBSET_FLAGS_NOTDEF_OUTLINE;
-    let subset = subset_font_bytes(data, gids, ucs, flags);
-    unsafe { write_subset(subset, out_ptr, out_len) }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+        let gids = unsafe { slice::from_raw_parts(glyphs, glyph_count as usize) };
+        let ucs = if unicode_count > 0 {
+            unsafe { slice::from_raw_parts(unicodes, unicode_count as usize) }
+        } else {
+            &[]
+        };
+        let flags = SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS
+            | SubsetFlags::SUBSET_FLAGS_GLYPH_NAMES
+            | SubsetFlags::SUBSET_FLAGS_NOTDEF_OUTLINE;
+        let subset = subset_font_bytes(data, gids, ucs, flags);
+        unsafe { write_subset(subset, out_ptr, out_len) }
+    }));
+    result.unwrap_or(JPDFIUM_ERR_NATIVE)
 }
 
 #[cfg(test)]
