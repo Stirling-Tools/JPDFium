@@ -16,7 +16,7 @@ libfuzzer-sys = "0.4"
 jpdfium-impl = { path = ".." }
 # Same lopdf configuration as jpdfium-impl; used by compress_pdf to bound
 # decoded stream sizes before the production pipeline expands them.
-lopdf = { version = "0.47.0", default-features = false }
+lopdf = { version = "0.48.0", default-features = false }
 
 [[bin]]
 name = "repair_lopdf"

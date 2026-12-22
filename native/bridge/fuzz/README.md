@@ -12,7 +12,7 @@ contract. Java Jazzer exercises the FFM and lifecycle layer separately.
 | `jpdfium_redact_fuzz` | region/word/pattern/glyph redaction, mark/commit Object Fission, REDACT annotations, XMP and `/Info` redaction |
 | `jpdfium_codec_fuzz` | raw image and JPEG2000 decoders |
 | `jpdfium_font_fuzz` | FreeType/HarfBuzz font programs and tables |
-| `jpdfium_stream_fuzz` | Brotli and ICC stream parsers |
+| `jpdfium_stream_fuzz` | Brotli, ICC, PCRE2, FlashText and ICU string parsers |
 | `jpdfium_filter_fuzz` | A85, ASCIIHex, RunLength, LZW, JBIG2, Flate and related PDF filters |
 
 Java Jazzer adds the FFM/lifecycle layer: `PdfFuzzTarget`, `PdfTextFuzzTarget`,

@@ -338,6 +338,10 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
         // that straddles the crop edge.
         const float kL = cL - margin, kB = cB - margin;
         const float kR = cR + margin, kT = cT + margin;
+        if (!std::isfinite(cL) || !std::isfinite(cB) || !std::isfinite(cR) || !std::isfinite(cT) ||
+            !std::isfinite(kL) || !std::isfinite(kB) || !std::isfinite(kR) || !std::isfinite(kT)) {
+            return JPDFIUM_ERR_INVALID;
+        }
         const FS_RECTF keepRect = makePageRect(kL, kB, kR, kT);
 
         const int fastObjCount = FPDFPage_CountObjects(pw->page);
@@ -406,6 +410,7 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
         // redacted. This is what keeps a half-out word (or a glyph whose origin
         // is outside but whose box reaches inside) intact.
         const int count = FPDFText_CountChars(tp.get());
+        if (count < 0) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
         std::vector<char> redactChar(static_cast<size_t>(count), 0);
         TextWords textWords;
         buildTextWords(tp.get(), textWords);
@@ -427,79 +432,152 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
         // fission/erase regions.
         std::vector<MarginBox> redactedBoxes;
         auto subtractWordBox = [](std::vector<MarginBox>& regions, float wl, float wb, float wr,
-                                  float wt) {
+                                  float wt) -> bool {
             std::vector<MarginBox> out;
-            out.reserve(regions.size() + 4);
+            out.reserve(std::min<size_t>(regions.size() + 4, 36));
             for (const MarginBox& r : regions) {
                 if (!rectsOverlap(r.l, r.b, r.r, r.t, wl, wb, wr, wt)) {
                     out.push_back(r);
-                    continue;
+                } else {
+                    if (wl > r.l) out.push_back({r.l, r.b, std::min(r.r, wl), r.t});
+                    if (wr < r.r) out.push_back({std::max(r.l, wr), r.b, r.r, r.t});
+                    const float midL = std::max(r.l, wl);
+                    const float midR = std::min(r.r, wr);
+                    if (wt < r.t) out.push_back({midL, std::max(r.b, wt), midR, r.t});
+                    if (wb > r.b) out.push_back({midL, r.b, midR, std::min(r.t, wb)});
                 }
-                if (wl > r.l) out.push_back({r.l, r.b, std::min(r.r, wl), r.t});
-                if (wr < r.r) out.push_back({std::max(r.l, wr), r.b, r.r, r.t});
-                const float midL = std::max(r.l, wl);
-                const float midR = std::min(r.r, wr);
-                if (wt < r.t) out.push_back({midL, std::max(r.b, wt), midR, r.t});
-                if (wb > r.b) out.push_back({midL, r.b, midR, std::min(r.t, wb)});
+                if (out.size() > 32) return false;
             }
             regions.swap(out);
+            return true;
         };
         bool unreliableBounds = false;
+        bool epdfSafe = true;
         std::vector<const TextWord*> straddlingWords;
+        std::vector<const TextWord*> retainedWords;
         for (const TextWord& word : words) {
-            if (!word.reliable) unreliableBounds = true;
-            if (rectsOverlap(word.l, word.b, word.r, word.t, kL, kB, kR, kT) &&
-                !isFullyContained(word.l, word.b, word.r, word.t, kL, kB, kR, kT)) {
-                straddlingWords.push_back(&word);
+            if (!word.reliable || !std::isfinite(word.l) || !std::isfinite(word.b) ||
+                !std::isfinite(word.r) || !std::isfinite(word.t)) {
+                unreliableBounds = true;
+                continue;
+            }
+            if (!fullyOutside(word.l, word.b, word.r, word.t, keepRect)) {
+                retainedWords.push_back(&word);
+                if (!isFullyContained(word.l, word.b, word.r, word.t, kL, kB, kR, kT)) {
+                    straddlingWords.push_back(&word);
+                }
             }
         }
-        for (const TextWord& word : words) {
-            if (!fullyOutside(word.l, word.b, word.r, word.t, keepRect)) continue;
-            if (!word.reliable) continue;
-            std::vector<MarginBox> wordRegions{{word.l, word.b, word.r, word.t}};
-            for (const TextWord* straddling : straddlingWords) {
-                if (!rectsOverlap(word.l, word.b, word.r, word.t, straddling->l, straddling->b,
-                                  straddling->r, straddling->t)) {
-                    continue;
-                }
-                subtractWordBox(wordRegions, straddling->l, straddling->b, straddling->r,
-                                straddling->t);
+        auto sortByLeftBuildMaxR = [](std::vector<const TextWord*>& list,
+                                      std::vector<float>& prefixMaxR) {
+            std::sort(list.begin(), list.end(),
+                      [](const TextWord* a, const TextWord* b) { return a->l < b->l; });
+            prefixMaxR.resize(list.size());
+            float maxR = -std::numeric_limits<float>::infinity();
+            for (size_t i = 0; i < list.size(); ++i) {
+                maxR = std::max(maxR, list[i]->r);
+                prefixMaxR[i] = maxR;
             }
-            for (const MarginBox& region : wordRegions) {
-                if (region.r > region.l && region.t > region.b) redactedBoxes.push_back(region);
+        };
+        std::vector<float> straddlingMaxR;
+        std::vector<float> retainedMaxR;
+        if (!unreliableBounds) {
+            sortByLeftBuildMaxR(straddlingWords, straddlingMaxR);
+            sortByLeftBuildMaxR(retainedWords, retainedMaxR);
+            constexpr size_t kMaxSubtractChecks = 65536;
+            size_t subtractChecks = 0;
+            for (const TextWord& word : words) {
+                if (!fullyOutside(word.l, word.b, word.r, word.t, keepRect)) continue;
+                std::vector<MarginBox> wordRegions{{word.l, word.b, word.r, word.t}};
+                auto upper =
+                    std::upper_bound(straddlingWords.begin(), straddlingWords.end(), word.r,
+                                     [](float wr, const TextWord* s) { return wr < s->l; });
+                for (size_t j = static_cast<size_t>(upper - straddlingWords.begin()); j > 0;) {
+                    --j;
+                    if (straddlingMaxR[j] < word.l) break;
+                    if (++subtractChecks > kMaxSubtractChecks) {
+                        epdfSafe = false;
+                        break;
+                    }
+                    const TextWord* straddling = straddlingWords[j];
+                    if (!rectsOverlap(word.l, word.b, word.r, word.t, straddling->l, straddling->b,
+                                      straddling->r, straddling->t)) {
+                        continue;
+                    }
+                    if (!subtractWordBox(wordRegions, straddling->l, straddling->b, straddling->r,
+                                         straddling->t)) {
+                        epdfSafe = false;
+                        break;
+                    }
+                }
+                if (!epdfSafe) break;
+                for (const MarginBox& region : wordRegions) {
+                    if (region.r > region.l && region.t > region.b) {
+                        redactedBoxes.push_back(region);
+                    }
+                }
             }
         }
 
-        std::sort(redactedBoxes.begin(), redactedBoxes.end(),
-                  [](const MarginBox& a, const MarginBox& b) {
-                      if (a.b != b.b) return a.b < b.b;
-                      return a.l < b.l;
-                  });
-        auto hitsRetained = [&](const MarginBox& box) {
-            for (const TextWord& word : words) {
-                if (fullyOutside(word.l, word.b, word.r, word.t, keepRect)) continue;
-                if (rectsOverlap(box.l, box.b, box.r, box.t, word.l, word.b, word.r, word.t)) {
-                    return true;
+        std::vector<MarginBox> epdfRegions;
+        if (epdfSafe && !unreliableBounds && !redactedBoxes.empty()) {
+            std::sort(redactedBoxes.begin(), redactedBoxes.end(),
+                      [](const MarginBox& a, const MarginBox& b) {
+                          if (a.b != b.b) return a.b < b.b;
+                          return a.l < b.l;
+                      });
+            constexpr size_t kMaxMergeChecks = 65536;
+            size_t mergeChecks = 0;
+            auto hitsRetained = [&](const MarginBox& box) -> bool {
+                auto upper =
+                    std::upper_bound(retainedWords.begin(), retainedWords.end(), box.r,
+                                     [](float br, const TextWord* w) { return br < w->l; });
+                for (size_t j = static_cast<size_t>(upper - retainedWords.begin()); j > 0;) {
+                    --j;
+                    if (retainedMaxR[j] < box.l) break;
+                    if (++mergeChecks > kMaxMergeChecks) return true;  // conservative: skip merge
+                    const TextWord* word = retainedWords[j];
+                    if (rectsOverlap(box.l, box.b, box.r, box.t, word->l, word->b, word->r,
+                                     word->t)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            epdfRegions.reserve(std::min<size_t>(redactedBoxes.size(), 513));
+            std::vector<size_t> active;
+            constexpr float kMergeGap = 6.0f;
+            for (const MarginBox& box : redactedBoxes) {
+                // Drop active regions whose top is already at or below box.b;
+                // because boxes arrive in non-decreasing b order, they can never
+                // overlap any subsequent box vertically.
+                size_t keep = 0;
+                for (size_t idx : active) {
+                    if (epdfRegions[idx].t > box.b) active[keep++] = idx;
+                }
+                active.resize(keep);
+
+                bool merged = false;
+                for (size_t idx : active) {
+                    MarginBox& region = epdfRegions[idx];
+                    if (std::min(region.t, box.t) - std::max(region.b, box.b) <= 0.0f) continue;
+                    if (box.l > region.r + kMergeGap || box.r < region.l - kMergeGap) continue;
+                    MarginBox candidate{std::min(region.l, box.l), std::min(region.b, box.b),
+                                        std::max(region.r, box.r), std::max(region.t, box.t)};
+                    if (hitsRetained(candidate)) continue;
+                    region = candidate;
+                    merged = true;
+                    break;
+                }
+                if (!merged) {
+                    if (epdfRegions.size() >= 512) {
+                        epdfSafe = false;
+                        break;
+                    }
+                    active.push_back(epdfRegions.size());
+                    epdfRegions.push_back(box);
                 }
             }
-            return false;
-        };
-        std::vector<MarginBox> epdfRegions;
-        epdfRegions.reserve(redactedBoxes.size());
-        constexpr float kMergeGap = 6.0f;
-        for (const MarginBox& box : redactedBoxes) {
-            bool merged = false;
-            for (MarginBox& region : epdfRegions) {
-                if (std::min(region.t, box.t) - std::max(region.b, box.b) <= 0.0f) continue;
-                if (box.l > region.r + kMergeGap || box.r < region.l - kMergeGap) continue;
-                MarginBox candidate{std::min(region.l, box.l), std::min(region.b, box.b),
-                                    std::max(region.r, box.r), std::max(region.t, box.t)};
-                if (hitsRetained(candidate)) continue;
-                region = candidate;
-                merged = true;
-                break;
-            }
-            if (!merged) epdfRegions.push_back(box);
         }
 
         std::vector<TextMatch> matches;
@@ -608,39 +686,66 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
         // EPDF handles text removal well; forms are left to the fission path
         // because their streams need write-back. Too many split regions is
         // worse than the fallback, so keep the region set bounded.
-        const bool epdfText =
-            !hasForms && !unreliableBounds && !epdfRegions.empty() && epdfRegions.size() <= 512;
+        const bool epdfText = epdfSafe && !hasForms && !unreliableBounds && !epdfRegions.empty() &&
+                              epdfRegions.size() <= 512 && pageSafeForEpdfRedact(pw->page);
 
-        // Apply EPDF redactions on the merged outside-word regions. This uses
-        // EmbedPDF's native in-place TJ kerning and glyph removal to eliminate
-        // text outside the crop without font reconstruction degradation.
-        // Non-text content is then handled by fission with skipTextObjects=true.
+        // Apply EPDF redactions in batches on the merged outside-word regions
+        // so each underlying image/content stream is rewritten once per batch
+        // rather than once per word box. Non-text content is then handled by
+        // fission with skipTextObjects=true.
         bool epdfOk = epdfText;
         bool epdfMutated = false;
         if (epdfOk) {
-            for (const MarginBox& mb : epdfRegions) {
-                if (mb.r <= mb.l || mb.t <= mb.b) continue;
-
-                FPDF_ANNOTATION annot = FPDFPage_CreateAnnot(pw->page, FPDF_ANNOT_REDACT);
-                if (!annot) {
+            constexpr size_t kRedactApplyChunk = 16;
+            std::vector<FPDF_ANNOTATION> annots;
+            annots.reserve(kRedactApplyChunk);
+            for (size_t chunkStart = 0; chunkStart < epdfRegions.size();
+                 chunkStart += kRedactApplyChunk) {
+                const size_t chunkEnd =
+                    std::min(epdfRegions.size(), chunkStart + kRedactApplyChunk);
+                const int before = FPDFPage_GetAnnotCount(pw->page);
+                annots.clear();
+                bool createOk = true;
+                for (size_t ri = chunkStart; ri < chunkEnd; ++ri) {
+                    const MarginBox& mb = epdfRegions[ri];
+                    if (mb.r <= mb.l || mb.t <= mb.b) continue;
+                    FPDF_ANNOTATION annot = FPDFPage_CreateAnnot(pw->page, FPDF_ANNOT_REDACT);
+                    if (!annot) {
+                        createOk = false;
+                        break;
+                    }
+                    FS_RECTF rect;
+                    rect.left = mb.l;
+                    rect.bottom = mb.b;
+                    rect.right = mb.r;
+                    rect.top = mb.t;
+                    FPDFAnnot_SetRect(annot, &rect);
+                    annots.push_back(annot);
+                }
+                if (!createOk) {
+                    for (FPDF_ANNOTATION annot : annots) FPDFPage_CloseAnnot(annot);
+                    const int after = FPDFPage_GetAnnotCount(pw->page);
+                    for (int idx = after - 1; idx >= before; --idx) {
+                        FPDFPage_RemoveAnnot(pw->page, idx);
+                    }
                     epdfOk = false;
                     break;
                 }
-                FS_RECTF rect;
-                rect.left = mb.l;
-                rect.bottom = mb.b;
-                rect.right = mb.r;
-                rect.top = mb.t;
-                FPDFAnnot_SetRect(annot, &rect);
-
+                if (annots.empty()) continue;
                 uint32_t rem = 0;
-                FPDF_BOOL ok = EPDFPage_ApplyRedactions(pw->page, &annot, 1, &rem);
+                FPDF_BOOL ok = EPDFPage_ApplyRedactions(pw->page, annots.data(),
+                                                        static_cast<int>(annots.size()), &rem);
+                for (FPDF_ANNOTATION annot : annots) FPDFPage_CloseAnnot(annot);
                 if (!ok) {
-                    int idx = FPDFPage_GetAnnotIndex(pw->page, annot);
-                    if (idx >= 0) FPDFPage_RemoveAnnot(pw->page, idx);
-                }
-                FPDFPage_CloseAnnot(annot);
-                if (!ok) {
+                    const int after = FPDFPage_GetAnnotCount(pw->page);
+                    if (chunkStart == 0 && after == before + static_cast<int>(annots.size())) {
+                        for (int idx = after - 1; idx >= before; --idx) {
+                            FPDFPage_RemoveAnnot(pw->page, idx);
+                        }
+                    }
+                    // Treat any failed apply as potentially mutating so the fallback
+                    // never reuses pre-EPDF text state.
+                    epdfMutated = true;
                     epdfOk = false;
                     break;
                 }
@@ -648,31 +753,52 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
             }
         }
 
+        auto markCropIncomplete = [&]() {
+            if (pw->core) {
+                pw->core->contentRedacted = true;
+                pw->core->strictCropMutatedFailedPages.insert(pw->pageIndex);
+            }
+        };
+
         if (!epdfOk && epdfMutated) {
-            // tp and matches describe the pre-EPDF page; page is partially mutated so never reuse
-            // them.
+            // tp and matches describe the pre-EPDF page; page may be partially mutated so never
+            // reuse them and block saves via strictCropMutatedFailedPages.
+            markCropIncomplete();
             return JPDFIUM_ERR_REDACT_INCOMPLETE;
         }
 
         if (epdfOk) {
             if (marginCount > 0 && pw->core) pw->core->contentRedacted = true;
-            FPDFPage_GenerateContent(pw->page);
+            if (!FPDFPage_GenerateContent(pw->page)) {
+                markCropIncomplete();
+                return JPDFIUM_ERR_NATIVE;
+            }
             // Refresh text page handle after EPDF content mutation; reset() closes the old one.
             tp.reset(FPDFText_LoadPage(pw->page));
-            if (!tp) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
+            if (!tp) {
+                markCropIncomplete();
+                return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
+            }
 
             // Run fission with skipTextObjects = true to handle non-text objects
             // (pixel-erasing images outside crop, clipping path vectors)
             int32_t rc =
                 objectFissionRedact(pw->doc, pw->page, tp.get(), matches, 0xFFFFFFFF, pw->core,
                                     pw->pageIndex, nullptr, &keepRect, /*skipTextObjects=*/true);
-            if (rc != JPDFIUM_OK) return rc;
+            if (rc != JPDFIUM_OK) {
+                markCropIncomplete();
+                return rc;
+            }
         } else {
             // Fallback: full Object Fission if EPDF redactions were not available
-            int32_t rc =
-                objectFissionRedact(pw->doc, pw->page, tp.get(), matches, 0xFFFFFFFF, pw->core,
-                                    pw->pageIndex, nullptr, &keepRect, /*skipTextObjects=*/false);
-            if (rc != JPDFIUM_OK) return rc;
+            bool refusedUnmodified = false;
+            int32_t rc = objectFissionRedact(pw->doc, pw->page, tp.get(), matches, 0xFFFFFFFF,
+                                             pw->core, pw->pageIndex, nullptr, &keepRect,
+                                             /*skipTextObjects=*/false, &refusedUnmodified);
+            if (rc != JPDFIUM_OK) {
+                if (!refusedUnmodified) markCropIncomplete();
+                return rc;
+            }
         }
 
         // Audit that nothing content-bearing remains fully outside the keep region.

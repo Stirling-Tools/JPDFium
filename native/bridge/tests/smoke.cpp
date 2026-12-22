@@ -275,6 +275,160 @@ void runBoundaryChecks() {
 
     // Null handles must be rejected.
     CHECK(jpdfium_doc_page_count(0, nullptr) != JPDFIUM_OK, "doc_page_count null args");
+
+    // Null output pointers must also be rejected on a valid document, leaving it usable.
+    int64_t validDoc = 0;
+    CHECK(jpdfium_doc_open_bytes(reinterpret_cast<const uint8_t*>(kMinimalPdf),
+                                 static_cast<int64_t>(sizeof(kMinimalPdf) - 1),
+                                 &validDoc) == JPDFIUM_OK &&
+              validDoc != 0,
+          "null-out valid doc open");
+    if (validDoc) {
+        CHECK(jpdfium_doc_page_count(validDoc, nullptr) == JPDFIUM_ERR_INVALID,
+              "doc_page_count null count");
+        CHECK(jpdfium_page_open(validDoc, 0, nullptr) == JPDFIUM_ERR_INVALID,
+              "page_open null handle");
+        uint8_t* savedBytes = nullptr;
+        int64_t savedLen = 0;
+        CHECK(jpdfium_doc_save_bytes(validDoc, nullptr, &savedLen) == JPDFIUM_ERR_INVALID,
+              "doc_save_bytes null data");
+        CHECK(jpdfium_doc_save_bytes(validDoc, &savedBytes, nullptr) == JPDFIUM_ERR_INVALID,
+              "doc_save_bytes null len");
+        CHECK(jpdfium_doc_save_incremental(validDoc, nullptr, &savedLen) == JPDFIUM_ERR_INVALID,
+              "doc_save_incremental null data");
+        CHECK(jpdfium_doc_save_incremental(validDoc, &savedBytes, nullptr) == JPDFIUM_ERR_INVALID,
+              "doc_save_incremental null len");
+        int32_t count = 0;
+        CHECK(jpdfium_doc_page_count(validDoc, &count) == JPDFIUM_OK && count == 1,
+              "doc_page_count still succeeds");
+        int64_t validPage = 0;
+        CHECK(jpdfium_page_open(validDoc, 0, &validPage) == JPDFIUM_OK && validPage != 0,
+              "page_open still succeeds");
+        if (validPage) jpdfium_page_close(validPage);
+        jpdfium_doc_close(validDoc);
+    }
+}
+
+void runRawRgbaGuardChecks() {
+    int64_t doc = 0;
+    CHECK(jpdfium_doc_open_bytes(reinterpret_cast<const uint8_t*>(kMinimalPdf),
+                                 static_cast<int64_t>(sizeof(kMinimalPdf) - 1), &doc) == JPDFIUM_OK,
+          "raw rgba open doc");
+    if (!doc) return;
+
+    // 1x1 RGBA payload: little-endian width=1, height=1, plus 4 pixel bytes.
+    const uint8_t rgba1x1[12] = {1, 0, 0, 0, 1, 0, 0, 0, 255, 0, 0, 255};
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, sizeof(rgba1x1), 100.0f, 100.0f, 0.0f, 0, 3,
+                                     -1) == JPDFIUM_OK,
+          "raw rgba 1x1 valid");
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, 11, 100.0f, 100.0f, 0.0f, 0, 3, -1) ==
+              JPDFIUM_ERR_INVALID,
+          "raw rgba truncated 11 bytes");
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, sizeof(rgba1x1), 100.0f, 100.0f, NAN, 0, 3,
+                                     -1) == JPDFIUM_ERR_INVALID,
+          "raw rgba NaN margin");
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, sizeof(rgba1x1), NAN, 100.0f, 0.0f, 0, 3, -1) ==
+              JPDFIUM_ERR_INVALID,
+          "raw rgba NaN page width");
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, sizeof(rgba1x1), 100.0f, NAN, 0.0f, 0, 3, -1) ==
+              JPDFIUM_ERR_INVALID,
+          "raw rgba NaN page height");
+
+    jpdfium_doc_close(doc);
+}
+
+void runFlashTextBudgetChecks() {
+    constexpr size_t kMaxBytes = size_t{64} * size_t{1024} * size_t{1024};
+    // "[" + {"start":0,"end":1,"keyword":"a","label":"<L>"} + "]" = 46 + L
+    constexpr size_t kExactLabelLen = kMaxBytes - 46u;
+    int64_t ft = 0;
+    CHECK(jpdfium_flashtext_create(&ft) == JPDFIUM_OK && ft != 0, "flashtext create");
+    if (!ft) return;
+    std::string exactLabel(kExactLabelLen, 'x');
+    CHECK(jpdfium_flashtext_add_keyword(ft, "a", exactLabel.c_str()) == JPDFIUM_OK,
+          "flashtext add exact label");
+    char* out = nullptr;
+    CHECK(jpdfium_flashtext_find(ft, "a", &out) == JPDFIUM_OK && out != nullptr &&
+              std::strlen(out) == kMaxBytes,
+          "flashtext exact 64 MiB allowed");
+    jpdfium_free_string(out);
+
+    std::string overLabel(kExactLabelLen + 1u, 'x');
+    CHECK(jpdfium_flashtext_add_keyword(ft, "a", overLabel.c_str()) == JPDFIUM_OK,
+          "flashtext add over label");
+    char* overOut = nullptr;
+    CHECK(jpdfium_flashtext_find(ft, "a", &overOut) == JPDFIUM_ERR_TOO_LARGE && overOut == nullptr,
+          "flashtext 64 MiB + 1 rejected");
+    jpdfium_flashtext_free(ft);
+}
+
+std::vector<uint8_t> makeExcessiveDashPdf() {
+    std::string objs[6];
+    objs[1] = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+    objs[2] = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+    objs[3] =
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n";
+    objs[4] = "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n";
+    std::string stream =
+        "q 61 w [0.5 1] 0 d 0 700 m 70000 700 l S Q\n"
+        "BT /F1 14 Tf 100 700 Td (secret keep) Tj ET\n";
+    char lenBuf[64];
+    std::snprintf(lenBuf, sizeof(lenBuf), "%zu", stream.size());
+    objs[5] = "5 0 obj\n<< /Length " + std::string(lenBuf) + " >>\nstream\n" + stream +
+              "endstream\nendobj\n";
+
+    std::string body = "%PDF-1.4\n";
+    size_t offsets[6] = {};
+    for (int i = 1; i <= 5; ++i) {
+        offsets[i] = body.size();
+        body += objs[i];
+    }
+    std::string xref = "xref\n0 6\n0000000000 65535 f \n";
+    char line[128];
+    for (int i = 1; i <= 5; ++i) {
+        std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offsets[i]);
+        xref += line;
+    }
+    size_t xrefOff = body.size();
+    body += xref;
+    char tail[128];
+    std::snprintf(tail, sizeof(tail), "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%EOF\n",
+                  xrefOff);
+    body += tail;
+    return std::vector<uint8_t>(body.begin(), body.end());
+}
+
+void runExcessiveDashRedactChecks() {
+    std::vector<uint8_t> pdf = makeExcessiveDashPdf();
+    int64_t doc = 0;
+    CHECK(
+        jpdfium_doc_open_bytes(pdf.data(), static_cast<int64_t>(pdf.size()), &doc) == JPDFIUM_OK &&
+            doc != 0,
+        "dash redact open");
+    if (!doc) return;
+    int64_t page = 0;
+    CHECK(jpdfium_page_open(doc, 0, &page) == JPDFIUM_OK && page != 0, "dash redact page open");
+    if (page) {
+        const char* words[] = {"secret"};
+        int32_t matchCount = 0;
+        CHECK(jpdfium_redact_words_ex(page, words, 1, 0xFF000000u, 0.0f, 0, 0, 1, 0, &matchCount) ==
+                  JPDFIUM_OK,
+              "dash redact ok");
+        CHECK(matchCount == 1, "dash redact match count");
+        char* hits = nullptr;
+        CHECK(jpdfium_text_find(page, "secret", &hits) == JPDFIUM_OK && hits != nullptr &&
+                  std::strcmp(hits, "[]") == 0,
+              "dash redact removes secret");
+        jpdfium_free_string(hits);
+        char* kept = nullptr;
+        CHECK(jpdfium_text_find(page, "keep", &kept) == JPDFIUM_OK && kept != nullptr &&
+                  std::strcmp(kept, "[]") != 0,
+              "dash redact preserves keep");
+        jpdfium_free_string(kept);
+        jpdfium_page_close(page);
+    }
+    jpdfium_doc_close(doc);
 }
 
 }  // namespace
@@ -287,6 +441,9 @@ int main() {
     if (isRealBridge()) {
         std::puts("native_smoke: real bridge detected, running boundary checks too");
         runBoundaryChecks();
+        runRawRgbaGuardChecks();
+        runFlashTextBudgetChecks();
+        runExcessiveDashRedactChecks();
     } else {
         std::puts("native_smoke: stub bridge detected");
     }
