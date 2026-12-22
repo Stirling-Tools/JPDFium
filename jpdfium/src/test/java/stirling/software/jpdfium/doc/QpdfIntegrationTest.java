@@ -259,6 +259,25 @@ class QpdfIntegrationTest {
     }
 
     @Test
+    void testMergeAndExtractWriteEolBeforeEndstream() {
+        assumeTrue(QpdfLib.isSupported(), "native qpdf unavailable");
+        assumeTrue(NativeRuntime.isFull(), "needs real native qpdf");
+        byte[] input = pdfWithFlushEndstream();
+        byte[] merged = QpdfLib.merge(List.of(input, input));
+        assertNotNull(merged);
+        assertEquals(
+                0,
+                bareEndstreamCount(merged),
+                "merge must write an EOL before every endstream");
+        byte[] extracted = QpdfLib.extractPages(input, new int[]{0});
+        assertNotNull(extracted);
+        assertEquals(
+                0,
+                bareEndstreamCount(extracted),
+                "extract must write an EOL before every endstream");
+    }
+
+    @Test
     void testStreamOptimizerWritesEolBeforeEndstream(@TempDir Path tempDir) throws Exception {
         assumeTrue(PdfStreamOptimizer.isSupported(), "native qpdf optimize unavailable");
         assumeTrue(NativeRuntime.isFull(), "needs real native qpdf");
