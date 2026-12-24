@@ -8,6 +8,7 @@ import stirling.software.jpdfium.PdfSplit;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.panama.QpdfLib;
 import stirling.software.jpdfium.transform.PdfPageGeometry;
 
 /**
@@ -30,6 +31,7 @@ public final class PdfStructureFuzzTarget {
 
         try (PdfDocument document = PdfDocument.open(data)) {
             int pages = document.pageCount();
+            boolean cropped = false;
             if (pages > 0) {
                 try (PdfPage page = document.page(0)) {
                     PageSize size = page.size();
@@ -42,6 +44,7 @@ public final class PdfStructureFuzzTarget {
                                 document,
                                 0,
                                 new Rect(insetX, insetY, width - 2 * insetX, height - 2 * insetY));
+                        cropped = true;
                     }
                 }
             }
@@ -79,12 +82,11 @@ public final class PdfStructureFuzzTarget {
 
             byte[] saved = document.saveBytes();
             try (PdfDocument reopened = PdfEditFuzzTarget.reopen(saved, "saved bytes after structure edit")) {
-                // PDFium may canonicalize a malformed/duplicate page tree on
-                // save. The fuzz contract is a valid, non-empty output when
-                // the input had pages; exact preservation is asserted for
-                // the merged branch above. Inputs PDFium opens leniently
-                // with no pages at all legitimately save as empty documents.
-                if (pages > 0 && reopened.pageCount() <= 0) {
+                // Only allow zero-page output after cropping when the input
+                // itself failed clean qpdf inspection (damaged tree recovery);
+                // well-formed inputs must retain at least one page.
+                boolean sourceClean = isCleanSource(data);
+                if (pages > 0 && (!cropped || sourceClean) && reopened.pageCount() <= 0) {
                     throw new IllegalStateException("saved output reopened with no pages");
                 }
             }
@@ -92,6 +94,21 @@ public final class PdfStructureFuzzTarget {
             // Malformed input and invalid documents take this path.
         } finally {
             FuzzResources.assertNoLeak();
+        }
+    }
+
+    private static boolean isCleanSource(byte[] data) {
+        if (!QpdfLib.isSupported()) {
+            return true;
+        }
+        try {
+            String json = QpdfLib.inspect(data);
+            return json != null
+                    && json.contains("\"status\":\"ok\"")
+                    && json.contains("\"page_tree_valid\":true")
+                    && json.contains("\"warning_count\":0");
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 

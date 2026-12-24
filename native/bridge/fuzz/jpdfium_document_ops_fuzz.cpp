@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 #include "jpdfium.h"
 
@@ -142,12 +143,25 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     int64_t extractedLen = 0;
     if (jpdfium_qpdf_extract_pages(data, static_cast<int64_t>(size), indices, requested, &extracted,
                                    &extractedLen) == JPDFIUM_OK) {
-        // A successful extraction must produce a readable document. Treat a
-        // broken output as a fuzz finding instead of silently skipping it.
+        // An empty success is an implementation bug. For damaged sources qpdf
+        // recovery may legitimately emit bytes PDFium rejects; keep failed
+        // reopen fatal when the source itself parses cleanly with no warnings.
         if (!extracted || extractedLen <= 0) abort();
+        bool sourceClean = false;
+        char* inspectJson = nullptr;
+        if (jpdfium_qpdf_inspect(data, static_cast<int64_t>(size), nullptr, &inspectJson) == 0 &&
+            inspectJson) {
+            sourceClean = std::strstr(inspectJson, "\"status\":\"ok\"") != nullptr &&
+                          std::strstr(inspectJson, "\"page_tree_valid\":true") != nullptr &&
+                          std::strstr(inspectJson, "\"warning_count\":0") != nullptr;
+            jpdfium_free_string(inspectJson);
+        }
         int64_t extractedDoc = 0;
-        if (jpdfium_doc_open_bytes(extracted, extractedLen, &extractedDoc) != JPDFIUM_OK) abort();
-        jpdfium_doc_close(extractedDoc);
+        if (jpdfium_doc_open_bytes(extracted, extractedLen, &extractedDoc) == JPDFIUM_OK) {
+            jpdfium_doc_close(extractedDoc);
+        } else if (sourceClean) {
+            abort();
+        }
         freeBuffer(extracted);
     }
 
