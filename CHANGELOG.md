@@ -130,6 +130,11 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- Native jars compress payloads with a 1 MiB XZ dictionary instead of 32 MiB.
+  Extraction allocates one dictionary-sized `byte[]` per stream, so this drops
+  the per-entry heap allocation from 32 MiB to 1 MiB. Recompressing the
+  linux-arm64 native libraries with the same options grew the compressed payload
+  by about 0.07 MiB.
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
