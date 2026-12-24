@@ -227,6 +227,10 @@ publishing workflows, not library releases, so they are not listed here.
   loader, so request threads whose context loader cannot see the application
   jars no longer cache a missing codec permanently while context-supplied
   providers keep their precedence.
+- Single-frame image reads enforce `jpdfium.image.max_frames` on the active
+  codec path. `VipsDecoder` checks `n-pages` before decoding the first frame,
+  and `ImageCodecs` reports the limit through the same `IOException` contract
+  as the ImageIO path even when no ImageIO reader recognizes the format.
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
   ended, the rounding error from rewriting the text could make the audit count

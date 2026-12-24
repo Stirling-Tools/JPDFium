@@ -102,6 +102,8 @@ public final class ImageCodecs {
                 if (frames != null && !frames.isEmpty()) {
                     return frames;
                 }
+            } catch (ImageLimitExceededException limit) {
+                throw new ImageLimitException(limit.getMessage());
             } catch (IOException | RuntimeException ignored) {
                 // Unsupported by the codec: fall through to ImageIO.
             }
@@ -144,6 +146,8 @@ public final class ImageCodecs {
                 if (frames != null && !frames.isEmpty()) {
                     return frames;
                 }
+            } catch (ImageLimitExceededException limit) {
+                throw new ImageLimitException(limit.getMessage());
             } catch (IOException | RuntimeException ignored) {
                 // fall through
             }
@@ -164,7 +168,6 @@ public final class ImageCodecs {
             // fall through
         }
 
-        checkFirstImageDimensions(data);
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image data");
@@ -182,15 +185,17 @@ public final class ImageCodecs {
 
     /** Decode in-memory image bytes to a single frame (codec first, ImageIO fallback). */
     public static byte[] decodeFrame(byte[] data) throws IOException {
+        checkFirstImageDimensions(data);
         ImageCodec codec = Holder.CODEC;
         if (codec != null) {
             try {
                 return codec.decodeFrame(data);
+            } catch (ImageLimitExceededException limit) {
+                throw new ImageLimitException(limit.getMessage());
             } catch (IOException | RuntimeException ignored) {
                 // Unsupported by the codec: fall through to ImageIO.
             }
         }
-        checkFirstImageDimensions(data);
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image data");
