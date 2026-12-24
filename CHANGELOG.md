@@ -288,6 +288,12 @@ publishing workflows, not library releases, so they are not listed here.
   references promptly, and `RenderOptions` copies padded rows directly into
   the owned native arena.
 
+- Image codec discovery no longer depends solely on the thread context class
+  loader. `ImageCodecs` searches the context loader first, then its own class
+  loader, so request threads whose context loader cannot see the application
+  jars no longer cache a missing codec permanently while context-supplied
+  providers keep their precedence.
+
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
   ended, the rounding error from rewriting the text could make the audit count
