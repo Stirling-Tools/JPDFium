@@ -38,7 +38,7 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 # Pure-Rust mozjpeg port: trellis quantization and deringing give ~15-20%
 # smaller baseline JPEGs than jpeg-encoder at the same quality setting.
-mozjpeg-rs = "0.9.2"
+mozjpeg-rs = "0.10.0"
 # CCITT Group 4 encoder for bilevel images (MIT).
 fax = "0.3"
 # Pure-Rust JBIG2 encoder with PDF fragment support (MIT/Apache-2.0).
