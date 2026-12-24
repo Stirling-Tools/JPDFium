@@ -102,6 +102,8 @@ public final class ImageCodecs {
                 if (frames != null && !frames.isEmpty()) {
                     return frames;
                 }
+            } catch (ImageLimitExceededException limit) {
+                throw new ImageLimitException(limit.getMessage());
             } catch (IOException | RuntimeException ignored) {
                 // Unsupported by the codec: fall through to ImageIO.
             }
@@ -136,7 +138,7 @@ public final class ImageCodecs {
         if (data == null || data.length == 0) {
             throw new IllegalArgumentException("data must not be null or empty");
         }
-        checkFirstImageDimensions(data);
+        checkFirstImageDimensions(data, true);
         ImageCodec codec = Holder.CODEC;
         if (codec != null) {
             try {
@@ -144,6 +146,8 @@ public final class ImageCodecs {
                 if (frames != null && !frames.isEmpty()) {
                     return frames;
                 }
+            } catch (ImageLimitExceededException limit) {
+                throw new ImageLimitException(limit.getMessage());
             } catch (IOException | RuntimeException ignored) {
                 // fall through
             }
@@ -164,7 +168,6 @@ public final class ImageCodecs {
             // fall through
         }
 
-        checkFirstImageDimensions(data);
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image data");
@@ -182,15 +185,17 @@ public final class ImageCodecs {
 
     /** Decode in-memory image bytes to a single frame (codec first, ImageIO fallback). */
     public static byte[] decodeFrame(byte[] data) throws IOException {
+        checkFirstImageDimensions(data, false);
         ImageCodec codec = Holder.CODEC;
         if (codec != null) {
             try {
                 return codec.decodeFrame(data);
+            } catch (ImageLimitExceededException limit) {
+                throw new ImageLimitException(limit.getMessage());
             } catch (IOException | RuntimeException ignored) {
                 // Unsupported by the codec: fall through to ImageIO.
             }
         }
-        checkFirstImageDimensions(data);
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image data");
@@ -209,7 +214,8 @@ public final class ImageCodecs {
      * still uses the codec or ImageIO.read so its multi-reader behavior is
      * preserved.
      */
-    private static void checkFirstImageDimensions(byte[] data) throws IOException {
+    private static void checkFirstImageDimensions(byte[] data, boolean checkAllFrames)
+            throws IOException {
         if (!limitsActive()) {
             return;
         }
@@ -227,9 +233,13 @@ public final class ImageCodecs {
                 // mode would throw and silently skip the frame-count guard.
                 reader.setInput(iis, false, true);
                 checkImageDimensions(reader, 0);
-                int count = MAX_FRAMES > 0 ? checkedFrameCount(reader) : 1;
-                for (int i = 1; i < count; i++) {
-                    checkImageDimensions(reader, i);
+                if (MAX_FRAMES > 0 || checkAllFrames) {
+                    int count = MAX_FRAMES > 0 ? checkedFrameCount(reader) : reader.getNumImages(true);
+                    if (checkAllFrames) {
+                        for (int i = 1; i < count; i++) {
+                            checkImageDimensions(reader, i);
+                        }
+                    }
                 }
             } finally {
                 reader.dispose();
