@@ -2,11 +2,11 @@
 name = "jpdfium-impl"
 version = "0.1.0"
 edition = "2021"
-# `mozjpeg-rs` 0.9 requires Rust >= 1.89 (and `jbig2enc-rust` 0.6 uses edition
-# 2024), so the workspace toolchain floor is 1.89. Pinned here so an older
+# `mozjpeg-rs` 0.10 requires Rust >= 1.90 (and `jbig2enc-rust` 0.6 uses edition
+# 2024), so the workspace toolchain floor is 1.90. Pinned here so an older
 # toolchain fails with a clear message instead of a confusing dependency error.
 # Build scripts stay offline-friendly: nothing is fetched at build time.
-rust-version = "1.89"
+rust-version = "1.90"
 
 [lib]
 name = "jpdfium_rust"
@@ -38,7 +38,7 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 # Pure-Rust mozjpeg port: trellis quantization and deringing give ~15-20%
 # smaller baseline JPEGs than jpeg-encoder at the same quality setting.
-mozjpeg-rs = "0.9.2"
+mozjpeg-rs = "0.10.0"
 # CCITT Group 4 encoder for bilevel images (MIT).
 fax = "0.3"
 # Pure-Rust JBIG2 encoder with PDF fragment support (MIT/Apache-2.0).
