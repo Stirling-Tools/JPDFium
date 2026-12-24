@@ -147,6 +147,31 @@ class OcrLayerRedactTest {
     }
 
     /**
+     * redact-test-ocr-abutting.pdf: one invisible line in a placeholder font whose
+     * glyph box is 0.5em wide and whose advances are Helvetica's, so many glyph
+     * boxes begin exactly where the box over the previous word ends. Rewriting the
+     * line shifts what follows by a rounding error, which must not read as lost or
+     * added text. Which words tip over depends on that rounding, so all are tried.
+     */
+    @Test
+    void wordsWhoseBoxesAbutTheNextGlyphAreRedacted() throws Exception {
+        byte[] page = Files.readAllBytes(fixture("redact-test-ocr-abutting.pdf"));
+        String line = "Contact path: users go to local IT first; your IT escalates to Acme. "
+                + "Over the holidays, email help@example.com.";
+        assertEquals(line, text(page).strip(), "fixture: the line is extractable");
+
+        for (String word : line.split("[^A-Za-z]+")) {
+            Outcome o = redact(page, "\\b" + word + "\\b", true);
+            assertTrue(o.matches() > 0, word);
+            String after = text(o.pdf());
+            assertFalse(after.matches(".*\\b" + word + "\\b.*"), "'" + word + "' is gone: " + after);
+            for (String other : new String[]{"Contact", "escalates", "example"}) {
+                assertTrue(other.equals(word) || after.contains(other), "'" + word + "' alone is gone: " + after);
+            }
+        }
+    }
+
+    /**
      * Bounds alone accept a correctly sized path that is unfilled or transparent,
      * so the saved page is rendered and the cover's interior must be a flat cover
      * where the scan's ink was. The same area of the original proves the check can
