@@ -217,6 +217,10 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Fixed
 
+- Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
+  layers. When a neighbouring glyph's box began exactly where the redaction box
+  ended, the rounding error from rewriting the text could make the audit count
+  that glyph as lost or added, although the word had been removed correctly.
 - Documents larger than 256 MiB can again be passed to `metadataStrip`,
   `metadataStripAll`, `stripFonts`, `NUpLayout.toBytes` and flattening of
   annotated pages. These serialize the document in memory, which is now

@@ -144,12 +144,13 @@ bool rectsOverlap(float al, float ab, float ar, float at, float bl, float bb, fl
     return !(ar < bl || al > br || at < bb || ab > bt);
 }
 
-// Mark every character of `textPage` whose page-space box touches any rectangle
-// in `rects`. FPDFText_GetCharBox reports PDF user-space points with y up - the
-// same space the redaction rectangles use. Used by the redaction survivor audit
-// to separate the redaction footprint from text that must survive untouched.
+// Mark every character of `textPage` whose page-space box comes within `reach`
+// points of any rectangle in `rects`. FPDFText_GetCharBox reports PDF user-space
+// points with y up - the same space the redaction rectangles use. Used by the
+// redaction survivor audit to separate the redaction footprint from text that
+// must survive untouched.
 void markTouchedByRects(FPDF_TEXTPAGE textPage, int count, const std::vector<FS_RECTF>& rects,
-                        std::vector<char>& out) {
+                        float reach, std::vector<char>& out) {
     out.assign(static_cast<size_t>(count), 0);
     if (rects.empty()) return;
     for (int ci = 0; ci < count; ++ci) {
@@ -157,7 +158,8 @@ void markTouchedByRects(FPDF_TEXTPAGE textPage, int count, const std::vector<FS_
         if (!FPDFText_GetCharBox(textPage, ci, &l, &r, &b, &t)) continue;
         for (const FS_RECTF& rc : rects) {
             if (rectsOverlap(static_cast<float>(l), static_cast<float>(b), static_cast<float>(r),
-                             static_cast<float>(t), rc.left, rc.bottom, rc.right, rc.top)) {
+                             static_cast<float>(t), rc.left - reach, rc.bottom - reach,
+                             rc.right + reach, rc.top + reach)) {
                 out[static_cast<size_t>(ci)] = 1;
                 break;
             }
@@ -299,6 +301,12 @@ std::u32string survivingFingerprint(FPDF_TEXTPAGE textPage, int count,
     // sequences keeps the dropped-glyph detection while tolerating reordering.
     std::sort(fp.begin(), fp.end());
     return fp;
+}
+
+bool survivorsIntact(const std::u32string& mustSurvive, const std::u32string& maySurvive,
+                     const std::u32string& actual) {
+    return std::includes(actual.begin(), actual.end(), mustSurvive.begin(), mustSurvive.end()) &&
+           std::includes(maySurvive.begin(), maySurvive.end(), actual.begin(), actual.end());
 }
 
 bool charInRect(double l, double b, double r, double t, float rl, float rb, float rr, float rt) {

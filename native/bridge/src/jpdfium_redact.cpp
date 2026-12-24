@@ -1134,6 +1134,10 @@ FS_RECTF rectOf(const TextMatch& m) {
 
 constexpr size_t kRedactApplyChunk = 16;
 
+// Points. Far above the shift that rewriting text gives an untouched glyph
+// (under 0.0001 observed) and far below the width of any legible one.
+constexpr float kAuditEdgeReach = 0.01f;
+
 enum class BatchApply : std::uint8_t { Applied, NothingApplied, Partial };
 
 BatchApply applyMatchesTogether(FPDF_PAGE page, const std::vector<TextMatch>& matches,
@@ -1276,9 +1280,17 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         // clipped is implementation detail; glyphs the box touches are excluded
         // from both sides of the comparison. Text outside every box must
         // survive untouched, so fission damage there is still detected.
+        //
+        // Rewriting the text moves the glyphs after a match by a rounding error,
+        // which decides whether a glyph that abuts the box counts as touched (OCR
+        // layers put each box exactly where the previous one ends). So the audit
+        // tests at kAuditEdgeReach and the baseline on either side of it: a glyph
+        // that moves by less than that can never look lost or added.
         std::vector<char>& touched = t_redactScratch.auditTouched;
-        markTouchedByRects(tp, count, auditRects, touched);
-        std::u32string expectedFp = survivingFingerprint(tp, count, wtext, idxMap, touched);
+        markTouchedByRects(tp, count, auditRects, 2 * kAuditEdgeReach, touched);
+        const std::u32string mustSurvive = survivingFingerprint(tp, count, wtext, idxMap, touched);
+        markTouchedByRects(tp, count, auditRects, 0.0f, touched);
+        const std::u32string maySurvive = survivingFingerprint(tp, count, wtext, idxMap, touched);
 
         std::vector<TextMatch>& sortedMatches = t_redactScratch.sortedMatches;
         sortedMatches = matches;
@@ -1379,9 +1391,9 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         //   2. text outside every redaction box is unchanged - catches fission
         //      damage to surviving fragments, which is silent data loss.
         std::vector<char>& touched2 = t_redactScratch.auditTouched2;
-        markTouchedByRects(audit, n2, auditRects, touched2);
-        std::u32string actualFp = survivingFingerprint(audit, n2, wtext2, idxMap2, touched2);
-        if (actualFp != expectedFp) {
+        markTouchedByRects(audit, n2, auditRects, kAuditEdgeReach, touched2);
+        const std::u32string survivors = survivingFingerprint(audit, n2, wtext2, idxMap2, touched2);
+        if (!survivorsIntact(mustSurvive, maySurvive, survivors)) {
             FPDFText_ClosePage(audit);
             // Survivors after a mutation: fail every save until a commit resolves
             // this page (same contract as jpdfium_redact_pattern).
