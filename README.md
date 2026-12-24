@@ -58,7 +58,7 @@ java {
 }
 
 dependencies {
-    implementation(platform("com.stirling:jpdfium-bom:1.3.3"))
+    implementation(platform("com.stirling:jpdfium-bom:1.3.4"))
     implementation("com.stirling:jpdfium")
     runtimeOnly("com.stirling:jpdfium-natives-linux-x64")
 }
