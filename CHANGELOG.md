@@ -16,6 +16,15 @@ https://maven.stirlingpdf.com and mirrored to Maven Central.
 Infrastructure tags such as `pdfium-*` and `vips-*` are prebuild inputs for the
 publishing workflows, not library releases, so they are not listed here.
 
+## [1.3.4] - 2026-12-24
+
+### Fixed
+
+- Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
+  layers. When a neighbouring glyph's box began exactly where the redaction box
+  ended, the rounding error from rewriting the text could make the audit count
+  that glyph as lost or added, although the word had been removed correctly.
+
 ## [1.3.3] - 2026-12-02
 
 ### Fixed
