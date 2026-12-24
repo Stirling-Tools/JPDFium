@@ -146,7 +146,7 @@ bool isFullyContained(float al, float ab, float ar, float at, float bl, float bb
 FS_RECTF makePageRect(float l, float b, float r, float t);
 bool rectsOverlap(float al, float ab, float ar, float at, float bl, float bb, float br, float bt);
 void markTouchedByRects(FPDF_TEXTPAGE textPage, int count, const std::vector<FS_RECTF>& rects,
-                        std::vector<char>& out);
+                        float reach, std::vector<char>& out);
 float overlapRatio(float al, float ab, float ar, float at, float bl, float bb, float br, float bt);
 void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& normIdxMap,
                          std::u32string& norm);
@@ -155,6 +155,10 @@ std::u32string survivingFingerprint(FPDF_TEXTPAGE textPage, int count,
                                     const std::u32string& normalizedText,
                                     const std::vector<int>& normIdxMap,
                                     const std::vector<char>& redactSet);
+// Whether `actual` holds every character of `mustSurvive` and none beyond
+// `maySurvive`. All three are survivingFingerprint results, which are sorted.
+bool survivorsIntact(const std::u32string& mustSurvive, const std::u32string& maySurvive,
+                     const std::u32string& actual);
 bool eraseImagePixels(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJECT imageObj,
                       const FS_MATRIX& imgMatrix, std::span<const FS_RECTF> rects, uint32_t argb,
                       bool* pixelsChanged = nullptr,
