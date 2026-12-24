@@ -6,10 +6,10 @@ graalvm-buildtools = "1.1.21"
 reachability-metadata = "1.1.12"
 jmh = "1.37"
 jmh-plugin = "0.7.4"
-xz = "1.12"
+xz = "1.13"
 
 [libraries]
-vips-ffm       = { module = "com.lopcode.vips-ffm:vips-ffm-core",              version = "1.11.1" }
+vips-ffm       = { module = "com.lopcode.vips-ffm:vips-ffm-core",              version = "1.11.2" }
 junit-bom      = { module = "org.junit:junit-bom",                              version.ref = "junit" }
 junit-jupiter  = { module = "org.junit.jupiter:junit-jupiter",                  version.ref = "junit" }
 pdfbox         = { module = "org.apache.pdfbox:pdfbox",                          version.ref = "pdfbox" }
