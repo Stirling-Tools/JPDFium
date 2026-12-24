@@ -16,7 +16,7 @@ dependencies {
     // 0BSD; resolved from Maven Central so the repository contains no
     // executable build-time binaries. Published jars still declare the Maven
     // xz dependency for consumers.
-    implementation("org.tukaani:xz:1.12")
+    implementation("org.tukaani:xz:1.13")
 }
 
 dependencyLocking {
