@@ -419,6 +419,10 @@ jobs:
         if: matrix.platform == 'darwin-x64'
         env:
           HOMEBREW_NO_REQUIRE_TAP_TRUST: "1"
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_ASK: "1"
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license || true
           if [ ! -x /usr/local/bin/brew ]; then
@@ -438,11 +442,21 @@ jobs:
             sudo ln -sf /usr/local/Homebrew/bin/brew /usr/local/bin/brew
           fi
           sudo chown -R "$(whoami):admin" /usr/local/share/man 2>/dev/null || true
+          bash native/ci/setup-homebrew-intel-snapshot.sh
           arch -x86_64 /usr/local/bin/brew --prefix
 
       - name: Pre-link python to unblock later brews (darwin-x64)
         if: matrix.platform == 'darwin-x64'
+        env:
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_ASK: "1"
         run: |
+          # Remove stale /usr/local/bin/python* links from the runner image
+          # that conflict with Homebrew's own python@3.14 link step, then link
+          # the pinned snapshot's python before build-vips-full-codecs.sh
+          # installs the remaining bottles.
           for f in /usr/local/bin/idle3* /usr/local/bin/pip3* /usr/local/bin/pydoc3* /usr/local/bin/python3*; do
             [ -L "$f" ] || continue
             case "$(readlink "$f")" in /Library/Frameworks/*) rm -f "$f";; esac
