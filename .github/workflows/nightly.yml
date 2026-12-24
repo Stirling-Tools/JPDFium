@@ -31,7 +31,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@5b381b84ae67cfd6bc638ca6a296a6683f72d9b1 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -75,7 +75,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@5b381b84ae67cfd6bc638ca6a296a6683f72d9b1 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -111,7 +111,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@5b381b84ae67cfd6bc638ca6a296a6683f72d9b1 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -156,7 +156,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@5b381b84ae67cfd6bc638ca6a296a6683f72d9b1 # v6.3.0
 
       - name: Install jextract
         run: |
@@ -215,7 +215,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@5b381b84ae67cfd6bc638ca6a296a6683f72d9b1 # v6.3.0
 
       - name: Install build deps (Linux)
         run: |

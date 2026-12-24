@@ -502,7 +502,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@5b381b84ae67cfd6bc638ca6a296a6683f72d9b1 # v6.3.0
 
       # Keep the PR gate reproducible from the committed seeds: reusing the
       # evolving corpus cache makes each run explore different mutation paths
@@ -600,7 +600,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@5b381b84ae67cfd6bc638ca6a296a6683f72d9b1 # v6.3.0
 
       - name: Restore Jazzer corpus
         if: github.event_name != 'pull_request'
