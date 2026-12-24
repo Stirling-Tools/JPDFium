@@ -2,11 +2,11 @@
 name = "jpdfium-impl"
 version = "0.1.0"
 edition = "2021"
-# `mozjpeg-rs` 0.9 requires Rust >= 1.89 (and `jbig2enc-rust` 0.6 uses edition
-# 2024), so the workspace toolchain floor is 1.89. Pinned here so an older
+# `mozjpeg-rs` 0.10 requires Rust >= 1.90 (and `jbig2enc-rust` 0.6 uses edition
+# 2024), so the workspace toolchain floor is 1.90. Pinned here so an older
 # toolchain fails with a clear message instead of a confusing dependency error.
 # Build scripts stay offline-friendly: nothing is fetched at build time.
-rust-version = "1.89"
+rust-version = "1.90"
 
 [lib]
 name = "jpdfium_rust"
