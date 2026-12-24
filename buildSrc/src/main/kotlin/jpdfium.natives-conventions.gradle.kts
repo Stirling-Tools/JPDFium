@@ -184,6 +184,9 @@ tasks.withType<AbstractCopyTask>().configureEach {
 // the published jar smaller without changing the extracted cache layout or the
 // raw checksums in native-libs.txt/sha256.
 val nativePattern = Regex(""".*\.(so|dylib|dll)(\..*)?$""")
+// XZInputStream allocates a dictionary-sized byte[] per stream; keep it small
+// to bound extraction memory.
+val xzDictSize = 1 shl 20
 val xzNatives = (project.findProperty("jpdfium.natives.xz") ?: "true")
     .toString()
     .toBoolean()
@@ -205,10 +208,10 @@ val compressStagedNatives = tasks.register("compressStagedNatives") {
         if (libs.isEmpty()) return@doLast
 
         if (platform.startsWith("vips-")) {
-            // Solid 16-byte-aligned BCJ+LZMA2 pack shares a 32 MiB dictionary
+            // Solid 16-byte-aligned BCJ+LZMA2 pack shares one XZ dictionary
             // across all libvips/codec libraries (saves ~1.49 MB across 6 jars).
             val lzma = LZMA2Options(9).apply {
-                dictSize = 32 shl 20
+                dictSize = xzDictSize
                 niceLen = 273
                 depthLimit = 0
                 when {
@@ -241,7 +244,7 @@ val compressStagedNatives = tasks.register("compressStagedNatives") {
             libs.forEach { raw ->
                 val packed = File(raw.parentFile, raw.name + ".xz")
                 val lzma = LZMA2Options(9).apply {
-                    dictSize = 32 shl 20
+                    dictSize = xzDictSize
                     niceLen = 273
                     depthLimit = 0
                     when (platform) {
