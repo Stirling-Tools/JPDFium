@@ -51,6 +51,13 @@ dependencies {
     }
 }
 
+tasks.named<Test>("test") {
+    systemProperty(
+        "jpdfium.test.runtimeClasspath",
+        sourceSets.test.get().runtimeClasspath.asPath
+    )
+}
+
 // Jazzer fuzz source set. It lives outside src/test so the target is visible
 // to fuzzing tooling and to Scorecard's Fuzzing check.
 val fuzzSourceSet = sourceSets.create("fuzz") {

@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.ServiceLoader;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -56,8 +57,20 @@ public final class ImageCodecs {
     private ImageCodecs() {}
 
     private static ImageCodec load() {
+        ClassLoader own = ImageCodecs.class.getClassLoader();
+        ClassLoader context = Thread.currentThread().getContextClassLoader();
+        if (!Objects.equals(context, own)) {
+            ImageCodec codec = load(context);
+            if (codec != null) {
+                return codec;
+            }
+        }
+        return load(own);
+    }
+
+    private static ImageCodec load(ClassLoader loader) {
         try {
-            for (ImageCodec codec : ServiceLoader.load(ImageCodec.class)) {
+            for (ImageCodec codec : ServiceLoader.load(ImageCodec.class, loader)) {
                 return codec;
             }
         } catch (Throwable ignored) {
