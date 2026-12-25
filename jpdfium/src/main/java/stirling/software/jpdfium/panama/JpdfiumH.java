@@ -1242,6 +1242,68 @@ public class JpdfiumH extends JpdfiumH$shared {
         }
     }
 
+    private static class jpdfium_doc_rotate_pages {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            JpdfiumH.C_INT,
+            JpdfiumH.C_LONG,
+            JpdfiumH.C_INT,
+            JpdfiumH.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_doc_rotate_pages");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns, int32_t additive)
+     * }
+     */
+    public static FunctionDescriptor jpdfium_doc_rotate_pages$descriptor() {
+        return jpdfium_doc_rotate_pages.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns, int32_t additive)
+     * }
+     */
+    public static MethodHandle jpdfium_doc_rotate_pages$handle() {
+        return jpdfium_doc_rotate_pages.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns, int32_t additive)
+     * }
+     */
+    public static MemorySegment jpdfium_doc_rotate_pages$address() {
+        return jpdfium_doc_rotate_pages.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns, int32_t additive)
+     * }
+     */
+    public static int jpdfium_doc_rotate_pages(long doc, int quarter_turns, int additive) {
+        var mh$ = jpdfium_doc_rotate_pages.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("jpdfium_doc_rotate_pages", doc, quarter_turns, additive);
+            }
+            return (int)mh$.invokeExact(doc, quarter_turns, additive);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class jpdfium_page_open {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             JpdfiumH.C_INT,

@@ -1666,6 +1666,25 @@ public final class JpdfiumLib {
         });
     }
 
+    /** Whether the loaded bridge exports {@code jpdfium_doc_rotate_pages}. */
+    public static boolean supportsRotatePages() {
+        return Symbols.find("jpdfium_doc_rotate_pages").isPresent();
+    }
+
+    /**
+     * Rotate every page by {@code quarterTurns} (normalized mod 4). When {@code additive} is
+     * true the turn is added to each page's current rotation; otherwise every page's rotation is
+     * set to the given value. Validates every page before modifying any page dictionary, and
+     * updates indirect pages without loading their content.
+     */
+    public static void docRotatePages(long doc, int quarterTurns, boolean additive) {
+        PdfiumRuntime.execute(() -> {
+            check(
+                    JpdfiumH.jpdfium_doc_rotate_pages(doc, quarterTurns, additive ? 1 : 0),
+                    "docRotatePages");
+        });
+    }
+
     public static void docRebuildClean(long doc) {
         PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_doc_rebuild_clean(doc), "docRebuildClean");

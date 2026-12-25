@@ -72,12 +72,11 @@ public final class PdfPageGeometry {
      * @param doc       open PDF document
      * @param pageIndex zero-based page index
      * @return rotation in degrees (0, 90, 180, 270)
+     * @throws JPDFiumException if the page does not exist or its rotation cannot be read
+     * @throws IllegalStateException if the document is closed
      */
     public static int getRotation(PdfDocument doc, int pageIndex) {
-        try (PdfPage page = doc.page(pageIndex)) {
-            int r = PdfPageEditor.getRotation(page.rawHandle());
-            return r * 90;
-        }
+        return doc.getPageRotation(pageIndex);
     }
 
     /**
@@ -781,18 +780,53 @@ public final class PdfPageGeometry {
      * Set every page's rotation to the given absolute angle.
      *
      * <p>This is not additive: {@code rotateAll(doc, 90)} sets 90 degrees even
-     * when a page already carries a rotation.
+     * when a page already carries a rotation. Marks the document content
+     * modified. Page handles opened before this call keep cached dimensions;
+     * close and reopen them to observe the rotated size.
      *
      * @param doc     open PDF document
      * @param degrees rotation in degrees; normalized to 0, 90, 180 or 270
+     * @throws IllegalArgumentException if {@code degrees} is not a multiple of 90
      */
     public static void rotateAll(PdfDocument doc, int degrees) {
         if (degrees % 90 != 0) {
             throw new IllegalArgumentException("rotation must be a multiple of 90 degrees: " + degrees);
         }
         int normalized = ((degrees % 360) + 360) % 360;
-        for (int i = 0; i < doc.pageCount(); i++) {
-            setRotation(doc, i, normalized);
+        if (!JpdfiumLib.supportsRotatePages()) {
+            for (int i = 0; i < doc.pageCount(); i++) {
+                setRotation(doc, i, normalized);
+            }
+            return;
         }
+        JpdfiumLib.docRotatePages(doc.nativeHandle(), normalized / 90, false);
+    }
+
+    /**
+     * Rotate every page by the given angle relative to its current rotation.
+     *
+     * <p>Unlike {@link #rotateAll(PdfDocument, int)}, this adds the angle to
+     * each page's existing rotation instead of replacing it. Runs one native
+     * pass over page object numbers without loading page content where
+     * possible, and marks the document content modified. Page handles opened
+     * before this call keep cached dimensions; close and reopen them to observe
+     * the rotated size.
+     *
+     * @param doc     open PDF document
+     * @param degrees rotation in degrees, a multiple of 90; normalized mod 360
+     * @throws IllegalArgumentException if {@code degrees} is not a multiple of 90
+     */
+    public static void rotateAllBy(PdfDocument doc, int degrees) {
+        if (degrees % 90 != 0) {
+            throw new IllegalArgumentException("rotation must be a multiple of 90 degrees: " + degrees);
+        }
+        if (!JpdfiumLib.supportsRotatePages()) {
+            int delta = Math.floorMod(degrees, 360);
+            for (int i = 0; i < doc.pageCount(); i++) {
+                setRotation(doc, i, (getRotation(doc, i) + delta) % 360);
+            }
+            return;
+        }
+        JpdfiumLib.docRotatePages(doc.nativeHandle(), Math.floorMod(degrees / 90, 4), true);
     }
 }
