@@ -4,6 +4,7 @@
 //   - page extraction / split (qpdf_extract_pages)
 //   - lossless document merge (qpdf_merge)
 //   - hard crop / content removal, including the margin variant
+//   - absolute and additive bulk page rotation
 //   - qpdf sanitize over attacker-controlled flags
 //
 // The input is a complete PDF. Derived page indices and crop rectangles are
@@ -129,6 +130,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                     rcBatch != JPDFIUM_ERR_CONTENT_MUTATED)
                     abort();
             }
+        }
+    }
+
+    // Bulk page rotation on a separate copy: both absolute and additive modes
+    // with a bounded turn count and clean document teardown.
+    {
+        int64_t rotateDoc = 0;
+        if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &rotateDoc) == JPDFIUM_OK) {
+            int32_t rotatePages = 0;
+            if (jpdfium_doc_page_count(rotateDoc, &rotatePages) == JPDFIUM_OK && rotatePages > 0 &&
+                rotatePages <= kMaxPages) {
+                const uint8_t selector = data[14];
+                const int32_t quarterTurns = static_cast<int32_t>(selector & 0x03);
+                const int32_t additive = (selector & 0x04) != 0 ? 1 : 0;
+                jpdfium_doc_rotate_pages(rotateDoc, quarterTurns, additive);
+            }
+            jpdfium_doc_close(rotateDoc);
         }
     }
 
