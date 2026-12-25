@@ -212,10 +212,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         int64_t pdfxLen = 0;
         char message[256] = {0};
         static constexpr int32_t kPdfxLevels[] = {1, 3, 4, 6};
+        static constexpr int32_t kPdfxQualities[] = {75, 94, 95, 100};
+        // Valid 2x2x2 RGB->CMYK LUT (32 bytes) so the cached fast path runs.
+        static constexpr uint8_t kPdfxLut[] = {
+            0, 0,   0, 0, 0, 0,   0, 255, 0, 0,   255, 0, 0, 0,   255, 255,
+            0, 255, 0, 0, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255,
+        };
         const int32_t level = kPdfxLevels[data[13] % 4];
-        const int32_t pdfxFlags = static_cast<int32_t>(data[14] & 0x1F);
-        if (jpdfium_pdfx_prepare_bytes(data, static_cast<int64_t>(size), level, nullptr, 0,
-                                       pdfxFlags, 75, &pdfx, &pdfxLen, message,
+        const int32_t pdfxFlags = static_cast<int32_t>(data[14] & 0x1F) |
+                                  JPDFIUM_PDFX_CONVERT_COLOURS | JPDFIUM_PDFX_CONVERT_IMAGES;
+        const int32_t quality = kPdfxQualities[data[15] % 4];
+        if (jpdfium_pdfx_prepare_bytes(data, static_cast<int64_t>(size), level, kPdfxLut, 2,
+                                       pdfxFlags, quality, &pdfx, &pdfxLen, message,
                                        sizeof(message)) == JPDFIUM_OK)
             freeBuffer(pdfx);
     }

@@ -35,6 +35,7 @@ import org.junit.jupiter.api.io.TempDir;
 import javax.imageio.ImageIO;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.WritableRaster;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -85,6 +86,77 @@ class PdfXColourConversionTest {
         try (PDDocument doc = Loader.loadPDF(out)) {
             List<Float> black = operands(tokens(doc.getPage(0).getContents().readAllBytes()), "k").getFirst();
             assertTrue(black.get(0) > 0f, "rich black expected when neutralsToBlack is off");
+        }
+    }
+
+    @Test
+    void jpegImageConvertsToCmykJpegWithExpectedColors() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        final int red = 200;
+        final int green = 60;
+        final int blue = 30;
+        final int secondRed = 40;
+        final int secondGreen = 80;
+        final int secondBlue = 200;
+        BufferedImage rgb = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < rgb.getHeight(); y++) {
+            for (int x = 0; x < rgb.getWidth(); x++) {
+                int colour = x < 48
+                        ? (red << 16 | green << 8 | blue)
+                        : (secondRed << 16 | secondGreen << 8 | secondBlue);
+                rgb.setRGB(x, y, colour);
+            }
+        }
+        ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(rgb, "jpeg", jpeg), "JPEG writer missing");
+        byte[] input;
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(new PDRectangle(64, 64));
+            doc.addPage(page);
+            PDImageXObject image = PDImageXObject.createFromByteArray(
+                    doc, jpeg.toByteArray(), "solid");
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.drawImage(image, 0, 0, 64, 64);
+            }
+            input = save(doc);
+        }
+
+        byte[] out = convert(input, PdfXStandard.PDF_X_4);
+        IccCmykTransform transform = new IccCmykTransform(PdfIccProfiles.compactCmyk());
+        int[] expected = new int[4];
+        transform.toCmyk(red, green, blue, expected);
+        int[] expectedSecond = new int[4];
+        transform.toCmyk(secondRed, secondGreen, secondBlue, expectedSecond);
+        try (PDDocument doc = Loader.loadPDF(out)) {
+            PDResources resources = doc.getPage(0).getResources();
+            PDImageXObject converted = null;
+            for (COSName name : resources.getXObjectNames()) {
+                if (resources.getXObject(name) instanceof PDImageXObject image) {
+                    converted = image;
+                    break;
+                }
+            }
+            assertNotNull(converted, "converted image missing");
+            assertEquals(COSName.DEVICECMYK, converted.getCOSObject()
+                    .getDictionaryObject(COSName.COLORSPACE), "image must become DeviceCMYK");
+            assertTrue(String.valueOf(converted.getCOSObject()
+                    .getDictionaryObject(COSName.FILTER)).contains("DCT"),
+                    "JPEG source must stay a DCTDecode image");
+            WritableRaster raster = converted.getRawRaster();
+            int[] actual = raster.getPixel(
+                    raster.getWidth() / 2, raster.getHeight() / 2, (int[]) null);
+            for (int channel = 0; channel < 4; channel++) {
+                assertTrue(Math.abs(actual[channel] - expected[channel]) <= 25,
+                        "converted JPEG channel " + channel + " was " + actual[channel]
+                                + " expected " + expected[channel]);
+            }
+            int[] actualSecond = raster.getPixel(
+                    raster.getWidth() - 4, raster.getHeight() / 2, (int[]) null);
+            for (int channel = 0; channel < 4; channel++) {
+                assertTrue(Math.abs(actualSecond[channel] - expectedSecond[channel]) <= 25,
+                        "second region channel " + channel + " was " + actualSecond[channel]
+                                + " expected " + expectedSecond[channel]);
+            }
         }
     }
 
