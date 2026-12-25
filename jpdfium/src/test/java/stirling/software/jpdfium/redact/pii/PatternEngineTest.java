@@ -45,6 +45,20 @@ class PatternEngineTest {
     }
 
     @Test
+    void luhnRejectsNullEmptyAndInvalidCharacters() {
+        assertFalse(PatternEngine.validateCreditCard(null));
+        assertFalse(PatternEngine.validateCreditCard(""));
+        assertFalse(PatternEngine.validateCreditCard("4111a11111111111"));
+    }
+
+    @Test
+    void luhnEnforces13To19DigitBounds() {
+        assertFalse(PatternEngine.validateCreditCard("411111111111"));  // 12 digits
+        assertTrue(PatternEngine.validateCreditCard("4000000000000000006"));  // 19 digits
+        assertFalse(PatternEngine.validateCreditCard("41111111111111111111"));  // 20 digits
+    }
+
+    @Test
     void compileCreatesEngine() {
         try (PatternEngine engine = PatternEngine.compile("test")) {
             assertNotNull(engine);
