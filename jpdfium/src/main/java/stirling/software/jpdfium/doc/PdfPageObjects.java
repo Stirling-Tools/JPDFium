@@ -4,7 +4,6 @@ import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.PageEditBindings;
-import stirling.software.jpdfium.panama.FfmHelper;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -271,13 +270,12 @@ public final class PdfPageObjects {
 
         List<String> marks = new ArrayList<>(markCount);
         for (int i = 0; i < markCount; i++) {
-            try (Arena arena = Arena.ofConfined()) {
+            try {
                 MemorySegment mark = (MemorySegment) PageEditBindings.FPDFPageObj_GetMark.invokeExact(obj, i);
                 if (mark.equals(MemorySegment.NULL)) continue;
-                MemorySegment buf = arena.allocate(256);
-                int ok = (int) PageEditBindings.FPDFPageObjMark_GetName.invokeExact(mark, buf, 256L);
-                if (ok != 0) {
-                    marks.add(FfmHelper.fromByteString(buf, 256));
+                String name = PageEditBindings.pageObjectMarkName(mark);
+                if (!name.isEmpty()) {
+                    marks.add(name);
                 }
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
