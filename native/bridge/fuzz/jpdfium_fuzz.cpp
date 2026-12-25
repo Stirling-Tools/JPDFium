@@ -150,6 +150,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             int32_t w = 0, h = 0;
             if (jpdfium_render_page(page, 36, &rgba, &w, &h) == JPDFIUM_OK) freeBuffer(rgba);
 
+            // Form-render entry point with a bounded target; form may be NULL.
+            const int64_t rawPage = jpdfium_page_raw_handle(page);
+            if (rawPage != 0) {
+                uint8_t formTarget[16 * 16 * 4] = {};
+                jpdfium_render_page_form_into(
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(rawPage)), nullptr, formTarget,
+                    sizeof(formTarget), 16, 16, 16 * 4, 0x01);
+            }
+
             char* json = nullptr;
             if (jpdfium_text_get_chars(page, &json) == JPDFIUM_OK) freeJson(json);
             if (jpdfium_text_get_char_positions(page, &json) == JPDFIUM_OK) freeJson(json);
