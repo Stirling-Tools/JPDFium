@@ -214,6 +214,10 @@ publishing workflows, not library releases, so they are not listed here.
   boxes to PDFium in groups of 16 instead of one call per box, so the page is
   rewritten once per group rather than once per match. A 200-page document with
   99,000 matches redacts in about 4 s instead of 16 s; output text is unchanged.
+- PDF/X image conversion reuses one CMYK scratch buffer, drops stream copy
+  buffering, and encodes JPEG sources with subsampled CMYK (Rust) or YCCK
+  (libjpeg-turbo). On a 24-page image-heavy PDF/X-4 request, conversion time
+  fell from 3.9 s to 1.5 s and output fell from 65 MB to 49 MB.
 
 ### Fixed
 

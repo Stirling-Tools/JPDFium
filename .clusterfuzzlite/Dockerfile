@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libharfbuzz-dev \
     libicu-dev \
     libjpeg-dev \
+    libturbojpeg0-dev \
     libpcre2-dev \
     libpugixml-dev \
     libqpdf-dev \

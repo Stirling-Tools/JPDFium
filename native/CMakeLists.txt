@@ -313,6 +313,15 @@ if(JPDFIUM_USE_PDFIUM)
     else()
         target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-Os>")
     endif()
+    # PDF/X image conversion is a per-pixel loop over megapixel images; keep this
+    # file at speed optimisation instead of the bridge-wide -Oz size pass.
+    if(MSVC)
+        set_source_files_properties(bridge/src/jpdfium_pdfx.cpp PROPERTIES
+            COMPILE_OPTIONS "$<$<CONFIG:Release>:/O2>")
+    else()
+        set_source_files_properties(bridge/src/jpdfium_pdfx.cpp PROPERTIES
+            COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
+    endif()
 
     # Size/perf: only JPDFIUM_EXPORT symbols leave the bridge, and the linker
     # may drop bridge and static-dependency code the JVM never calls. PDFium's
