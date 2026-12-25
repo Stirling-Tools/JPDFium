@@ -4,11 +4,16 @@
 // Validates /JPXDecode streams with non-strict mode for partial bitstream
 // recovery, and can re-encode partially decoded images as raw pixels.
 
+#include <algorithm>
+#include <array>
+#include <climits>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "jpdfium.h"
 
@@ -82,12 +87,28 @@ static std::string json_escape_opj(const std::string& s) {
     return out;
 }
 
+// Reject malformed or oversized headers before opj_decode allocates and fills
+// component planes. The pixel count limit matches jpdfium_jpx_to_raw's INT32
+// indexing/allocation ceiling.
+static bool valid_image_dims(const opj_image_t* image) {
+    if (!image || image->x1 <= image->x0 || image->y1 <= image->y0 || image->numcomps == 0) {
+        return false;
+    }
+    const uint64_t w = static_cast<uint64_t>(image->x1 - image->x0);
+    const uint64_t h = static_cast<uint64_t>(image->y1 - image->y0);
+    const uint64_t comps = static_cast<uint64_t>(image->numcomps);
+    constexpr uint64_t kMaxPixels = static_cast<uint64_t>(INT32_MAX);
+    if (w > kMaxPixels || h > kMaxPixels / w) return false;
+    const uint64_t pixels = w * h;
+    return comps <= kMaxPixels / pixels;
+}
+
 // Try to decode with a specific codec type
 static opj_image_t* try_decode(const uint8_t* data, size_t len, OPJ_CODEC_FORMAT fmt,
                                ErrorCtx& errCtx) {
     MemStream ms = {data, len, 0};
 
-    opj_stream_t* stream = opj_stream_create(len, OPJ_TRUE);
+    opj_stream_t* stream = opj_stream_create(std::min<size_t>(len, 65536), OPJ_TRUE);
     if (!stream) return nullptr;
 
     opj_stream_set_user_data(stream, &ms, nullptr);
@@ -120,6 +141,15 @@ static opj_image_t* try_decode(const uint8_t* data, size_t len, OPJ_CODEC_FORMAT
         return nullptr;
     }
 
+    if (!valid_image_dims(image)) {
+        if (errCtx.msg.empty()) errCtx.msg = "invalid image dimensions";
+        errCtx.count++;
+        opj_image_destroy(image);
+        opj_destroy_codec(codec);
+        opj_stream_destroy(stream);
+        return nullptr;
+    }
+
     if (!opj_decode(codec, stream, image)) {
         // Partial - image may have partial data
         // Still return the image for inspection
@@ -128,6 +158,24 @@ static opj_image_t* try_decode(const uint8_t* data, size_t len, OPJ_CODEC_FORMAT
     opj_destroy_codec(codec);
     opj_stream_destroy(stream);
     return image;
+}
+
+// Pick the codec from the stream signature so valid J2K codestreams skip a
+// wasted JP2 box parse, while corrupt inputs that still carry one signature
+// keep the other codec as a recovery fallback.
+static opj_image_t* decode_jpx(const uint8_t* data, size_t len, ErrorCtx& errCtx) {
+    const bool isJp2 = len >= 12 && memcmp(data + 4, "jP  ", 4) == 0;
+    const bool isJ2k = len >= 2 && data[0] == 0xFF && data[1] == 0x4F;
+    if (!isJp2 && !isJ2k) {
+        if (errCtx.msg.empty()) errCtx.msg = "not a JPEG2000 stream";
+        return nullptr;
+    }
+    const OPJ_CODEC_FORMAT first = (isJ2k && !isJp2) ? OPJ_CODEC_J2K : OPJ_CODEC_JP2;
+    const OPJ_CODEC_FORMAT second = (first == OPJ_CODEC_J2K) ? OPJ_CODEC_JP2 : OPJ_CODEC_J2K;
+    opj_image_t* image = try_decode(data, len, first, errCtx);
+    if (image) return image;
+    errCtx = {};
+    return try_decode(data, len, second, errCtx);
 }
 
 extern "C" {
@@ -140,15 +188,11 @@ JPDFIUM_EXPORT int32_t jpdfium_validate_jpx_stream(const uint8_t* jpxData, int64
         ErrorCtx errCtx;
         size_t len = static_cast<size_t>(jpxLen);
 
-        // Try JP2 box format first, then raw J2K codestream
         // Own the decoded image the moment it exists: for large JPX input it is
         // large, and every exit below (including a throw while building the JSON)
         // must release it.
-        UniqueOpjImage image(try_decode(jpxData, len, OPJ_CODEC_JP2, errCtx));
-        if (!image) {
-            errCtx = {};
-            image.reset(try_decode(jpxData, len, OPJ_CODEC_J2K, errCtx));
-        }
+        std::unique_ptr<opj_image_t, decltype(&opj_image_destroy)> image(
+            decode_jpx(jpxData, len, errCtx), &opj_image_destroy);
 
         if (!image) {
             std::ostringstream os;
@@ -190,12 +234,7 @@ JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t* jpxData, int64_t jpxLen
         ErrorCtx errCtx;
         size_t len = static_cast<size_t>(jpxLen);
 
-        opj_image_t* image = try_decode(jpxData, len, OPJ_CODEC_JP2, errCtx);
-        if (!image) {
-            errCtx = {};
-            image = try_decode(jpxData, len, OPJ_CODEC_J2K, errCtx);
-        }
-
+        opj_image_t* image = decode_jpx(jpxData, len, errCtx);
         if (!image) return JPDFIUM_ERR_INVALID;
 
         *width = static_cast<int32_t>(image->x1 - image->x0);
@@ -220,16 +259,32 @@ JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t* jpxData, int64_t jpxLen
             return JPDFIUM_ERR_NATIVE;
         }
 
+        // Hoist component plane pointers out of the pixel loop; keep the common
+        // 1-8 component case on the stack.
+        const int imgW = *width;
+        const int imgH = *height;
+        const int imgComps = *components;
+        std::array<const OPJ_INT32*, 8> stackPlanes{};
+        std::vector<const OPJ_INT32*> heapPlanes;
+        const OPJ_INT32** planes = stackPlanes.data();
+        if (imgComps > static_cast<int>(stackPlanes.size())) {
+            heapPlanes.resize(static_cast<size_t>(imgComps));
+            planes = heapPlanes.data();
+        }
+        for (int c = 0; c < imgComps; ++c) {
+            planes[c] = image->comps[c].data;
+        }
+
         // Interleave component planes into contiguous pixel buffer
-        for (int y = 0; y < *height; y++) {
-            for (int x = 0; x < *width; x++) {
-                for (int c = 0; c < *components; c++) {
-                    int val = image->comps[c].data[y * (*width) + x];
-                    // Clamp to 8-bit
-                    if (val < 0) val = 0;
-                    if (val > 255) val = 255;
-                    (*rawPixels)[(y * (*width) + x) * (*components) + c] =
-                        static_cast<uint8_t>(val);
+        uint8_t* raw = *rawPixels;
+        for (int y = 0; y < imgH; ++y) {
+            const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(imgW);
+            uint8_t* dstRow = raw + rowOff * static_cast<size_t>(imgComps);
+            for (int x = 0; x < imgW; ++x) {
+                const size_t pixelIndex = rowOff + static_cast<size_t>(x);
+                uint8_t* dst = dstRow + static_cast<size_t>(x) * static_cast<size_t>(imgComps);
+                for (int c = 0; c < imgComps; ++c) {
+                    dst[c] = static_cast<uint8_t>(std::clamp<int>(planes[c][pixelIndex], 0, 255));
                 }
             }
         }

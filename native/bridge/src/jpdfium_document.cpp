@@ -771,6 +771,11 @@ int32_t jpdfium_doc_save_bytes(int64_t doc, uint8_t** data, int64_t* len) {
     } bw;
     bw.version = 1;
     bw.WriteBlock = BufWriter::Write;
+    try {
+        bw.buf.reserve(4096);
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
 
     if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) {
         return bw.overflowed ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
@@ -944,21 +949,51 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
     if (!nupDoc) return JPDFIUM_ERR_NATIVE;
 
     struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t> buf;
+        uint8_t* data = nullptr;
+        size_t size = 0;
+        size_t capacity = 0;
         bool overflowed = false;
+        BufWriter() = default;
+        BufWriter(const BufWriter&) = delete;
+        BufWriter& operator=(const BufWriter&) = delete;
+        ~BufWriter() {
+            free(data);
+        }
+        bool reserve(size_t needed) {
+            if (needed <= capacity) return true;
+            size_t next = capacity ? capacity : 4096;
+            while (next < needed) {
+                const size_t doubled = next * 2;
+                if (doubled <= next || doubled > kMaxInMemorySaveBytes) {
+                    next = needed;
+                    break;
+                }
+                next = doubled;
+            }
+            uint8_t* grown = static_cast<uint8_t*>(realloc(data, next));
+            if (!grown) return false;
+            data = grown;
+            capacity = next;
+            return true;
+        }
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
-            if (!inMemorySaveFits(bw->buf.size(), size)) {
+            if (!inMemorySaveFits(bw->size, size)) {
                 bw->overflowed = true;
                 return 0;
             }
-            try {
-                auto* src = static_cast<const uint8_t*>(data);
-                bw->buf.insert(bw->buf.end(), src, src + size);
-                return 1;
-            } catch (...) {
-                return 0;  // never let exceptions cross the C callback
-            }
+            if (size == 0) return 1;
+            if (!bw->reserve(bw->size + size)) return 0;
+            memcpy(bw->data + bw->size, data, size);
+            bw->size += size;
+            return 1;
+        }
+        uint8_t* release() {
+            uint8_t* out = data;
+            data = nullptr;
+            size = 0;
+            capacity = 0;
+            return out;
         }
     } bw;
     bw.version = 1;
@@ -970,11 +1005,18 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
     if (bw.overflowed) return JPDFIUM_ERR_TOO_LARGE;
     if (!ok) return JPDFIUM_ERR_IO;
 
-    size_t sz = bw.buf.size();
-    uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
-    if (!out) return JPDFIUM_ERR_NATIVE;
-    if (sz) memcpy(out, bw.buf.data(), sz);
-    *output = out;
+    const size_t sz = bw.size;
+    // malloc(0) is permitted to return NULL, which is indistinguishable from an
+    // allocation failure; an empty save result is legitimate, so allocate one
+    // byte for it.
+    if (sz == 0) {
+        uint8_t* out = static_cast<uint8_t*>(malloc(1));
+        if (!out) return JPDFIUM_ERR_NATIVE;
+        *output = out;
+        *outputLen = 0;
+        return JPDFIUM_OK;
+    }
+    *output = bw.release();
     *outputLen = static_cast<int64_t>(sz);
     return JPDFIUM_OK;
 }
