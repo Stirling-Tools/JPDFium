@@ -16,6 +16,10 @@
 #include <unordered_set>
 #include <vector>
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #ifdef JPDFIUM_HAS_PUGIXML
 #include <pugixml.hpp>
 #endif
@@ -97,9 +101,8 @@ void GrayToCmyk(uint8_t v, bool extract_black, uint8_t* out) {
 // Trilinear interpolation over the same RGB->CMYK grid the Java vector path
 // builds. Keeping the order of operations identical makes an sRGB vector fill
 // and an sRGB image pixel quantise to the same ink values.
-void RgbToCmykLut(const uint8_t* lut, int32_t grid, uint8_t r, uint8_t g, uint8_t b, uint8_t* out) {
-    const int32_t last = grid - 1;
-    const float scale = static_cast<float>(last) / 255.0f;
+void RgbToCmykLut(const uint8_t* __restrict lut, int32_t last, float scale, size_t stride_g,
+                  size_t stride_r, uint8_t r, uint8_t g, uint8_t b, uint8_t* __restrict out) {
     const float fr = static_cast<float>(r) * scale;
     const float fg = static_cast<float>(g) * scale;
     const float fb = static_cast<float>(b) * scale;
@@ -113,32 +116,62 @@ void RgbToCmykLut(const uint8_t* lut, int32_t grid, uint8_t r, uint8_t g, uint8_
     const float dg = fg - static_cast<float>(g0);
     const float db = fb - static_cast<float>(b0);
 
-    for (int32_t c = 0; c < 4; ++c) {
-        const size_t i000 =
-            ((static_cast<size_t>(r0) * grid + static_cast<size_t>(g0)) * grid + b0) * 4 + c;
-        const size_t i100 =
-            ((static_cast<size_t>(r1) * grid + static_cast<size_t>(g0)) * grid + b0) * 4 + c;
-        const size_t i010 =
-            ((static_cast<size_t>(r0) * grid + static_cast<size_t>(g1)) * grid + b0) * 4 + c;
-        const size_t i110 =
-            ((static_cast<size_t>(r1) * grid + static_cast<size_t>(g1)) * grid + b0) * 4 + c;
-        const size_t i001 =
-            ((static_cast<size_t>(r0) * grid + static_cast<size_t>(g0)) * grid + b1) * 4 + c;
-        const size_t i101 =
-            ((static_cast<size_t>(r1) * grid + static_cast<size_t>(g0)) * grid + b1) * 4 + c;
-        const size_t i011 =
-            ((static_cast<size_t>(r0) * grid + static_cast<size_t>(g1)) * grid + b1) * 4 + c;
-        const size_t i111 =
-            ((static_cast<size_t>(r1) * grid + static_cast<size_t>(g1)) * grid + b1) * 4 + c;
+    const size_t r0off = static_cast<size_t>(r0) * stride_r;
+    const size_t r1off = static_cast<size_t>(r1) * stride_r;
+    const size_t g0off = static_cast<size_t>(g0) * stride_g;
+    const size_t g1off = static_cast<size_t>(g1) * stride_g;
+    const size_t b0off = static_cast<size_t>(b0) * 4u;
+    const size_t b1off = static_cast<size_t>(b1) * 4u;
+    const uint8_t* p000 = lut + r0off + g0off + b0off;
+    const uint8_t* p100 = lut + r1off + g0off + b0off;
+    const uint8_t* p010 = lut + r0off + g1off + b0off;
+    const uint8_t* p110 = lut + r1off + g1off + b0off;
+    const uint8_t* p001 = lut + r0off + g0off + b1off;
+    const uint8_t* p101 = lut + r1off + g0off + b1off;
+    const uint8_t* p011 = lut + r0off + g1off + b1off;
+    const uint8_t* p111 = lut + r1off + g1off + b1off;
 
-        const float v000 = static_cast<float>(lut[i000]);
-        const float v100 = static_cast<float>(lut[i100]);
-        const float v010 = static_cast<float>(lut[i010]);
-        const float v110 = static_cast<float>(lut[i110]);
-        const float v001 = static_cast<float>(lut[i001]);
-        const float v101 = static_cast<float>(lut[i101]);
-        const float v011 = static_cast<float>(lut[i011]);
-        const float v111 = static_cast<float>(lut[i111]);
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    const auto loadCorner = [](const uint8_t* p) {
+        uint32_t packed = 0;
+        std::memcpy(&packed, p, sizeof(packed));
+        const uint8x8_t bytes = vreinterpret_u8_u32(vdup_n_u32(packed));
+        return vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(bytes))));
+    };
+    const float32x4_t v000 = loadCorner(p000);
+    const float32x4_t v100 = loadCorner(p100);
+    const float32x4_t v010 = loadCorner(p010);
+    const float32x4_t v110 = loadCorner(p110);
+    const float32x4_t v001 = loadCorner(p001);
+    const float32x4_t v101 = loadCorner(p101);
+    const float32x4_t v011 = loadCorner(p011);
+    const float32x4_t v111 = loadCorner(p111);
+
+    const float32x4_t v00 = vmlaq_n_f32(v000, vsubq_f32(v100, v000), dr);
+    const float32x4_t v10 = vmlaq_n_f32(v010, vsubq_f32(v110, v010), dr);
+    const float32x4_t v01 = vmlaq_n_f32(v001, vsubq_f32(v101, v001), dr);
+    const float32x4_t v11 = vmlaq_n_f32(v011, vsubq_f32(v111, v011), dr);
+    const float32x4_t v0 = vmlaq_n_f32(v00, vsubq_f32(v10, v00), dg);
+    const float32x4_t v1 = vmlaq_n_f32(v01, vsubq_f32(v11, v01), dg);
+    const float32x4_t value = vmlaq_n_f32(v0, vsubq_f32(v1, v0), db);
+
+    // vcvtaq_s32_f32 is ARM64 fcvtas: round-half-away-from-zero, matching
+    // std::lround in one instruction. Saturating narrows clamp to 0..255.
+    const int32x4_t rounded = vcvtaq_s32_f32(value);
+    const uint16x8_t narrowed_wide = vcombine_u16(vqmovun_s32(rounded), vdup_n_u16(0));
+    const uint8x8_t narrowed = vqmovn_u16(narrowed_wide);
+    const uint32_t packed = vget_lane_u32(vreinterpret_u32_u8(narrowed), 0);
+    std::memcpy(out, &packed, sizeof(packed));
+#else
+    for (int32_t c = 0; c < 4; ++c) {
+        const float v000 = static_cast<float>(p000[c]);
+        const float v100 = static_cast<float>(p100[c]);
+        const float v010 = static_cast<float>(p010[c]);
+        const float v110 = static_cast<float>(p110[c]);
+        const float v001 = static_cast<float>(p001[c]);
+        const float v101 = static_cast<float>(p101[c]);
+        const float v011 = static_cast<float>(p011[c]);
+        const float v111 = static_cast<float>(p111[c]);
 
         const float v00 = v000 + (v100 - v000) * dr;
         const float v10 = v010 + (v110 - v010) * dr;
@@ -147,8 +180,10 @@ void RgbToCmykLut(const uint8_t* lut, int32_t grid, uint8_t r, uint8_t g, uint8_
         const float v0 = v00 + (v10 - v00) * dg;
         const float v1 = v01 + (v11 - v01) * dg;
         const float value = v0 + (v1 - v0) * db;
-        out[c] = static_cast<uint8_t>(std::clamp(static_cast<int32_t>(std::lround(value)), 0, 255));
+        out[c] = static_cast<uint8_t>(
+            std::clamp(static_cast<int32_t>(std::lround(value)), 0, 255));
     }
+#endif
 }
 
 // Reusable buffers for one image-conversion pass. The image pass can see many
@@ -226,12 +261,18 @@ int32_t EncodeSamplesToCmykJpeg(const uint8_t* samples, int64_t samples_len, int
         local_cmyk = std::make_unique_for_overwrite<uint8_t[]>(cmyk_len);
         cmyk = local_cmyk.get();
     }
+    const bool use_lut = components == 3 && lut != nullptr;
+    const int32_t lut_last = use_lut ? lut_grid - 1 : 0;
+    const float lut_scale = use_lut ? static_cast<float>(lut_last) / 255.0f : 0.0f;
+    const size_t lut_stride_g = use_lut ? static_cast<size_t>(lut_grid) * 4u : 0u;
+    const size_t lut_stride_r = use_lut ? static_cast<size_t>(lut_grid) * lut_stride_g : 0u;
     for (int64_t i = 0; i < pixels; ++i) {
         uint8_t* dst = cmyk + static_cast<size_t>(i) * 4u;
         if (components == 3) {
             const uint8_t* src = samples + static_cast<size_t>(i) * 3u;
-            if (lut) {
-                RgbToCmykLut(lut, lut_grid, src[0], src[1], src[2], dst);
+            if (use_lut) {
+                RgbToCmykLut(lut, lut_last, lut_scale, lut_stride_g, lut_stride_r, src[0], src[1],
+                             src[2], dst);
             } else {
                 RgbToCmyk(src[0], src[1], src[2], extract_black, dst);
             }

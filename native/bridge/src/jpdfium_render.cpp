@@ -99,133 +99,192 @@ inline int bitmapFormatForRenderer() {
 }
 
 #ifdef JPDFIUM_HAS_SKIA
-static const auto kUnpremulTable = [] {
-    std::array<std::array<uint8_t, 256>, 256> table{};
+// Exact fixed-point reciprocal table (1 KiB vs 64 KiB runtime-init LUT):
+// for all a in 1..255 and v in 0..a, ((v * kUnpremulScale[a] + 32768u) >> 16)
+// equals (v * 255 + a / 2) / a bit-for-bit.
+inline constexpr std::array<uint32_t, 256> kUnpremulScale = [] {
+    std::array<uint32_t, 256> table{};
     for (uint32_t a = 1; a < 256; ++a) {
-        for (uint32_t v = 0; v <= a; ++v) {
-            table[a][v] = static_cast<uint8_t>((v * 255 + a / 2) / a);
-        }
-        for (uint32_t v = a + 1; v < 256; ++v) {
-            table[a][v] = 255;
-        }
+        table[a] = ((255u << 16) + a - 1u) / a;
     }
     return table;
 }();
 
-inline void bgraToRgbaInPlace(uint8_t* __restrict buf, int w, int h, int stride) {
-    if (stride == w * 4) {
-        int total = w * h;
-        int i = 0;
+inline uint8_t unpremulChannel(uint8_t v, uint8_t a, uint32_t scale) {
+    const uint32_t clamped = v < a ? v : a;
+    return static_cast<uint8_t>((clamped * scale + 32768u) >> 16);
+}
+
 #if defined(__ARM_NEON) || defined(__aarch64__)
-        for (; i + 16 <= total; i += 16) {
-            uint8x16x4_t pixels = vld4q_u8(buf + static_cast<std::ptrdiff_t>(i) * 4);
-            uint8x16_t b = pixels.val[0];
-            pixels.val[0] = pixels.val[2];
-            pixels.val[2] = b;
-            vst4q_u8(buf + static_cast<std::ptrdiff_t>(i) * 4, pixels);
-        }
-#elif defined(__SSSE3__)
-        const __m128i mask = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
-        for (; i + 4 <= total; i += 4) {
-            __m128i p = _mm_loadu_si128(
-                reinterpret_cast<const __m128i*>(buf + static_cast<std::ptrdiff_t>(i) * 4));
-            p = _mm_shuffle_epi8(p, mask);
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(buf + static_cast<std::ptrdiff_t>(i) * 4),
-                             p);
-        }
+inline uint32x4_t unpremulScaleVec(uint32_t alphas) {
+    uint32x4_t v = vdupq_n_u32(0);
+    v = vsetq_lane_u32(kUnpremulScale[alphas & 0xFFu], v, 0);
+    v = vsetq_lane_u32(kUnpremulScale[(alphas >> 8) & 0xFFu], v, 1);
+    v = vsetq_lane_u32(kUnpremulScale[(alphas >> 16) & 0xFFu], v, 2);
+    v = vsetq_lane_u32(kUnpremulScale[alphas >> 24], v, 3);
+    return v;
+}
+
+inline uint8x16_t unpremulChannelNeon16(uint8x16_t v, uint8x16_t a, uint32x4_t s0,
+                                        uint32x4_t s1, uint32x4_t s2, uint32x4_t s3) {
+    const uint8x16_t clamped = vminq_u8(v, a);
+    const uint16x8_t lo16 = vmovl_u8(vget_low_u8(clamped));
+    const uint16x8_t hi16 = vmovl_u8(vget_high_u8(clamped));
+    const uint32x4_t r0 = vrshrq_n_u32(vmulq_u32(vmovl_u16(vget_low_u16(lo16)), s0), 16);
+    const uint32x4_t r1 = vrshrq_n_u32(vmulq_u32(vmovl_u16(vget_high_u16(lo16)), s1), 16);
+    const uint32x4_t r2 = vrshrq_n_u32(vmulq_u32(vmovl_u16(vget_low_u16(hi16)), s2), 16);
+    const uint32x4_t r3 = vrshrq_n_u32(vmulq_u32(vmovl_u16(vget_high_u16(hi16)), s3), 16);
+    const uint16x8_t lo = vcombine_u16(vqmovn_u32(r0), vqmovn_u32(r1));
+    const uint16x8_t hi = vcombine_u16(vqmovn_u32(r2), vqmovn_u32(r3));
+    return vcombine_u8(vqmovn_u16(lo), vqmovn_u16(hi));
+}
+
+inline void unpremulNeon16(uint8x16x4_t& px) {
+    const uint8x16_t a = px.val[3];
+    const uint64_t alo = vgetq_lane_u64(vreinterpretq_u64_u8(a), 0);
+    const uint64_t ahi = vgetq_lane_u64(vreinterpretq_u64_u8(a), 1);
+    const uint32x4_t s0 = unpremulScaleVec(static_cast<uint32_t>(alo));
+    const uint32x4_t s1 = unpremulScaleVec(static_cast<uint32_t>(alo >> 32));
+    const uint32x4_t s2 = unpremulScaleVec(static_cast<uint32_t>(ahi));
+    const uint32x4_t s3 = unpremulScaleVec(static_cast<uint32_t>(ahi >> 32));
+    px.val[0] = unpremulChannelNeon16(px.val[0], a, s0, s1, s2, s3);
+    px.val[1] = unpremulChannelNeon16(px.val[1], a, s0, s1, s2, s3);
+    px.val[2] = unpremulChannelNeon16(px.val[2], a, s0, s1, s2, s3);
+}
 #endif
-        // Unaligned-safe: caller buffers only guarantee byte alignment.
-        for (; i < total; ++i) {
-            uint32_t px = 0;
-            std::memcpy(&px, buf + static_cast<std::ptrdiff_t>(i) * 4, sizeof(px));
-            uint32_t swapped =
-                (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
-            std::memcpy(buf + static_cast<std::ptrdiff_t>(i) * 4, &swapped, sizeof(swapped));
-        }
+
+inline void swapBgraRow(uint8_t* __restrict r, size_t w) {
+    size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    for (; i + 16 <= w; i += 16) {
+        uint8_t* p = r + static_cast<std::ptrdiff_t>(i) * 4;
+        uint8x16x4_t pixels = vld4q_u8(p);
+        uint8x16_t b = pixels.val[0];
+        pixels.val[0] = pixels.val[2];
+        pixels.val[2] = b;
+        vst4q_u8(p, pixels);
+    }
+#elif defined(__SSSE3__)
+    const __m128i mask = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+    for (; i + 4 <= w; i += 4) {
+        uint8_t* p = r + static_cast<std::ptrdiff_t>(i) * 4;
+        __m128i px = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        px = _mm_shuffle_epi8(px, mask);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(p), px);
+    }
+#endif
+    // Unaligned-safe: caller buffers only guarantee byte alignment.
+    for (; i < w; ++i) {
+        uint8_t* p = r + static_cast<std::ptrdiff_t>(i) * 4;
+        uint32_t px = 0;
+        std::memcpy(&px, p, sizeof(px));
+        uint32_t swapped =
+            (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
+        std::memcpy(p, &swapped, sizeof(swapped));
+    }
+}
+
+inline void bgraToRgbaInPlace(uint8_t* __restrict buf, int w, int h, int stride) {
+    if (w <= 0 || h <= 0) return;
+    const size_t width = static_cast<size_t>(w);
+    if (static_cast<size_t>(stride) == width * 4u) {
+        swapBgraRow(buf, width * static_cast<size_t>(h));
         return;
     }
 
     for (int row = 0; row < h; ++row) {
         uint8_t* r = buf + static_cast<std::ptrdiff_t>(row) * stride;
-        for (int col = 0; col < w; ++col) {
-            uint32_t px = 0;
-            std::memcpy(&px, r + static_cast<std::ptrdiff_t>(col) * 4, sizeof(px));
-            uint32_t swapped =
-                (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
-            std::memcpy(r + static_cast<std::ptrdiff_t>(col) * 4, &swapped, sizeof(swapped));
+        swapBgraRow(r, width);
+    }
+}
+
+template <bool Reverse>
+inline void unpremulRow(uint8_t* __restrict r, size_t count) {
+    size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    for (; i + 16 <= count; i += 16) {
+        uint8_t* p = r + static_cast<std::ptrdiff_t>(i) * 4;
+        uint8x16x4_t px = vld4q_u8(p);
+        const uint8x16_t a = px.val[3];
+        if (vminvq_u8(a) == 255) {
+            if constexpr (Reverse) {
+                const uint8x16_t b = px.val[0];
+                px.val[0] = px.val[2];
+                px.val[2] = b;
+                vst4q_u8(p, px);
+            }
+            continue;
+        }
+        if (vmaxvq_u8(a) == 0) {
+            const uint8x16_t zero = vdupq_n_u8(0);
+            px.val[0] = zero;
+            px.val[1] = zero;
+            px.val[2] = zero;
+            vst4q_u8(p, px);
+            continue;
+        }
+        unpremulNeon16(px);
+        if constexpr (Reverse) {
+            const uint8x16_t b = px.val[0];
+            px.val[0] = px.val[2];
+            px.val[2] = b;
+        }
+        vst4q_u8(p, px);
+    }
+#endif
+    for (; i < count; ++i) {
+        uint8_t* rp = r + static_cast<std::ptrdiff_t>(i) * 4;
+        const uint8_t a = rp[3];
+        if (a == 255) {
+            if constexpr (Reverse) {
+                const uint8_t b = rp[0];
+                rp[0] = rp[2];
+                rp[2] = b;
+            }
+            continue;
+        }
+        if (a == 0) {
+            rp[0] = 0;
+            rp[1] = 0;
+            rp[2] = 0;
+            continue;
+        }
+        const uint32_t scale = kUnpremulScale[a];
+        const uint8_t b = unpremulChannel(rp[0], a, scale);
+        const uint8_t g = unpremulChannel(rp[1], a, scale);
+        const uint8_t red = unpremulChannel(rp[2], a, scale);
+        if constexpr (Reverse) {
+            rp[0] = red;
+            rp[1] = g;
+            rp[2] = b;
+        } else {
+            rp[0] = b;
+            rp[1] = g;
+            rp[2] = red;
         }
     }
 }
 
 inline void unpremulAndSwapBgraInPlace(uint8_t* __restrict buf, int w, int h, int stride,
                                        bool reverse_byte_order) {
-    if (stride == w * 4) {
-        int total = w * h;
-        uint8_t* __restrict r = buf;
-        for (int i = 0; i < total; ++i, r += 4) {
-            uint8_t a = r[3];
-            if (a == 255) {
-                if (reverse_byte_order) {
-                    uint8_t b = r[0];
-                    r[0] = r[2];
-                    r[2] = b;
-                }
-                continue;
-            }
-            if (a == 0) {
-                r[0] = 0;
-                r[1] = 0;
-                r[2] = 0;
-                continue;
-            }
-            const auto& row = kUnpremulTable[a];
-            uint8_t b = row[r[0]];
-            uint8_t g = row[r[1]];
-            uint8_t red = row[r[2]];
-            if (reverse_byte_order) {
-                r[0] = red;
-                r[1] = g;
-                r[2] = b;
-            } else {
-                r[0] = b;
-                r[1] = g;
-                r[2] = red;
-            }
+    if (w <= 0 || h <= 0) return;
+    const size_t width = static_cast<size_t>(w);
+    if (static_cast<size_t>(stride) == width * 4u) {
+        const size_t total = width * static_cast<size_t>(h);
+        if (reverse_byte_order) {
+            unpremulRow<true>(buf, total);
+        } else {
+            unpremulRow<false>(buf, total);
         }
         return;
     }
 
     for (int row = 0; row < h; ++row) {
-        uint8_t* __restrict r = buf + static_cast<std::ptrdiff_t>(row) * stride;
-        for (int col = 0; col < w; ++col, r += 4) {
-            uint8_t a = r[3];
-            if (a == 255) {
-                if (reverse_byte_order) {
-                    uint8_t b = r[0];
-                    r[0] = r[2];
-                    r[2] = b;
-                }
-                continue;
-            }
-            if (a == 0) {
-                r[0] = 0;
-                r[1] = 0;
-                r[2] = 0;
-                continue;
-            }
-            const auto& row_tbl = kUnpremulTable[a];
-            uint8_t b = row_tbl[r[0]];
-            uint8_t g = row_tbl[r[1]];
-            uint8_t red = row_tbl[r[2]];
-            if (reverse_byte_order) {
-                r[0] = red;
-                r[1] = g;
-                r[2] = b;
-            } else {
-                r[0] = b;
-                r[1] = g;
-                r[2] = red;
-            }
+        uint8_t* r = buf + static_cast<std::ptrdiff_t>(row) * stride;
+        if (reverse_byte_order) {
+            unpremulRow<true>(r, width);
+        } else {
+            unpremulRow<false>(r, width);
         }
     }
 }

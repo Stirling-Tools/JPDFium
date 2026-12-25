@@ -130,6 +130,14 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- Native hot paths for Skia alpha unpremultiplication, padded BGRA channel
+  swapping, RGB-to-CMYK LUT interpolation, and packed text font lookup now use
+  smaller constexpr tables, ARM NEON vector paths, hoisted loop constants, and
+  transparent `string_view` lookup with bit-identical output on macOS arm64.
+  The macOS arm64 `libjpdfium.dylib` shrinks by 64.5 KiB (8,573,536 to
+  8,507,504 bytes) after replacing the 64 KiB runtime-initialized unpremul
+  table with a 1 KiB constexpr reciprocal table.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
