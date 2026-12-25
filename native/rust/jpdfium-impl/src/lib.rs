@@ -79,6 +79,34 @@ unsafe fn malloc_copy(data: &[u8]) -> *mut u8 {
     ptr
 }
 
+/// Transfer ownership of a `Vec<u8>` to a C caller.
+///
+/// On Unix Rust's global allocator is libc malloc, so the caller can free the
+/// buffer with `libc::free` / `jpdfium_rust_free` without an extra copy. On
+/// Windows the Vec lives on std's allocator, so copy to a libc allocation.
+/// Returns `None` when the buffer is empty or allocation fails.
+fn vec_to_c_buf(bytes: Vec<u8>) -> Option<(*mut u8, i64)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    #[cfg(not(windows))]
+    {
+        let mut bytes = bytes;
+        let len = bytes.len();
+        let ptr = bytes.as_mut_ptr();
+        std::mem::forget(bytes);
+        Some((ptr, len as i64))
+    }
+    #[cfg(windows)]
+    {
+        let ptr = malloc_copy(&bytes);
+        if ptr.is_null() {
+            return None;
+        }
+        Some((ptr, bytes.len() as i64))
+    }
+}
+
 /// Decompress ZLib (FlateDecode) bytes using flate2.
 /// Returns the raw content, or None on failure.
 fn flate2_decompress_zlib(data: &[u8]) -> Option<Vec<u8>> {
@@ -144,15 +172,14 @@ pub unsafe extern "C" fn jpdfium_rust_compress_pdf(
     let iterations = zopfli_iters.max(1) as u32;
 
     match compress_pdf_impl(input_slice, iterations) {
-        Ok(bytes) => {
-            let ptr = malloc_copy(&bytes);
-            if ptr.is_null() {
-                return JPDFIUM_ERR_ALLOC;
+        Ok(bytes) => match vec_to_c_buf(bytes) {
+            Some((ptr, len)) => {
+                *out_ptr = ptr;
+                *out_len = len;
+                JPDFIUM_OK
             }
-            *out_ptr = ptr;
-            *out_len = bytes.len() as i64;
-            JPDFIUM_OK
-        }
+            None => JPDFIUM_ERR_ALLOC,
+        },
         Err(_) => JPDFIUM_ERR_GENERIC,
     }
 }
@@ -179,38 +206,38 @@ fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn s
             // decode still have Filter set.
             let still_filtered = stream.dict.get(b"Filter").is_ok();
 
-            // Obtain raw (uncompressed) content as an owned Vec to avoid borrow
-            // conflicts when we later mutate stream.content.
-            let raw: Vec<u8> = if still_filtered {
+            if still_filtered {
                 // lopdf left this stream compressed - try flate2 as a fallback.
-                match flate2_decompress_zlib(&stream.content) {
-                    Some(decoded) => decoded,
-                    None => continue, // Cannot decode; leave stream untouched.
+                let Some(raw) = flate2_decompress_zlib(&stream.content) else {
+                    continue; // Cannot decode; leave stream untouched.
+                };
+                // Re-compress with zopfli. Only replace if we actually produce
+                // smaller output (zopfli_compress_zlib returns None otherwise).
+                if let Some(compressed) = zopfli_compress_zlib(&raw, iterations) {
+                    stream.content = compressed;
+                    // Ensure the Filter entry is set correctly (flate2-decoded
+                    // streams had their Filter removed by doc.decompress()).
+                    stream
+                        .dict
+                        .set("Filter", lopdf::Object::Name(b"FlateDecode".to_vec()));
+                } else {
+                    // flate2 decoded the stream but zopfli didn't help: store
+                    // the decoded bytes so the Filter entry remains consistent.
+                    stream.content = raw;
+                    // Filter entry already present - leave it.
                 }
-            } else {
-                stream.content.clone()
-            };
-
-            // Re-compress with zopfli.  Only replace if we actually produce
-            // smaller output (zopfli_compress_zlib returns None otherwise).
-            if let Some(compressed) = zopfli_compress_zlib(&raw, iterations) {
+            } else if let Some(compressed) = zopfli_compress_zlib(&stream.content, iterations) {
+                // Borrow the uncompressed content directly; only move a new
+                // buffer in when zopfli actually shrinks it.
                 stream.content = compressed;
-                // Ensure the Filter entry is set correctly (flate2-decoded
-                // streams had their Filter removed by doc.decompress()).
                 stream
                     .dict
                     .set("Filter", lopdf::Object::Name(b"FlateDecode".to_vec()));
-            } else if still_filtered {
-                // flate2 decoded the stream but zopfli didn't help: store the
-                // decoded bytes re-compressed with the default FlateDecode so
-                // the Filter entry remains consistent.
-                stream.content = raw;
-                // Filter entry already present - leave it.
             }
         }
     }
 
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(input.len());
     doc.save_to(&mut Cursor::new(&mut output))?;
     Ok(output)
 }
@@ -241,15 +268,14 @@ pub unsafe extern "C" fn jpdfium_rust_repair_lopdf(
     let input_slice = slice::from_raw_parts(input, input_len as usize);
 
     match repair_lopdf_impl(input_slice) {
-        Ok(bytes) => {
-            let ptr = malloc_copy(&bytes);
-            if ptr.is_null() {
-                return JPDFIUM_REPAIR_FAILED;
+        Ok(bytes) => match vec_to_c_buf(bytes) {
+            Some((ptr, len)) => {
+                *out_ptr = ptr;
+                *out_len = len;
+                JPDFIUM_REPAIR_FIXED
             }
-            *out_ptr = ptr;
-            *out_len = bytes.len() as i64;
-            JPDFIUM_REPAIR_FIXED
-        }
+            None => JPDFIUM_REPAIR_FAILED,
+        },
         Err(_) => JPDFIUM_REPAIR_FAILED,
     }
 }
@@ -261,7 +287,7 @@ fn repair_lopdf_impl(input: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>
     // See compress_pdf_impl: never save an empty shell whose trailer
     // references missing objects and report it as a successful repair.
     doc.catalog()?;
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(input.len());
     doc.save_to(&mut Cursor::new(&mut output))?;
     Ok(output)
 }
@@ -298,7 +324,18 @@ pub unsafe extern "C" fn jpdfium_rust_resize_pixels(
         || dst_width <= 0
         || dst_height <= 0
         || !(1..=4).contains(&components)
+        || components == 2
     {
+        return JPDFIUM_ERR_GENERIC;
+    }
+
+    let Some(expected_len) = (src_width as i64)
+        .checked_mul(src_height as i64)
+        .and_then(|pixels| pixels.checked_mul(components as i64))
+    else {
+        return JPDFIUM_ERR_GENERIC;
+    };
+    if src_len < expected_len {
         return JPDFIUM_ERR_GENERIC;
     }
 
@@ -319,15 +356,14 @@ pub unsafe extern "C" fn jpdfium_rust_resize_pixels(
         dst_height as u32,
         pixel_type,
     ) {
-        Ok(bytes) => {
-            let ptr = malloc_copy(&bytes);
-            if ptr.is_null() {
-                return JPDFIUM_ERR_ALLOC;
+        Ok(bytes) => match vec_to_c_buf(bytes) {
+            Some((ptr, len)) => {
+                *out_ptr = ptr;
+                *out_len = len;
+                JPDFIUM_OK
             }
-            *out_ptr = ptr;
-            *out_len = bytes.len() as i64;
-            JPDFIUM_OK
-        }
+            None => JPDFIUM_ERR_ALLOC,
+        },
         Err(_) => JPDFIUM_ERR_GENERIC,
     }
 }
@@ -344,9 +380,7 @@ fn resize_pixels_impl(
         return Err("dimensions must be non-zero".into());
     }
 
-    // from_slice_u8 requires &mut [u8]; clone so we own the data.
-    let mut src_buf = src.to_vec();
-    let src_image = FirImage::from_slice_u8(src_w, src_h, &mut src_buf, pixel_type)?;
+    let src_image = fir::images::ImageRef::new(src_w, src_h, src, pixel_type)?;
     let mut dst_image = FirImage::new(dst_w, dst_h, pixel_type);
 
     let mut resizer = fir::Resizer::new();
@@ -415,12 +449,11 @@ pub unsafe extern "C" fn jpdfium_rust_unpack_pixels(
             for y in 0..h {
                 let s = slice::from_raw_parts(src.add(y * stride), w * 3);
                 let d = slice::from_raw_parts_mut(dst.add(y * w), w);
-                for (x, di) in d.iter_mut().enumerate() {
-                    let o = x * 3;
+                for (px, di) in s.chunks_exact(3).zip(d.iter_mut()) {
                     *di = 0xFF00_0000
-                        | ((s[o] as u32) << 16)
-                        | ((s[o + 1] as u32) << 8)
-                        | (s[o + 2] as u32);
+                        | ((px[0] as u32) << 16)
+                        | ((px[1] as u32) << 8)
+                        | (px[2] as u32);
                 }
             }
         }
@@ -428,12 +461,11 @@ pub unsafe extern "C" fn jpdfium_rust_unpack_pixels(
             for y in 0..h {
                 let s = slice::from_raw_parts(src.add(y * stride), w * 4);
                 let d = slice::from_raw_parts_mut(dst.add(y * w), w);
-                for (x, di) in d.iter_mut().enumerate() {
-                    let o = x * 4;
-                    let k = s[o + 3] as u32;
-                    let c = 255 - (s[o] as u32 + k).min(255);
-                    let m = 255 - (s[o + 1] as u32 + k).min(255);
-                    let yy = 255 - (s[o + 2] as u32 + k).min(255);
+                for (px, di) in s.chunks_exact(4).zip(d.iter_mut()) {
+                    let k = px[3] as u32;
+                    let c = 255 - (px[0] as u32 + k).min(255);
+                    let m = 255 - (px[1] as u32 + k).min(255);
+                    let yy = 255 - (px[2] as u32 + k).min(255);
                     *di = 0xFF00_0000 | (c << 16) | (m << 8) | yy;
                 }
             }
@@ -442,12 +474,11 @@ pub unsafe extern "C" fn jpdfium_rust_unpack_pixels(
             for y in 0..h {
                 let s = slice::from_raw_parts(src.add(y * stride), w * 3);
                 let d = slice::from_raw_parts_mut(dst.add(y * w), w);
-                for (x, di) in d.iter_mut().enumerate() {
-                    let o = x * 3;
+                for (px, di) in s.chunks_exact(3).zip(d.iter_mut()) {
                     *di = 0xFF00_0000
-                        | ((s[o + 2] as u32) << 16)
-                        | ((s[o + 1] as u32) << 8)
-                        | (s[o] as u32);
+                        | ((px[2] as u32) << 16)
+                        | ((px[1] as u32) << 8)
+                        | (px[0] as u32);
                 }
             }
         }
@@ -455,12 +486,11 @@ pub unsafe extern "C" fn jpdfium_rust_unpack_pixels(
             for y in 0..h {
                 let s = slice::from_raw_parts(src.add(y * stride), w * 4);
                 let d = slice::from_raw_parts_mut(dst.add(y * w), w);
-                for (x, di) in d.iter_mut().enumerate() {
-                    let o = x * 4;
-                    *di = ((s[o + 3] as u32) << 24)
-                        | ((s[o + 2] as u32) << 16)
-                        | ((s[o + 1] as u32) << 8)
-                        | (s[o] as u32);
+                for (px, di) in s.chunks_exact(4).zip(d.iter_mut()) {
+                    *di = ((px[3] as u32) << 24)
+                        | ((px[2] as u32) << 16)
+                        | ((px[1] as u32) << 8)
+                        | (px[0] as u32);
                 }
             }
         }
@@ -504,13 +534,14 @@ pub unsafe extern "C" fn jpdfium_rust_compress_png(
     let options = oxipng::Options::from_preset(preset);
     match oxipng::optimize_from_memory(input_slice, &options) {
         Ok(optimized) if optimized.len() < input_slice.len() => {
-            let ptr = malloc_copy(&optimized);
-            if ptr.is_null() {
-                return JPDFIUM_ERR_ALLOC;
+            match vec_to_c_buf(optimized) {
+                Some((ptr, len)) => {
+                    *out_ptr = ptr;
+                    *out_len = len;
+                    JPDFIUM_OK
+                }
+                None => JPDFIUM_ERR_ALLOC,
             }
-            *out_ptr = ptr;
-            *out_len = optimized.len() as i64;
-            JPDFIUM_OK
         }
         Ok(_) => JPDFIUM_ERR_GENERIC,  // already optimal
         Err(_) => JPDFIUM_ERR_GENERIC, // not a valid PNG
@@ -733,13 +764,14 @@ unsafe fn encode_jpeg(
         _ => return JPDFIUM_ERR_GENERIC,
     };
 
-    let ptr = malloc_copy(&buffer);
-    if ptr.is_null() {
-        return JPDFIUM_ERR_ALLOC;
+    match vec_to_c_buf(buffer) {
+        Some((ptr, len)) => {
+            *out_ptr = ptr;
+            *out_len = len;
+            JPDFIUM_OK
+        }
+        None => JPDFIUM_ERR_ALLOC,
     }
-    *out_ptr = ptr;
-    *out_len = buffer.len() as i64;
-    JPDFIUM_OK
 }
 #[no_mangle]
 pub extern "C" fn jpdfium_has_rust() -> i32 {
@@ -950,18 +982,36 @@ unsafe fn encode_ccitt_g4(
     let data = slice::from_raw_parts(pixels, needed);
     let writer = fax::VecWriter::with_capacity(needed / 8 + 64);
     let mut encoder = fax::encoder::Encoder::new(writer);
+    let width = width as usize;
+    let full_bytes = width / 8;
+    let tail_bits = width % 8;
+    // A set bit is white unless inverted; compare each unpacked bit against
+    // this value so the invert branch stays out of the pixel loop.
+    let white_bit = if invert { 0 } else { 1 };
+    let mut line = Vec::with_capacity(width);
     for y in 0..height as usize {
         let row = &data[y * row_bytes..(y + 1) * row_bytes];
-        let line = (0..width as usize).map(|x| {
-            let bit = (row[x / 8] >> (7 - (x % 8))) & 1;
-            let white = if invert { bit == 0 } else { bit == 1 };
-            if white {
-                fax::Color::White
-            } else {
-                fax::Color::Black
+        line.clear();
+        for &byte in &row[..full_bytes] {
+            for shift in (0..8).rev() {
+                line.push(if ((byte >> shift) & 1) == white_bit {
+                    fax::Color::White
+                } else {
+                    fax::Color::Black
+                });
             }
-        });
-        if encoder.encode_line(line, width as u32).is_err() {
+        }
+        if tail_bits > 0 {
+            let byte = row[full_bytes];
+            for shift in ((8 - tail_bits)..8).rev() {
+                line.push(if ((byte >> shift) & 1) == white_bit {
+                    fax::Color::White
+                } else {
+                    fax::Color::Black
+                });
+            }
+        }
+        if encoder.encode_line(line.iter().copied(), width as u32).is_err() {
             return JPDFIUM_ERR_GENERIC;
         }
     }
@@ -970,13 +1020,14 @@ unsafe fn encode_ccitt_g4(
         Err(_) => return JPDFIUM_ERR_GENERIC,
     };
     let buffer = writer.finish();
-    let ptr = malloc_copy(&buffer);
-    if ptr.is_null() {
-        return JPDFIUM_ERR_ALLOC;
+    match vec_to_c_buf(buffer) {
+        Some((ptr, len)) => {
+            *out_ptr = ptr;
+            *out_len = len;
+            JPDFIUM_OK
+        }
+        None => JPDFIUM_ERR_ALLOC,
     }
-    *out_ptr = ptr;
-    *out_len = buffer.len() as i64;
-    JPDFIUM_OK
 }
 
 /// Encode a packed 1-bit image as a PDF JBIG2 fragment pair.
@@ -1054,13 +1105,25 @@ unsafe fn encode_jbig2(
         return JPDFIUM_ERR_INVALID;
     }
     let packed = slice::from_raw_parts(pixels, needed);
-    let mut raster = Vec::with_capacity(width as usize * height as usize);
+    let width = width as usize;
+    let full_bytes = width / 8;
+    let tail_bits = width % 8;
+    // A set bit means white (raster 0) unless inverted, so the unpacked
+    // raster value is `bit ^ white_bit`.
+    let white_bit = if invert { 0 } else { 1 };
+    let mut raster = Vec::with_capacity(width * height as usize);
     for y in 0..height as usize {
         let row = &packed[y * row_bytes..(y + 1) * row_bytes];
-        for x in 0..width as usize {
-            let bit = (row[x / 8] >> (7 - (x % 8))) & 1;
-            let white = if invert { bit == 0 } else { bit == 1 };
-            raster.push(if white { 0 } else { 1 });
+        for &byte in &row[..full_bytes] {
+            for shift in (0..8).rev() {
+                raster.push(((byte >> shift) & 1) ^ white_bit);
+            }
+        }
+        if tail_bits > 0 {
+            let byte = row[full_bytes];
+            for shift in ((8 - tail_bits)..8).rev() {
+                raster.push(((byte >> shift) & 1) ^ white_bit);
+            }
         }
     }
     let context =
@@ -1074,22 +1137,24 @@ unsafe fn encode_jbig2(
         Ok(encoded) => encoded,
         Err(_) => return JPDFIUM_ERR_GENERIC,
     };
-    let page_ptr = malloc_copy(&encoded.page_data);
-    if page_ptr.is_null() {
+    let jbig2enc_rust::Jbig2EncodeResult {
+        page_data,
+        global_data,
+    } = encoded;
+    let Some((page_ptr, page_len_value)) = vec_to_c_buf(page_data) else {
         return JPDFIUM_ERR_ALLOC;
-    }
+    };
     *page_out = page_ptr;
-    *page_len = encoded.page_data.len() as i64;
-    if let Some(globals) = encoded.global_data {
-        let globals_ptr = malloc_copy(&globals);
-        if globals_ptr.is_null() {
+    *page_len = page_len_value;
+    if let Some(globals) = global_data {
+        let Some((globals_ptr, globals_len_value)) = vec_to_c_buf(globals) else {
             libc::free(page_ptr as *mut libc::c_void);
             *page_out = std::ptr::null_mut();
             *page_len = 0;
             return JPDFIUM_ERR_ALLOC;
-        }
+        };
         *globals_out = globals_ptr;
-        *globals_len = globals.len() as i64;
+        *globals_len = globals_len_value;
     }
     JPDFIUM_OK
 }
@@ -1134,10 +1199,15 @@ fn language_from_locale_values(
 }
 
 fn shaping_language() -> Option<Language> {
-    let lc_all = std::env::var("LC_ALL").ok();
-    let lc_ctype = std::env::var("LC_CTYPE").ok();
-    let lang = std::env::var("LANG").ok();
-    language_from_locale_values(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref())
+    static CACHED_LANG: std::sync::OnceLock<Option<Language>> = std::sync::OnceLock::new();
+    CACHED_LANG
+        .get_or_init(|| {
+            let lc_all = std::env::var("LC_ALL").ok();
+            let lc_ctype = std::env::var("LC_CTYPE").ok();
+            let lang = std::env::var("LANG").ok();
+            language_from_locale_values(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref())
+        })
+        .clone()
 }
 
 /// Reject a shape result that failed or silently dropped glyphs because the
