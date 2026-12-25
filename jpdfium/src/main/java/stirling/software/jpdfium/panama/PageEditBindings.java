@@ -345,20 +345,23 @@ public final class PageEditBindings {
      * fails.
      */
     public static String pageObjectMarkName(MemorySegment mark) {
-        if (mark == null || mark.equals(MemorySegment.NULL)
-                || FPDFPageObjMark_GetName == null) {
+        return pageObjectMarkName(mark, FPDFPageObjMark_GetName);
+    }
+
+    static String pageObjectMarkName(MemorySegment mark, MethodHandle getName) {
+        if (mark == null || mark.equals(MemorySegment.NULL) || getName == null) {
             return "";
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment probeLen = arena.allocate(NativeLayouts.C_ULONG);
-            invokePageObjectMarkGetName(mark, MemorySegment.NULL, 0, probeLen);
+            int probeOk = invokePageObjectMarkGetName(getName, mark, MemorySegment.NULL, 0, probeLen);
             long needed = readUlong(probeLen);
-            if (needed <= 2 || needed > Integer.MAX_VALUE || (needed & 1L) != 0) {
+            if (probeOk == 0 || needed <= 2 || needed > Integer.MAX_VALUE || (needed & 1L) != 0) {
                 return "";
             }
             MemorySegment buf = arena.allocate(needed);
             MemorySegment outLen = arena.allocate(NativeLayouts.C_ULONG);
-            int ok = invokePageObjectMarkGetName(mark, buf, needed, outLen);
+            int ok = invokePageObjectMarkGetName(getName, mark, buf, needed, outLen);
             long written = readUlong(outLen);
             if (ok == 0 || written <= 2 || written > buf.byteSize()
                     || (written & 1L) != 0) {
@@ -371,14 +374,13 @@ public final class PageEditBindings {
         }
     }
 
-    private static int invokePageObjectMarkGetName(MemorySegment mark, MemorySegment buffer,
-                                                   long bufferSize, MemorySegment outLen)
+    private static int invokePageObjectMarkGetName(MethodHandle getName, MemorySegment mark,
+                                                   MemorySegment buffer, long bufferSize,
+                                                   MemorySegment outLen)
             throws Throwable {
         return NativeLayouts.C_ULONG_IS_64_BIT
-                ? (int) FPDFPageObjMark_GetName.invokeExact(
-                        mark, buffer, bufferSize, outLen)
-                : (int) FPDFPageObjMark_GetName.invokeExact(
-                        mark, buffer, (int) bufferSize, outLen);
+                ? (int) getName.invokeExact(mark, buffer, bufferSize, outLen)
+                : (int) getName.invokeExact(mark, buffer, (int) bufferSize, outLen);
     }
 
     private static long readUlong(MemorySegment segment) {
