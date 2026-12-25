@@ -9,10 +9,14 @@
 // The input is a complete PDF. Derived page indices and crop rectangles are
 // bounded and deterministic, so a crash is reproducible from the artifact.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <vector>
 
 #include "jpdfium.h"
 
@@ -38,11 +42,133 @@ float unit(const uint8_t* data, size_t size, size_t offset) {
     return static_cast<float>(data[offset % size]) / 255.0f;
 }
 
+std::string assemblePdf(const std::vector<std::string>& objects) {
+    std::string body = "%PDF-1.4\n";
+    std::vector<size_t> offsets;
+    offsets.reserve(objects.size());
+    for (size_t i = 0; i < objects.size(); ++i) {
+        offsets.push_back(body.size());
+        body += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const size_t xrefOffset = body.size();
+    body += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
+    char line[64];
+    for (size_t offset : offsets) {
+        std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offset);
+        body += line;
+    }
+    body += "trailer\n<< /Size " + std::to_string(objects.size() + 1) +
+            " /Root 1 0 R >>\nstartxref\n" + std::to_string(xrefOffset) + "\n%%EOF\n";
+    return body;
+}
+
+std::string makeManyWordsPdf(size_t wordCount) {
+    std::string content = "BT /F1 6 Tf\n";
+    for (size_t i = 0; i < wordCount; ++i) {
+        const size_t col = i % 36;
+        const size_t row = i / 36;
+        const size_t x = 6 + col * 18;
+        const size_t y = 20 + row * 12;
+        content += "1 0 0 1 " + std::to_string(x) + " " + std::to_string(y) + " Tm (x) Tj\n";
+    }
+    content += "ET\n";
+    const std::string pageBox =
+        "0 0 " + std::to_string(720) + " " + std::to_string(20 + ((wordCount / 36) + 1) * 12 + 30);
+    return assemblePdf({
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [" + pageBox +
+            "] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "endstream",
+    });
+}
+
+void exerciseCropRegression(size_t wordCount) {
+    const std::string pdf = makeManyWordsPdf(wordCount);
+    int64_t doc = 0;
+    if (jpdfium_doc_open_bytes(reinterpret_cast<const uint8_t*>(pdf.data()),
+                               static_cast<int64_t>(pdf.size()), &doc) != JPDFIUM_OK)
+        return;
+    int64_t page = 0;
+    if (jpdfium_page_open(doc, 0, &page) == JPDFIUM_OK) {
+        if (jpdfium_crop_remove_content(page, 0.0f, 0.0f, 1.0f, 1.0f) != JPDFIUM_OK) abort();
+        jpdfium_page_close(page);
+    }
+    uint8_t* saved = nullptr;
+    int64_t savedLen = 0;
+    if (jpdfium_doc_save_bytes(doc, &saved, &savedLen) != JPDFIUM_OK) abort();
+    freeBuffer(saved);
+    jpdfium_doc_close(doc);
+}
+
+std::string makeInlineImagePdf() {
+    std::string content = "q 20 0 0 20 10 10 cm\nBI /W 2 /H 2 /CS /DeviceRGB /BPC 8 ID\n";
+    static constexpr uint8_t kPixels[12] = {
+        255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255,
+    };
+    content.append(reinterpret_cast<const char*>(kPixels), sizeof(kPixels));
+    content += "\nEI Q\n";
+    return assemblePdf({
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] "
+        "/Resources << >> /Contents 4 0 R >>",
+        "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "endstream",
+    });
+}
+
+void runSyntheticPdfxInlineRegression() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    const std::string pdf = makeInlineImagePdf();
+    uint8_t* converted = nullptr;
+    int64_t convertedLen = 0;
+    char message[256] = {0};
+    const int32_t rc = jpdfium_pdfx_prepare_bytes(
+        reinterpret_cast<const uint8_t*>(pdf.data()), static_cast<int64_t>(pdf.size()), 3, nullptr,
+        0, JPDFIUM_PDFX_CONVERT_COLOURS | JPDFIUM_PDFX_CONVERT_IMAGES, 75, &converted,
+        &convertedLen, message, sizeof(message));
+    if (rc == JPDFIUM_ERR_NOT_FOUND) return;
+    if (rc != JPDFIUM_OK || !converted || convertedLen <= 0) abort();
+    int64_t doc = 0;
+    if (jpdfium_doc_open_bytes(converted, convertedLen, &doc) != JPDFIUM_OK) abort();
+    freeBuffer(converted);
+    int64_t page = 0;
+    if (jpdfium_page_open(doc, 0, &page) != JPDFIUM_OK) abort();
+    uint8_t* rgba = nullptr;
+    int32_t width = 0;
+    int32_t height = 0;
+    if (jpdfium_render_page(page, 36, &rgba, &width, &height) != JPDFIUM_OK || !rgba) abort();
+    bool sawNonWhite = false;
+    for (int32_t i = 0; i < width * height; ++i) {
+        const uint8_t* p = rgba + static_cast<size_t>(i) * 4;
+        if (p[0] != 255 || p[1] != 255 || p[2] != 255) sawNonWhite = true;
+    }
+    jpdfium_free_buffer(rgba);
+    jpdfium_page_close(page);
+    jpdfium_doc_close(doc);
+    if (!sawNonWhite) abort();
+}
+
+void runSyntheticCropRegressions() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    // 40 outside-crop words cross the 16-annotation batch boundary three times.
+    exerciseCropRegression(40);
+    // 540 isolated words exceed the 512-region cap and force the fission fallback.
+    exerciseCropRegression(540);
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 16 || size > kMaxInputSize) return 0;
     ensureInit();
+    runSyntheticCropRegressions();
+    runSyntheticPdfxInlineRegression();
 
     int64_t doc = 0;
     if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &doc) != JPDFIUM_OK) return 0;

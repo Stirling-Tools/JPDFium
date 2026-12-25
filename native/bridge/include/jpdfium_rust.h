@@ -30,7 +30,7 @@ JPDFIUM_EXPORT int32_t jpdfium_has_rust(void);
 // @param out_ptr        [out] Pointer to allocated output buffer (caller must free
 //                       with jpdfium_rust_free)
 // @param out_len        [out] Length of output buffer
-// @param zopfli_iters   Number of zopfli iterations (5=fast, 15=default, 100=max)
+// @param zopfli_iters   Number of zopfli iterations (5=fast, 15=default, 50=max)
 // @return 0 on success, -1 on error, JPDFIUM_ERR_NATIVE(-99) if unavailable
 JPDFIUM_EXPORT int32_t jpdfium_rust_compress_pdf(const uint8_t* input, int64_t input_len,
                                                  uint8_t** out_ptr, int64_t* out_len,

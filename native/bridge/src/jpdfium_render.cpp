@@ -1030,6 +1030,9 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
         if (count > 0 && !documentRoundTrips(core.doc, true)) {
             return JPDFIUM_ERR_CONTENT_MUTATED;
         }
+        // Every page is now a freshly rendered bitmap and the rebuilt document
+        // round-tripped cleanly, so prior crop failures can no longer leak content.
+        core.strictCropMutatedFailedPages.clear();
         return JPDFIUM_OK;
     } catch (...) {
         return committed ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NATIVE;

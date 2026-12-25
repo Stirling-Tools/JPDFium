@@ -26,8 +26,9 @@ struct MemStream {
 static OPJ_SIZE_T mem_read(void* buf, OPJ_SIZE_T bytes, void* userData) {
     auto* ms = static_cast<MemStream*>(userData);
     if (ms->pos >= ms->len) return static_cast<OPJ_SIZE_T>(-1);
-    size_t toRead = (ms->pos + bytes > ms->len) ? (ms->len - ms->pos) : bytes;
-    memcpy(buf, ms->data + ms->pos, toRead);
+    const size_t avail = ms->len - ms->pos;
+    const size_t toRead = bytes > avail ? avail : bytes;
+    if (toRead > 0) memcpy(buf, ms->data + ms->pos, toRead);
     ms->pos += toRead;
     return static_cast<OPJ_SIZE_T>(toRead);
 }
@@ -35,13 +36,12 @@ static OPJ_SIZE_T mem_read(void* buf, OPJ_SIZE_T bytes, void* userData) {
 static OPJ_OFF_T mem_skip(OPJ_OFF_T bytes, void* userData) {
     auto* ms = static_cast<MemStream*>(userData);
     if (bytes < 0) {
-        if (ms->pos < static_cast<size_t>(-bytes))
-            ms->pos = 0;
-        else
-            ms->pos += bytes;
+        const uint64_t back = 0u - static_cast<uint64_t>(bytes);
+        ms->pos = (back >= ms->pos) ? 0 : static_cast<size_t>(ms->pos - back);
     } else {
-        ms->pos += static_cast<size_t>(bytes);
-        if (ms->pos > ms->len) ms->pos = ms->len;
+        const size_t fwd = static_cast<size_t>(bytes);
+        const size_t avail = ms->len - ms->pos;
+        ms->pos += fwd > avail ? avail : fwd;
     }
     return static_cast<OPJ_OFF_T>(bytes);
 }
@@ -198,12 +198,28 @@ JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t* jpxData, int64_t jpxLen
 
         if (!image) return JPDFIUM_ERR_INVALID;
 
-        *width = static_cast<int32_t>(image->x1 - image->x0);
-        *height = static_cast<int32_t>(image->y1 - image->y0);
+        const uint32_t uw = image->x1 > image->x0 ? image->x1 - image->x0 : 0;
+        const uint32_t uh = image->y1 > image->y0 ? image->y1 - image->y0 : 0;
+        if (uw == 0 || uh == 0 || uw > static_cast<uint32_t>(INT32_MAX) ||
+            uh > static_cast<uint32_t>(INT32_MAX) || image->numcomps == 0) {
+            opj_image_destroy(image);
+            return JPDFIUM_ERR_INVALID;
+        }
+        *width = static_cast<int32_t>(uw);
+        *height = static_cast<int32_t>(uh);
         *components = static_cast<int32_t>(image->numcomps);
         if (*width <= 0 || *height <= 0 || *components <= 0) {
             opj_image_destroy(image);
             return JPDFIUM_ERR_INVALID;
+        }
+
+        // Verify every component plane was decoded and matches the output grid
+        // (or reject unsupported subsampled planes instead of reading OOB).
+        for (int c = 0; c < *components; c++) {
+            if (!image->comps[c].data || image->comps[c].w != uw || image->comps[c].h != uh) {
+                opj_image_destroy(image);
+                return JPDFIUM_ERR_INVALID;
+            }
         }
 
         // Overflow-checked allocation: width * height * components must fit in
