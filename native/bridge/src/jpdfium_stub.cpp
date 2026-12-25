@@ -669,6 +669,10 @@ void jpdfium_doc_close(int64_t handle) noexcept {
 
 // Page Functions
 
+int32_t jpdfium_doc_rotate_pages(int64_t, int32_t, int32_t) noexcept {
+    return JPDFIUM_OK;
+}
+
 int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {
     if (!handle) return JPDFIUM_ERR_INVALID;
     auto dit = g_docs.find(doc);

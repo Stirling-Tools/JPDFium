@@ -1,5 +1,6 @@
 // jpdfium_document.cpp - Library lifecycle, document and page management.
 
+#include <epdf_view.h>
 #include <fpdf_doc.h>
 #include <fpdf_edit.h>
 #include <fpdf_ppo.h>
@@ -802,6 +803,69 @@ void jpdfium_doc_close(int64_t doc) noexcept {
     if (!w) return;
     DocHandleRegistry::instance().remove(w);
     delete w;
+}
+
+int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns, int32_t additive) noexcept {
+    try {
+        DocWrapper* w = decodeDoc(doc);
+        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        FPDF_DOCUMENT pdf = w->core->doc;
+        const int32_t delta = ((quarter_turns % 4) + 4) % 4;
+        const int count = FPDF_GetPageCount(pdf);
+        struct Update {
+            int index;
+            unsigned int object_number;
+            int target;
+        };
+        std::vector<Update> updates;
+        updates.reserve(static_cast<size_t>(count > 0 ? count : 0));
+        // Validate every page and compute every target before mutating any page,
+        // so a later unreadable page cannot leave earlier pages half-rotated.
+        for (int i = 0; i < count; ++i) {
+            int raw = 0;
+            if (EPDF_GetPageRotateByIndex(pdf, i, &raw) == 0) return JPDFIUM_ERR_NOT_FOUND;
+            const unsigned int object_number = EPDFDoc_GetPageObjectNumberByIndex(pdf, i);
+            int current = 0;
+            const bool have_current = raw % 90 == 0;
+            if (have_current) current = ((raw / 90) % 4 + 4) % 4;
+            if (object_number != 0) {
+                // Start load validates that the object is a page leaf without
+                // parsing its content; close immediately to keep the metadata path.
+                UniquePage leaf(EPDFDoc_StartLoadPageByObjectNumber(pdf, object_number, 0));
+                if (!leaf) return JPDFIUM_ERR_NOT_FOUND;
+                if (additive != 0 && !have_current) {
+                    current = FPDFPage_GetRotation(leaf.get()) & 3;
+                }
+            } else {
+                UniquePage page(FPDF_LoadPage(pdf, i));
+                if (!page) return JPDFIUM_ERR_NOT_FOUND;
+                if (additive != 0 && !have_current) {
+                    current = FPDFPage_GetRotation(page.get()) & 3;
+                }
+            }
+            const int target = additive != 0 ? (current + delta) & 3 : delta;
+            updates.push_back(Update{i, object_number, target});
+        }
+        bool mutated = false;
+        for (const Update& update : updates) {
+            bool updated = false;
+            if (update.object_number != 0) {
+                updated = EPDFDoc_SetPageRotationByObjectNumber(pdf, update.object_number,
+                                                                update.target) != 0;
+            }
+            if (!updated) {
+                UniquePage page(FPDF_LoadPage(pdf, update.index));
+                if (!page) {
+                    return mutated ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NOT_FOUND;
+                }
+                FPDFPage_SetRotation(page.get(), update.target);
+            }
+            mutated = true;
+        }
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
 }
 
 int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {

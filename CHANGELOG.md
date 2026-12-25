@@ -214,6 +214,13 @@ publishing workflows, not library releases, so they are not listed here.
   boxes to PDFium in groups of 16 instead of one call per box, so the page is
   rewritten once per group rather than once per match. A 200-page document with
   99,000 matches redacts in about 4 s instead of 16 s; output text is unchanged.
+- Bulk rotation updates page `/Rotate` through page object numbers without
+  loading page content where pages are indirect; direct-object pages use the
+  loaded-page fallback. Every page is validated before any rotation is applied.
+  `PdfPageGeometry.rotateAll` keeps setting an absolute angle; new `rotateAllBy`
+  adds to each page's existing rotation. Page handles opened before the call
+  keep cached dimensions and must be reopened. An 800-page vector document
+  rotated in 23 ms instead of 76 ms in the Stirling-PDF endpoint.
 
 ### Fixed
 
