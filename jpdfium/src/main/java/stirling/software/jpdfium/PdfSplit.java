@@ -451,14 +451,29 @@ public final class PdfSplit {
      */
     public static void extractPageRangeToFile(Path input, int fromPage, int toPage,
                                               Path output, StorageOptions options) throws IOException {
+        extractPageRangeToFile(input, fromPage, toPage, output, options, -1, true);
+    }
+
+    /**
+     * Shared range-to-file implementation. {@code knownTotalPages >= 0} avoids
+     * reopening the input just to validate the range, and {@code allowNativeFile}
+     * skips retrying the file-backed qpdf extract when it already failed for this
+     * range in {@link #extractPageRangesToFiles}.
+     */
+    private static void extractPageRangeToFile(Path input, int fromPage, int toPage,
+                                               Path output, StorageOptions options,
+                                               int knownTotalPages,
+                                               boolean allowNativeFile) throws IOException {
         if (input == null) throw new IllegalArgumentException("input must not be null");
         if (output == null) throw new IllegalArgumentException("output must not be null");
         if (fromPage < 0 || toPage < fromPage) {
             throw new IllegalArgumentException("Invalid range [%d..%d]".formatted(fromPage, toPage));
         }
-        int totalPages;
-        try (PdfDocument probe = PdfDocument.open(input)) {
-            totalPages = probe.pageCount();
+        int totalPages = knownTotalPages;
+        if (totalPages < 0) {
+            try (PdfDocument probe = PdfDocument.open(input)) {
+                totalPages = probe.pageCount();
+            }
         }
         if (fromPage >= totalPages || toPage >= totalPages) {
             throw new IllegalArgumentException(
@@ -470,15 +485,19 @@ public final class PdfSplit {
         for (int i = 0; i < count; i++) {
             pageIndices[i] = fromPage + i;
         }
-        if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isExtractFileSupported()
+        if (allowNativeFile && options.mode() != StorageOptions.Mode.MEMORY
+                && QpdfLib.isExtractFileSupported()
                 && stageNativeExtract(input, pageIndices, count, output, options)) {
             return;
         }
         if (options.mode() == StorageOptions.Mode.FILE) {
             throw new JPDFiumException("file-backed extract unavailable or failed");
         }
+        // The file-backed native extract already failed (or is not allowed here):
+        // force the in-memory range path so it does not retry QpdfLib.extractPagesToFile.
+        StorageOptions memoryOnly = StorageOptions.builder().memory().build();
         try (PdfDocument doc = PdfDocument.open(input);
-             PdfDocument part = extractPageRange(doc, fromPage, toPage, options)) {
+             PdfDocument part = extractPageRange(doc, fromPage, toPage, memoryOnly)) {
             // Save to a staging file first, then atomically replace the output.
             // A direct save to output would corrupt the file when output aliases input
             // (the document is still open), and a failed save would leave a partial file.
@@ -515,12 +534,18 @@ public final class PdfSplit {
         }
         rejectSharedOutputs(input, outputs);
         int written = 0;
+        boolean batchAttempted = false;
         if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isExtractRangesFilesSupported()) {
+            batchAttempted = true;
             written = Math.max(0, QpdfLib.extractRangesToFiles(
                     input, firstPages, lastPages, outputs, options.durable()));
         }
         for (int i = written; i < ranges.size(); i++) {
-            extractPageRangeToFile(input, firstPages[i], lastPages[i], outputs.get(i), options);
+            // Range `written` is the one the batched extract already failed on; later
+            // ranges were not attempted and may still succeed file-backed. When the
+            // batched path was not attempted at all, per-range native extraction stands.
+            extractPageRangeToFile(input, firstPages[i], lastPages[i], outputs.get(i), options,
+                    totalPages, !batchAttempted || i > written);
         }
     }
 
@@ -666,12 +691,14 @@ public final class PdfSplit {
     }
 
     private static List<Bookmark> filterBookmarksForIndices(List<Bookmark> bookmarks, List<Integer> sortedIndices) {
+        // Callers pass the distinct sorted indices from a Set; binarySearch keeps
+        // bookmark filtering O(log n) per bookmark instead of linear.
         List<Bookmark> result = new ArrayList<>();
         for (Bookmark bookmark : bookmarks) {
             List<Bookmark> filteredChildren = bookmark.hasChildren()
                     ? filterBookmarksForIndices(bookmark.children(), sortedIndices)
                     : Collections.emptyList();
-            int matchingIndex = sortedIndices.indexOf(bookmark.pageIndex());
+            int matchingIndex = Collections.binarySearch(sortedIndices, bookmark.pageIndex());
             boolean inSet = matchingIndex >= 0;
             if (inSet || !filteredChildren.isEmpty()) {
                 int newPageIndex = inSet ? matchingIndex : (!filteredChildren.isEmpty() ? filteredChildren.getFirst().pageIndex() : 0);
