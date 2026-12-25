@@ -381,6 +381,7 @@ int64_t jpdfium_abi_query(int32_t query) JPDFIUM_NOEXCEPT {
             return 1;
         case JPDFIUM_ABI_QUERY_HAS_SKIA:
         case JPDFIUM_ABI_QUERY_HAS_QPDF:
+        case JPDFIUM_ABI_QUERY_HAS_TURBOJPEG:
             return 0;
         default:
             return -1;
@@ -1011,6 +1012,10 @@ int32_t jpdfium_doc_flatten_annotations_display(int64_t) noexcept {
 }
 
 int32_t jpdfium_doc_flatten_to_images(int64_t, int32_t) noexcept {
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_doc_flatten_to_images_ex(int64_t, int32_t, int32_t, int64_t) noexcept {
     return JPDFIUM_OK;
 }
 

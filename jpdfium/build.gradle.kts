@@ -282,6 +282,7 @@ val jpdfiumFunctions = listOf(
     "jpdfium_doc_rebuild_clean", "jpdfium_page_replace_with_jpeg", "jpdfium_page_replace_with_jpeg_nv",
     "jpdfium_doc_verify_roundtrip",
     "jpdfium_doc_flatten_annotations", "jpdfium_doc_flatten_to_images",
+    "jpdfium_doc_flatten_to_images_ex",
     // Advanced Pattern Engine (PCRE2 JIT)
     "jpdfium_pcre2_compile", "jpdfium_pcre2_match_all", "jpdfium_pcre2_free",
     "jpdfium_luhn_validate",

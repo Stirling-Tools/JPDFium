@@ -648,14 +648,30 @@ namespace {
 constexpr size_t kRetainRasterFrameBytes = 32ull * 1024 * 1024;
 
 #ifdef JPDFIUM_HAS_TURBOJPEG
-// Optional JPEG quality for the raster embed, latched from the environment.
-int flattenJpegQuality() {
+// Configured JPEG quality: 1-100 picks quality, 0 (or invalid) lossless, -1 unset.
+int flattenJpegQualityEnv() {
     static const int quality = []() {
         const char* value = getenv("JPDFIUM_FLATTEN_JPEG_QUALITY");
-        return value ? static_cast<int>(std::strtol(value, nullptr, 10)) : 0;
+        if (!value) return -1;
+        char* end = nullptr;
+        const long parsed = std::strtol(value, &end, 10);
+        if (end == value || *end != '\0' || parsed < 0 || parsed > 100) return 0;
+        return static_cast<int>(parsed);
     }();
     return quality;
 }
+
+int resolveFlattenJpegQuality(int defaultQuality) {
+    const int configured = flattenJpegQualityEnv();
+    return configured < 0 ? defaultQuality : configured;
+}
+#else
+int resolveFlattenJpegQuality(int) {
+    return 0;
+}
+#endif
+
+#ifdef JPDFIUM_HAS_TURBOJPEG
 
 // FPDF_FILEACCESS reader over an in-memory JPEG buffer.
 int jpegGetBlock(void* param, unsigned long position, unsigned char* buffer, unsigned long size) {
@@ -666,6 +682,24 @@ int jpegGetBlock(void* param, unsigned long position, unsigned char* buffer, uns
     memcpy(buffer, jpeg->data() + position, size);
     return 1;
 }
+
+// Owns one TurboJPEG compressor so a throwing buffer allocation between init
+// and compression cannot leak the handle.
+struct TjCompressor {
+    tjhandle handle = tjInitCompress();
+
+    TjCompressor() = default;
+    ~TjCompressor() {
+        if (handle) tjDestroy(handle);
+    }
+
+    TjCompressor(const TjCompressor&) = delete;
+    TjCompressor& operator=(const TjCompressor&) = delete;
+
+    explicit operator bool() const {
+        return handle != nullptr;
+    }
+};
 
 // Encodes the rendered BGRx frame as a baseline JPEG and embeds it as a
 // DCTDecode stream instead of 6 MiB of raw pixels.
@@ -678,16 +712,15 @@ bool embedJpeg(FPDF_PAGEOBJECT imageObject, FPDF_BITMAP bmp, int quality) {
         return false;
     }
 
-    tjhandle tj = tjInitCompress();
+    TjCompressor tj;
     if (!tj) {
         return false;
     }
     std::vector<unsigned char> jpeg(static_cast<size_t>(tjBufSize(width, height, TJSAMP_420)));
     unsigned char* out = jpeg.data();
     unsigned long outSize = static_cast<unsigned long>(jpeg.size());
-    const int rc = tjCompress2(tj, pixels, width, stride, height, TJPF_BGRX, &out, &outSize,
+    const int rc = tjCompress2(tj.handle, pixels, width, stride, height, TJPF_BGRX, &out, &outSize,
                                TJSAMP_420, quality, TJFLAG_FASTDCT);
-    tjDestroy(tj);
     if (rc != 0 || outSize == 0) {
         return false;
     }
@@ -705,8 +738,10 @@ bool embedJpeg(FPDF_PAGEOBJECT imageObject, FPDF_BITMAP bmp, int quality) {
 // page of that bitmap at `insertAt`, leaving the original page in place. `bmp` is filled white
 // first: a page does not paint its own background, and a reused bitmap may still hold the previous
 // page's pixels. `page` is closed before the page tree is restructured.
+// `renderFlags` are the PDFium render flags (FPDF_ANNOT, FPDF_PRINTING, ...) for the raster.
 int32_t prepare_replacement_page(DocWrapper* dw, int32_t insertAt, UniquePage& page,
-                                 FPDF_BITMAP bmp, const RasterTarget& target) {
+                                 FPDF_BITMAP bmp, const RasterTarget& target, int renderFlags,
+                                 int jpegQuality) {
     try {
         const double w_pt = target.w_pt;
         const double h_pt = target.h_pt;
@@ -718,13 +753,12 @@ int32_t prepare_replacement_page(DocWrapper* dw, int32_t insertAt, UniquePage& p
             FS_MATRIX matrix = {static_cast<float>(w_px) / static_cast<float>(w_pt), 0, 0,
                                 static_cast<float>(h_px) / static_cast<float>(h_pt), 0, 0};
             FS_RECTF clip = {0, 0, static_cast<float>(w_px), static_cast<float>(h_px)};
-            FPDF_RenderPageBitmapWithMatrix(bmp, page.get(), &matrix, &clip,
-                                            FPDF_ANNOT | FPDF_PRINTING);
+            FPDF_RenderPageBitmapWithMatrix(bmp, page.get(), &matrix, &clip, renderFlags);
         } else {
-            FPDF_RenderPageBitmap(bmp, page.get(), 0, 0, w_px, h_px, 0, FPDF_ANNOT | FPDF_PRINTING);
+            FPDF_RenderPageBitmap(bmp, page.get(), 0, 0, w_px, h_px, 0, renderFlags);
         }
 #else
-        FPDF_RenderPageBitmap(bmp, page.get(), 0, 0, w_px, h_px, 0, FPDF_ANNOT | FPDF_PRINTING);
+        FPDF_RenderPageBitmap(bmp, page.get(), 0, 0, w_px, h_px, 0, renderFlags);
 #endif
 
         page.reset();  // done with the source page before restructuring the document
@@ -763,8 +797,8 @@ int32_t prepare_replacement_page(DocWrapper* dw, int32_t insertAt, UniquePage& p
         // needed afterwards and is released with bmp.
         // The DCT path stores one compressed image instead of the raw 6 MiB.
         bool embedded = false;
+        (void)jpegQuality;
 #ifdef JPDFIUM_HAS_TURBOJPEG
-        const int jpegQuality = flattenJpegQuality();
         embedded = jpegQuality > 0 && embedJpeg(imgObj.get(), bmp, jpegQuality);
 #endif
         if (!embedded && !FPDFImageObj_SetBitmap(nullptr, 0, imgObj.get(), bmp)) {
@@ -896,7 +930,9 @@ bool documentRoundTrips(FPDF_DOCUMENT doc, bool maySkip) {
 int32_t rasterize_page_into(DocWrapper* dw, int32_t pageIndex, UniquePage& page, FPDF_BITMAP bmp,
                             const RasterTarget& target, bool verify) {
     try {
-        const int32_t rc = prepare_replacement_page(dw, pageIndex + 1, page, bmp, target);
+        const int32_t rc =
+            prepare_replacement_page(dw, pageIndex + 1, page, bmp, target,
+                                     FPDF_ANNOT | FPDF_PRINTING, resolveFlattenJpegQuality(0));
         if (rc == JPDFIUM_ERR_CONTENT_MUTATED) {
             // The import committed a structural change before failing;
             // invalidate stale page handles before reporting it.
@@ -948,25 +984,18 @@ int32_t pageToImageImpl(int64_t docHandle, int32_t pageIndex, int32_t dpi, bool 
     }
 }
 
-}  // namespace
-
-int32_t jpdfium_page_to_image(int64_t docHandle, int32_t pageIndex, int32_t dpi) {
-    return pageToImageImpl(docHandle, pageIndex, dpi, true);
-}
-
-// Batch variant: callers verify once via jpdfium_doc_verify_roundtrip.
-int32_t jpdfium_page_to_image_nv(int64_t docHandle, int32_t pageIndex, int32_t dpi) {
-    return pageToImageImpl(docHandle, pageIndex, dpi, false);
-}
-
-int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
+int32_t flattenToImagesImpl(int64_t docHandle, int32_t dpi, int renderFlags,
+                            int64_t maxPixels) noexcept {
     // Until the originals are dropped the pass can still be undone, so a failure
     // before that point returns the plain error instead of CONTENT_MUTATED.
     bool committed = false;
     try {
         DocWrapper* dw = decodeDoc(docHandle);
         if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
-        if (dpi <= 0) return JPDFIUM_ERR_INVALID;
+        if (dpi <= 0 || maxPixels < 0) return JPDFIUM_ERR_INVALID;
+        // The scratch frame and embedJpeg are BGRx; honoring the caller's
+        // byte-order flag would swap red and blue in the embedded page.
+        renderFlags &= ~FPDF_REVERSE_BYTE_ORDER;
 
         DocCore& core = *dw->core;
         // Release an oversized scratch frame however this pass exits, so a failed
@@ -979,6 +1008,20 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
         } trim_on_exit{&core.rasterFrame};
 
         const int count = FPDF_GetPageCount(core.doc);
+        const int jpegQuality = resolveFlattenJpegQuality(85);
+        // Validate the configured pixel budget across the whole document before
+        // allocating a raster frame or staging any replacement page.
+        if (maxPixels > 0) {
+            for (int i = 0; i < count; ++i) {
+                UniquePage page(FPDF_LoadPage(core.doc, i));
+                if (!page) return JPDFIUM_ERR_NOT_FOUND;
+                const std::optional<RasterTarget> target = measure_raster_target(page.get(), dpi);
+                if (!target) return JPDFIUM_ERR_INVALID;
+                if (static_cast<int64_t>(target->w_px) * target->h_px > maxPixels) {
+                    return JPDFIUM_ERR_RENDER_LIMIT;
+                }
+            }
+        }
 
         // Replacements are appended, so the originals keep their indices while
         // every page is prepared and the pass can still be rolled back completely.
@@ -1002,8 +1045,8 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
             // share one frame, so a pass never holds two page-size bitmaps.
             FPDF_BITMAP frame = core.rasterFrame.acquire(target->w_px, target->h_px);
             if (!frame) return JPDFIUM_ERR_NATIVE;
-            const int32_t rc =
-                prepare_replacement_page(dw, FPDF_GetPageCount(core.doc), page, frame, *target);
+            const int32_t rc = prepare_replacement_page(dw, FPDF_GetPageCount(core.doc), page,
+                                                        frame, *target, renderFlags, jpegQuality);
             if (rc == JPDFIUM_ERR_CONTENT_MUTATED) {
                 // Import committed a structural change: do not roll back by
                 // index on a restructured tree. Invalidate page state and
@@ -1027,13 +1070,35 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
         // destroyed the document. Report the committed damage instead of
         // success. (The replacements are already in place and are not
         // rolled back past the commit point above.)
-        if (count > 0 && !documentRoundTrips(core.doc, true)) {
+        // Explicit verification: a missing temp file must not turn the check
+        // into success after the originals were dropped.
+        if (count > 0 && !documentRoundTrips(core.doc, false)) {
             return JPDFIUM_ERR_CONTENT_MUTATED;
         }
         return JPDFIUM_OK;
     } catch (...) {
         return committed ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NATIVE;
     }
+}
+
+}  // namespace
+
+int32_t jpdfium_page_to_image(int64_t docHandle, int32_t pageIndex, int32_t dpi) {
+    return pageToImageImpl(docHandle, pageIndex, dpi, true);
+}
+
+// Batch variant: callers verify once via jpdfium_doc_verify_roundtrip.
+int32_t jpdfium_page_to_image_nv(int64_t docHandle, int32_t pageIndex, int32_t dpi) {
+    return pageToImageImpl(docHandle, pageIndex, dpi, false);
+}
+
+int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
+    return flattenToImagesImpl(docHandle, dpi, FPDF_ANNOT | FPDF_PRINTING, 0);
+}
+
+int32_t jpdfium_doc_flatten_to_images_ex(int64_t docHandle, int32_t dpi, int32_t renderFlags,
+                                         int64_t maxPixels) noexcept {
+    return flattenToImagesImpl(docHandle, dpi, renderFlags, maxPixels);
 }
 
 namespace {

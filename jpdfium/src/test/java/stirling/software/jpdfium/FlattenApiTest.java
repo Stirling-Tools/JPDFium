@@ -23,6 +23,7 @@ import stirling.software.jpdfium.doc.PdfPageObjects;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.model.RenderResult;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.transform.PageOps;
 
@@ -763,6 +764,11 @@ class FlattenApiTest {
     @Test
     void fullFlattenUsesJpegAndScalesWithDpi() {
         assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
+        boolean jpegExpected = jpegEmbeddingExpected();
+        if (jpegExpected) {
+            assumeTrue(JpdfiumLib.supportsTurboJpeg(),
+                    "requires a native build with TurboJPEG");
+        }
         byte[] out72;
         byte[] out150;
         try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
@@ -776,5 +782,90 @@ class FlattenApiTest {
         assertTrue(out72.length > 0);
         assertTrue(out72.length <= out150.length,
                 "72 DPI (" + out72.length + " B) should not exceed 150 DPI (" + out150.length + " B)");
+        String raw = new String(out72, StandardCharsets.ISO_8859_1);
+        if (jpegExpected) {
+            assertTrue(raw.contains("/DCTDecode"),
+                    "full flatten must embed the default JPEG raster as DCTDecode");
+        } else {
+            assertFalse(raw.contains("/DCTDecode"),
+                    "JPDFIUM_FLATTEN_JPEG_QUALITY=0 must keep raw bitmaps");
+        }
+    }
+
+    private static boolean jpegEmbeddingExpected() {
+        return jpegEmbeddingExpected(System.getenv("JPDFIUM_FLATTEN_JPEG_QUALITY"));
+    }
+
+    static boolean jpegEmbeddingExpected(String value) {
+        if (value == null) return true;
+        int start = 0;
+        while (start < value.length() && Character.isWhitespace(value.charAt(start))) {
+            start++;
+        }
+        if (start == value.length()) return false;
+        try {
+            long parsed = Long.parseLong(value.substring(start));
+            return parsed >= 1 && parsed <= 100;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    @Test
+    void jpegQualityParsingMatchesNativeStrtol() {
+        assertTrue(jpegEmbeddingExpected(null));
+        assertTrue(jpegEmbeddingExpected("85"));
+        assertTrue(jpegEmbeddingExpected(" 85"));
+        assertTrue(jpegEmbeddingExpected("\t100"));
+        assertFalse(jpegEmbeddingExpected("0"));
+        assertFalse(jpegEmbeddingExpected("101"));
+        assertFalse(jpegEmbeddingExpected("85 "));
+        assertFalse(jpegEmbeddingExpected("abc"));
+    }
+
+    @Test
+    void singlePageFullFlattenStaysLosslessByDefault() {
+        assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
+        assumeTrue(System.getenv("JPDFIUM_FLATTEN_JPEG_QUALITY") == null,
+                "requires unset JPDFIUM_FLATTEN_JPEG_QUALITY");
+        byte[] flattened;
+        try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
+            doc.flattenPage(0, FlattenMode.FULL, 72);
+            flattened = doc.saveBytes();
+        }
+        assertFalse(new String(flattened, StandardCharsets.ISO_8859_1).contains("/DCTDecode"),
+                "flattenPage(FULL) must keep the lossless bitmap default");
+        byte[] converted;
+        try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
+            doc.convertPageToImage(0, 72);
+            converted = doc.saveBytes();
+        }
+        assertFalse(new String(converted, StandardCharsets.ISO_8859_1).contains("/DCTDecode"),
+                "convertPageToImage must keep the lossless bitmap default");
+    }
+
+    @Test
+    void fullFlattenHonorsConfiguredPixelBudget() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
+        String previous = System.getProperty("jpdfium.maxRenderPixels");
+        try {
+            System.setProperty("jpdfium.maxRenderPixels", "1");
+            try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
+                JPDFiumException e = assertThrows(JPDFiumException.class,
+                        () -> doc.flatten(FlattenMode.FULL, 72));
+                assertTrue(e.getMessage().contains("jpdfium.maxRenderPixels"),
+                        "message must name the configured bound: " + e.getMessage());
+            }
+            System.setProperty("jpdfium.maxRenderPixels", "0");
+            try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF)) {
+                assertDoesNotThrow(() -> doc.flatten(FlattenMode.FULL, 72));
+            }
+        } finally {
+            if (previous == null) {
+                System.clearProperty("jpdfium.maxRenderPixels");
+            } else {
+                System.setProperty("jpdfium.maxRenderPixels", previous);
+            }
+        }
     }
 }

@@ -345,6 +345,12 @@ int64_t jpdfium_abi_query(int32_t query) JPDFIUM_NOEXCEPT {
 #else
             return 0;
 #endif
+        case JPDFIUM_ABI_QUERY_HAS_TURBOJPEG:
+#ifdef JPDFIUM_HAS_TURBOJPEG
+            return 1;
+#else
+            return 0;
+#endif
         default:
             return -1;
     }

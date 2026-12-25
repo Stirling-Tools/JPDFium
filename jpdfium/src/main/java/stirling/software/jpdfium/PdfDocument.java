@@ -1052,12 +1052,15 @@ public final class PdfDocument implements AutoCloseable {
      *       replacing all content with an image. Nothing is selectable. Follows the
      *       on-screen view: screen-only markup is baked, while no-view, hidden and
      *       invisible annotations are left out. Runs {@code
-     *       jpdfium_doc_flatten_to_images}.</li>
+     *       jpdfium_doc_flatten_to_images_ex} with the selected annotation render
+     *       flags.</li>
      * </ul>
      *
      * <p>A whole-document pass holds the process-wide PDFium domain for its whole
      * duration, so other operations wait for it to finish; use
      * {@link #flattenPage(int, int)} for interactive work.
+     * {@link FlattenMode#FULL} enforces {@code jpdfium.maxRenderPixels} before any
+     * raster frame is allocated.
      *
      * @param mode what to flatten (see {@link FlattenMode})
      * @param dpi  render resolution for {@link FlattenMode#FULL} (ignored for other modes)
@@ -1105,28 +1108,13 @@ public final class PdfDocument implements AutoCloseable {
                 } finally {
                     if (hadAnnotations) markContentModified();
                 }
-                int count = pageCount();
-                List<byte[]> jpegs = new ArrayList<>(count);
-                float[] widths = new float[count];
-                float[] heights = new float[count];
-                for (int i = 0; i < count; i++) {
-                    try (PdfPage p = page(i)) {
-                        var sz = p.size();
-                        widths[i] = sz.width();
-                        heights[i] = sz.height();
-                        int renderFlags = includeNonPrintableAnnotations ? 0x01 : (0x01 | 0x800);
-                        BufferedImage img =
-                                p.renderAtFlags(dpi, renderFlags).toBufferedImage();
-                        jpegs.add(encodeJpeg(img, 0.85f));
-                    }
+                if (!JpdfiumLib.supportsFlattenToImagesEx()) {
+                    flattenFullLegacy(dpi, includeNonPrintableAnnotations);
+                    return;
                 }
+                int renderFlags = includeNonPrintableAnnotations ? 0x01 : (0x01 | 0x800);
                 try {
-                    for (int i = 0; i < count; i++) {
-                        JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i],
-                                heights[i], false);
-                    }
-                    JpdfiumLib.docVerifyRoundtrip(handle);
-                    JpdfiumLib.docRebuildClean(handle);
+                    JpdfiumLib.docFlattenToImages(handle, dpi, renderFlags);
                 } catch (JPDFiumException e) {
                     if (e.isContentMutated()) {
                         invalidateOpenPages();
@@ -1134,10 +1122,51 @@ public final class PdfDocument implements AutoCloseable {
                     }
                     throw e;
                 }
+                // The raster pass committed; record it before the rebuild runs.
+                markContentModified();
+                try {
+                    JpdfiumLib.docRebuildClean(handle);
+                } finally {
+                    // Refresh after the rebuild, including when it fails.
+                    invalidateOpenPages();
+                }
+            }
+        }
+    }
+
+    private void flattenFullLegacy(int dpi, boolean includeNonPrintableAnnotations) {
+        int count = pageCount();
+        List<byte[]> jpegs = new ArrayList<>(count);
+        float[] widths = new float[count];
+        float[] heights = new float[count];
+        for (int i = 0; i < count; i++) {
+            try (PdfPage p = page(i)) {
+                var sz = p.size();
+                widths[i] = sz.width();
+                heights[i] = sz.height();
+                int renderFlags = includeNonPrintableAnnotations ? 0x01 : (0x01 | 0x800);
+                BufferedImage img = p.renderAtFlags(dpi, renderFlags).toBufferedImage();
+                jpegs.add(encodeJpeg(img, 0.85f));
+            }
+        }
+        boolean committed = false;
+        try {
+            for (int i = 0; i < count; i++) {
+                JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i],
+                        heights[i], false);
+                committed = true;
+            }
+            JpdfiumLib.docVerifyRoundtrip(handle);
+            JpdfiumLib.docRebuildClean(handle);
+        } catch (JPDFiumException e) {
+            if (committed || e.isContentMutated()) {
                 invalidateOpenPages();
                 markContentModified();
             }
+            throw e;
         }
+        invalidateOpenPages();
+        markContentModified();
     }
 
     void replacePageWithJpeg(int pageIndex, byte[] jpegBytes, float wPt, float hPt) {
