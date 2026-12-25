@@ -67,6 +67,8 @@ public final class JpdfiumLib {
     /** The native call modified content and then failed; the document no longer matches disk. */
     public static final int ERR_CONTENT_MUTATED    = -10;
     public static final int ERR_ALLOC              = -12;
+    /** A rendered page exceeded the configured pixel budget. */
+    public static final int ERR_RENDER_LIMIT       = -13;
 
     // Image placement positions (match JPDFIUM_POSITION_* constants and Position enum ordinals)
     public static final int POSITION_TOP_LEFT      = 0;
@@ -183,6 +185,7 @@ public final class JpdfiumLib {
     public static final int ABI_Q_FILEWRITE_VERSION = 9;
     public static final int ABI_Q_HAS_SKIA = 10;
     public static final int ABI_Q_HAS_QPDF = 11;
+    public static final int ABI_Q_HAS_TURBOJPEG = 12;
 
     /**
      * ABI probes used by the loader, deliberately outside the execution domain.
@@ -360,6 +363,9 @@ public final class JpdfiumLib {
                     "Content was modified before the operation failed - " + ctx, ERR_CONTENT_MUTATED);
             case ERR_ALLOC             -> new JPDFiumException(
                     "Native output allocation failed - " + ctx, ERR_ALLOC);
+            case ERR_RENDER_LIMIT      -> new JPDFiumException(
+                    "Render exceeds configured pixel budget (jpdfium.maxRenderPixels) - " + ctx,
+                    ERR_RENDER_LIMIT);
             default                    -> new JPDFiumException("Native error " + rc + " - " + ctx);
         };
     }
@@ -1739,13 +1745,52 @@ public final class JpdfiumLib {
     }
 
     /**
-     * Rasterizes every page at {@code dpi} and replaces its content with that image. One render
-     * frame is reused until the page size changes, when it is reallocated.
+     * Rasterizes every page at {@code dpi} with print-view annotation flags and replaces its
+     * content with that image. Enforces the configured {@code jpdfium.maxRenderPixels} budget.
      */
     public static void docFlattenToImages(long doc, int dpi) {
+        docFlattenToImages(doc, dpi, 0x01 | 0x800);
+    }
+
+    /** Whether the loaded bridge was built with TurboJPEG. */
+    public static boolean supportsTurboJpeg() {
+        return abiQuery(ABI_Q_HAS_TURBOJPEG) == 1;
+    }
+
+    /** Whether the loaded bridge exports {@code jpdfium_doc_flatten_to_images_ex}. */
+    public static boolean supportsFlattenToImagesEx() {
+        return Symbols.find("jpdfium_doc_flatten_to_images_ex").isPresent();
+    }
+
+    /**
+     * Rasterizes every page at {@code dpi} with the supplied PDFium render flags and replaces its
+     * content with that image. One render frame is reused until the page size changes, when it is
+     * reallocated. Enforces the configured {@code jpdfium.maxRenderPixels} budget (0 = unlimited)
+     * before any raster frame is allocated.
+     *
+     * <p>On older bridges that only export {@code jpdfium_doc_flatten_to_images}, the legacy call
+     * remains available for the default render flags while the pixel budget is disabled.
+     */
+    public static void docFlattenToImages(long doc, int dpi, int renderFlags) {
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+        long maxPixels = maxRenderPixels();
+        if (!supportsFlattenToImagesEx()) {
+            if (maxPixels != 0
+                    || renderFlags != (0x01 | 0x800)
+                    || !Symbols.find("jpdfium_doc_flatten_to_images").isPresent()) {
+                throw new JPDFiumException(
+                        "Native bridge is missing jpdfium_doc_flatten_to_images_ex; rebuild natives");
+            }
+            PdfiumRuntime.execute(() -> {
+                check(JpdfiumH.jpdfium_doc_flatten_to_images(doc, dpi), "docFlattenToImages");
+            });
+            return;
+        }
         PdfiumRuntime.execute(() -> {
-            check(JpdfiumH.jpdfium_doc_flatten_to_images(doc, dpi), "docFlattenToImages");
+            check(
+                    JpdfiumH.jpdfium_doc_flatten_to_images_ex(
+                            doc, dpi, renderFlags, maxPixels),
+                    "docFlattenToImages");
         });
     }
 

@@ -214,6 +214,14 @@ publishing workflows, not library releases, so they are not listed here.
   boxes to PDFium in groups of 16 instead of one call per box, so the page is
   rewritten once per group rather than once per match. A 200-page document with
   99,000 matches redacts in about 4 s instead of 16 s; output text is unchanged.
+- Full-document flatten streams pages through the native JPEG path and reuses
+  one scratch frame instead of retaining every page's JPEG bytes on the Java
+  heap. A 120-page vector fixture at 150 DPI flattened in 5.8 s instead of
+  10.7 s in the Stirling-PDF endpoint, and Java heap in use after the pass fell
+  from 168 MB to 38 MB. Full-document flatten defaults to JPEG quality 85 when
+  `JPDFIUM_FLATTEN_JPEG_QUALITY` is unset; setting it to 0 keeps lossless raw
+  bitmaps. `flattenPage(..., FULL)` and `convertPageToImage` remain lossless by
+  default and use the environment quality only when set to 1-100.
 
 ### Fixed
 

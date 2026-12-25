@@ -246,6 +246,10 @@
     "downcalls": [
       {
         "returnType": "jint",
+        "parameterTypes": ["jlong", "jint", "jint", "jlong"]
+      },
+      {
+        "returnType": "jint",
         "parameterTypes": ["jlong", "jint", "void*", "jlong", "jfloat", "jfloat"]
       },
       {

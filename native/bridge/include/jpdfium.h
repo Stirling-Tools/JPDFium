@@ -47,6 +47,7 @@ extern "C" {
 #define JPDFIUM_ERR_CONTENT_MUTATED (-10)     // operation modified content, then failed
 #define JPDFIUM_ERR_PDFX_NONCONFORMANT (-11)  // PDF/X preparation failed
 #define JPDFIUM_ERR_ALLOC (-12)               // native output allocation failed
+#define JPDFIUM_ERR_RENDER_LIMIT (-13)        // render exceeds configured pixel budget
 #define JPDFIUM_ERR_NATIVE (-99)
 
 // Bridge ABI version and layout probe surface. Packaged Java/native
@@ -73,6 +74,7 @@ extern "C" {
 #define JPDFIUM_ABI_QUERY_FILEWRITE_VERSION (9)
 #define JPDFIUM_ABI_QUERY_HAS_SKIA (10)
 #define JPDFIUM_ABI_QUERY_HAS_QPDF (11)
+#define JPDFIUM_ABI_QUERY_HAS_TURBOJPEG (12)
 JPDFIUM_EXPORT uint32_t jpdfium_abi_version(void) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT int64_t jpdfium_abi_query(int32_t query) JPDFIUM_NOEXCEPT;
 
@@ -284,13 +286,22 @@ JPDFIUM_EXPORT int32_t jpdfium_doc_verify_roundtrip(int64_t doc) JPDFIUM_NOEXCEP
 // for the bake so the content matches the on-screen view. Used before rasterizing every page.
 //
 // jpdfium_doc_flatten_to_images: rasterizes every page at `dpi` and replaces its content with the
-// resulting image, borrowing one scratch frame from the document. It returns
-// JPDFIUM_ERR_CONTENT_MUTATED when a failure happens after an earlier page was already replaced
-// (the document no longer matches the one that was opened); a failure before any page was replaced
-// reports its own code.
+// resulting image, borrowing one scratch frame from the document. Renders with
+// FPDF_ANNOT | FPDF_PRINTING. It returns JPDFIUM_ERR_CONTENT_MUTATED when a failure happens after
+// an earlier page was already replaced (the document no longer matches the one that was opened); a
+// failure before any page was replaced reports its own code.
+//
+// jpdfium_doc_flatten_to_images_ex: same pass with explicit PDFium render flags (for example
+// FPDF_ANNOT to include non-printable annotations, or FPDF_ANNOT | FPDF_PRINTING for print view).
+// FPDF_REVERSE_BYTE_ORDER is cleared because the pass owns a BGRx scratch frame. A positive
+// maxPixels rejects a page whose target pixel count exceeds it (JPDFIUM_ERR_RENDER_LIMIT) before
+// allocating any raster frame; 0 means unlimited.
 JPDFIUM_EXPORT int32_t jpdfium_doc_flatten_annotations(int64_t doc) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT int32_t jpdfium_doc_flatten_annotations_display(int64_t doc) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT int32_t jpdfium_doc_flatten_to_images(int64_t doc, int32_t dpi) JPDFIUM_NOEXCEPT;
+JPDFIUM_EXPORT int32_t jpdfium_doc_flatten_to_images_ex(int64_t doc, int32_t dpi,
+                                                        int32_t renderFlags,
+                                                        int64_t maxPixels) JPDFIUM_NOEXCEPT;
 
 // Returns JSON: [{"i":0,"ox":10.1,"oy":20.2,"l":10.0,"r":18.0,"b":15.0,"t":27.0}, ...]
 JPDFIUM_EXPORT int32_t jpdfium_text_get_char_positions(int64_t page, char** json);

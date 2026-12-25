@@ -3186,6 +3186,69 @@ public class JpdfiumH extends JpdfiumH$shared {
         }
     }
 
+    private static class jpdfium_doc_flatten_to_images_ex {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            JpdfiumH.C_INT,
+            JpdfiumH.C_LONG,
+            JpdfiumH.C_INT,
+            JpdfiumH.C_INT,
+            JpdfiumH.C_LONG
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_doc_flatten_to_images_ex");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_doc_flatten_to_images_ex(int64_t doc, int32_t dpi, int32_t renderFlags, int64_t maxPixels)
+     * }
+     */
+    public static FunctionDescriptor jpdfium_doc_flatten_to_images_ex$descriptor() {
+        return jpdfium_doc_flatten_to_images_ex.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_doc_flatten_to_images_ex(int64_t doc, int32_t dpi, int32_t renderFlags, int64_t maxPixels)
+     * }
+     */
+    public static MethodHandle jpdfium_doc_flatten_to_images_ex$handle() {
+        return jpdfium_doc_flatten_to_images_ex.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int32_t jpdfium_doc_flatten_to_images_ex(int64_t doc, int32_t dpi, int32_t renderFlags, int64_t maxPixels)
+     * }
+     */
+    public static MemorySegment jpdfium_doc_flatten_to_images_ex$address() {
+        return jpdfium_doc_flatten_to_images_ex.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int32_t jpdfium_doc_flatten_to_images_ex(int64_t doc, int32_t dpi, int32_t renderFlags, int64_t maxPixels)
+     * }
+     */
+    public static int jpdfium_doc_flatten_to_images_ex(long doc, int dpi, int renderFlags, long maxPixels) {
+        var mh$ = jpdfium_doc_flatten_to_images_ex.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("jpdfium_doc_flatten_to_images_ex", doc, dpi, renderFlags, maxPixels);
+            }
+            return (int)mh$.invokeExact(doc, dpi, renderFlags, maxPixels);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class jpdfium_text_get_char_positions {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             JpdfiumH.C_INT,
