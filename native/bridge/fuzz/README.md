@@ -6,7 +6,7 @@ contract. Java Jazzer exercises the FFM and lifecycle layer separately.
 
 | Target | Major surface |
 | --- | --- |
-| `jpdfium_fuzz` | open/save (full + incremental), render, text, redaction entry points, flatten, repair, compression, N-up |
+| `jpdfium_fuzz` | open/save (full + incremental), render, form render-into, text, redaction entry points, flatten, repair, compression, N-up |
 | `jpdfium_lifecycle_fuzz` | page/document generations, stale handles, progressive rendering, invalidation, close ordering |
 | `jpdfium_document_ops_fuzz` | qpdf split/extract, merge, hard crop/content removal, sanitize, encryption/decryption, PDF/X preparation |
 | `jpdfium_redact_fuzz` | region/word/pattern/glyph redaction, mark/commit Object Fission, REDACT annotations, XMP and `/Info` redaction |
