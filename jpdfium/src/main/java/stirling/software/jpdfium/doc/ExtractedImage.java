@@ -7,6 +7,7 @@ import stirling.software.jpdfium.internal.ImageCodecs;
 import stirling.software.jpdfium.model.ImageFormat;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,6 +49,7 @@ public record ExtractedImage(
             }
         } else {
             int stride = width * 4;
+            int[] dst = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
             for (int y = 0; y < height && y * stride + stride <= decodedBytes.length; y++) {
                 for (int x = 0; x < width; x++) {
                     int off = y * stride + x * 4;
@@ -55,7 +57,7 @@ public record ExtractedImage(
                     int g = decodedBytes[off + 1] & 0xFF;
                     int r = decodedBytes[off + 2] & 0xFF;
                     int a = (off + 3 < decodedBytes.length) ? (decodedBytes[off + 3] & 0xFF) : 255;
-                    img.setRGB(x, y, (a << 24) | (r << 16) | (g << 8) | b);
+                    dst[y * width + x] = (a << 24) | (r << 16) | (g << 8) | b;
                 }
             }
         }

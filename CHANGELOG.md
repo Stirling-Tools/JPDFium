@@ -130,6 +130,15 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- Image pixel helpers in `PdfCompressor.meanAbsDiff`, `ExtractedImage`,
+  `PdfLongImage`, and `PdfThumbnails` now use `DataBufferInt` bulk access
+  instead of per-pixel `getRGB`/`setRGB` calls. `ImageCodecs` fallback encoding
+  no longer retries a failing codec repeatedly or buffers extra copies, closes
+  its `ImageOutputStream`, and pre-sizes `ByteArrayOutputStream`.
+  `PdfCompressor.pdfxAllowsJbig2` reuses already-scanned markers, and
+  `VipsImageConverter.thumbnail` opens the page once inside try-with-resources
+  to fix a leaked `PdfPage` handle.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,

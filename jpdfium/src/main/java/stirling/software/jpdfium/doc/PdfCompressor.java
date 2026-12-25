@@ -6,6 +6,8 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.RustBridgeBindings;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.awt.image.SinglePixelPackedSampleModel;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -251,7 +253,7 @@ public final class PdfCompressor {
         // JBIG2 is forbidden by PDF/X-1a and PDF/X-3 (PDF 1.3 profiles) and only
         // allowed from PDF/X-4 on. CCITT G4 is permitted by every PDF/X part.
         boolean jbig2 = opts.jbig2();
-        if (jbig2 && !pdfxAllowsJbig2(sourceBytes)) {
+        if (jbig2 && !pdfxAllowsJbig2(sourceBytes, markers)) {
             jbig2 = false;
             warnings.add("JBIG2 requested but the PDF/X profile forbids it; "
                     + "bilevel images keep their existing encoding");
@@ -837,6 +839,10 @@ public final class PdfCompressor {
     // is scanned first, then the catalog metadata stream, mirroring the PDF/A
     // claim detection above.
     static boolean pdfxAllowsJbig2(byte[] pdf) {
+        return pdfxAllowsJbig2(pdf, pdf == null ? null : scanMarkers(pdf));
+    }
+
+    private static boolean pdfxAllowsJbig2(byte[] pdf, Markers markers) {
         if (pdf == null) {
             return true;
         }
@@ -844,7 +850,7 @@ public final class PdfCompressor {
         if (claim.isPresent()) {
             return claim.get();
         }
-        byte[] xmp = catalogMetadata(pdf, scanMarkers(pdf));
+        byte[] xmp = catalogMetadata(pdf, markers);
         if (xmp == null) {
             return true;
         }
@@ -999,10 +1005,36 @@ public final class PdfCompressor {
         return worst;
     }
 
-    private static double meanAbsDiff(
+    static double meanAbsDiff(
             BufferedImage a, BufferedImage b, int x0, int y0, int tw, int th) {
         long sum = 0;
         long count = 0;
+        int width = a.getWidth();
+        int height = a.getHeight();
+        int[] dataA = intRaster(a, width, height);
+        int[] dataB = b.getWidth() == width && b.getHeight() == height
+                ? intRaster(b, width, height)
+                : null;
+        if (dataA != null && dataB != null) {
+            boolean bgrA = a.getType() == BufferedImage.TYPE_INT_BGR;
+            boolean bgrB = b.getType() == BufferedImage.TYPE_INT_BGR;
+            int aRedShift = bgrA ? 0 : 16;
+            int aBlueShift = bgrA ? 16 : 0;
+            int bRedShift = bgrB ? 0 : 16;
+            int bBlueShift = bgrB ? 16 : 0;
+            for (int y = y0; y < y0 + th; y++) {
+                int row = y * width;
+                for (int x = x0; x < x0 + tw; x++) {
+                    int pa = dataA[row + x];
+                    int pb = dataB[row + x];
+                    sum += Math.abs(((pa >> aRedShift) & 0xFF) - ((pb >> bRedShift) & 0xFF));
+                    sum += Math.abs(((pa >> 8) & 0xFF) - ((pb >> 8) & 0xFF));
+                    sum += Math.abs(((pa >> aBlueShift) & 0xFF) - ((pb >> bBlueShift) & 0xFF));
+                    count += 3;
+                }
+            }
+            return count == 0 ? 0.0 : (double) sum / count;
+        }
         for (int y = y0; y < y0 + th; y++) {
             for (int x = x0; x < x0 + tw; x++) {
                 int pa = a.getRGB(x, y);
@@ -1014,6 +1046,25 @@ public final class PdfCompressor {
             }
         }
         return count == 0 ? 0.0 : (double) sum / count;
+    }
+
+    private static int[] intRaster(BufferedImage img, int width, int height) {
+        int type = img.getType();
+        if (type != BufferedImage.TYPE_INT_ARGB
+                && type != BufferedImage.TYPE_INT_RGB
+                && type != BufferedImage.TYPE_INT_BGR) {
+            return null;
+        }
+        if (!(img.getRaster().getDataBuffer() instanceof DataBufferInt buffer)
+                || !(img.getRaster().getSampleModel() instanceof SinglePixelPackedSampleModel sampleModel)
+                || sampleModel.getScanlineStride() != width
+                || img.getRaster().getMinX() != 0
+                || img.getRaster().getMinY() != 0
+                || buffer.getOffset() != 0) {
+            return null;
+        }
+        int[] data = buffer.getData();
+        return data.length >= width * height ? data : null;
     }
 
     // Reopens the candidate and checks it still parses with the expected page count.

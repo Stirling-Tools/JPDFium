@@ -26,6 +26,8 @@ import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.ImageOutputStream;
+import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
 import stirling.software.jpdfium.model.ImageFormat;
 import stirling.software.jpdfium.spi.ImageCodec;
 
@@ -421,45 +423,94 @@ public final class ImageCodecs {
                 codec.encodeViewToFile(view, output, format, quality);
                 return;
             } catch (RuntimeException _) {
-                // fall through to the byte[] encode path
+                // fall through to the direct ImageIO fallback
             }
         }
-        byte[] bytes = encodeView(view, format, quality);
-        Files.write(output, bytes);
+        Files.write(output, encodeFallbackView(view, format, quality));
     }
 
     private static byte[] encodeFallbackView(RenderedPageView view, ImageFormat format, int quality) throws IOException {
         int width = view.width();
         int height = view.height();
-        // Fallback ImageIO path requires tight pixels: a padded stride would
-        // otherwise smuggle padding bytes as pixels. Compact row-by-row when
-        // the producer used padding (currently all producers are tight, but
-        // the contract allows padding).
-        byte[] pixels;
-        if (view.isTight()) {
-            pixels = new byte[(int) view.pixels().byteSize()];
-            view.pixels().asByteBuffer().get(pixels);
-        } else {
-            int stride = view.stride();
-            long rowBytes = (long) width * view.bands();
-            long capacity = view.pixels().byteSize();
-            if (stride <= 0 || rowBytes <= 0 || rowBytes > Integer.MAX_VALUE || stride < rowBytes
-                    || (long) (height - 1) * stride + rowBytes > capacity) {
-                throw new IllegalArgumentException("Invalid view stride " + stride);
-            }
-            int rowLen = (int) rowBytes;
-            pixels = new byte[Math.multiplyExact(Math.multiplyExact(width, height), view.bands())];
-            var src = view.pixels().asByteBuffer();
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException(
+                    "Invalid frame dimensions or payload length: " + width + "x" + height);
+        }
+        int stride = view.stride();
+        int bands = view.bands();
+        long rowBytes = (long) width * bands;
+        long capacity = view.pixels().byteSize();
+        if (stride <= 0 || rowBytes <= 0 || rowBytes > Integer.MAX_VALUE || stride < rowBytes
+                || (long) (height - 1) * stride + rowBytes > capacity) {
+            throw new IllegalArgumentException("Invalid view stride " + stride);
+        }
+        if (bands < 3) {
+            throw new IllegalArgumentException("Unsupported view bands " + bands);
+        }
+        boolean hasAlpha = format.supportsTransparency();
+        BufferedImage img = new BufferedImage(
+                width, height, hasAlpha ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+        int[] dst = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
+        PixelFormat pixelFormat = view.format();
+        boolean bgr = pixelFormat == PixelFormat.BGRA || pixelFormat == PixelFormat.BGRA_PREMUL;
+        var pixels = view.pixels();
+        if (bands == 4) {
+            var pixelLayout = ValueLayout.JAVA_INT_UNALIGNED
+                    .withOrder(ByteOrder.LITTLE_ENDIAN);
             for (int y = 0; y < height; y++) {
-                src.position(Math.toIntExact((long) y * stride));
-                src.get(pixels, y * rowLen, rowLen);
+                long row = (long) y * stride;
+                int out = y * width;
+                for (int x = 0; x < width; x++) {
+                    int value = pixels.get(pixelLayout, row + (long) x * 4);
+                    int argb;
+                    if (bgr) {
+                        argb = value;
+                    } else {
+                        argb = (value & 0xFF000000)
+                                | ((value & 0xFF) << 16)
+                                | (value & 0xFF00)
+                                | ((value >>> 16) & 0xFF);
+                    }
+                    dst[out + x] = hasAlpha ? argb : flattenForOpaque(argb);
+                }
+            }
+        } else {
+            for (int y = 0; y < height; y++) {
+                long row = (long) y * stride;
+                int out = y * width;
+                for (int x = 0; x < width; x++) {
+                    long off = row + (long) x * bands;
+                    int c0 = pixels.get(ValueLayout.JAVA_BYTE, off) & 0xFF;
+                    int c1 = pixels.get(ValueLayout.JAVA_BYTE, off + 1) & 0xFF;
+                    int c2 = pixels.get(ValueLayout.JAVA_BYTE, off + 2) & 0xFF;
+                    int a = bands >= 4
+                            ? pixels.get(ValueLayout.JAVA_BYTE, off + 3) & 0xFF
+                            : 255;
+                    int r = bgr ? c2 : c0;
+                    int b = bgr ? c0 : c2;
+                    int argb = (a << 24) | (r << 16) | (c1 << 8) | b;
+                    dst[out + x] = hasAlpha ? argb : flattenForOpaque(argb);
+                }
             }
         }
-        byte[] frame = new byte[8 + pixels.length];
-        writeLeInt32(frame, 0, width);
-        writeLeInt32(frame, 4, height);
-        System.arraycopy(pixels, 0, frame, 8, pixels.length);
-        return encodeFrame(frame, format, quality);
+        return imageIoEncode(img, format, quality);
+    }
+
+    private static int flattenForOpaque(int argb) {
+        int a = (argb >>> 24) & 0xFF;
+        int r = (argb >> 16) & 0xFF;
+        int g = (argb >> 8) & 0xFF;
+        int b = argb & 0xFF;
+        if (a == 0) {
+            r = 255;
+            g = 255;
+            b = 255;
+        } else if (a != 255) {
+            r = (r * a + 255 * (255 - a)) / 255;
+            g = (g * a + 255 * (255 - a)) / 255;
+            b = (b * a + 255 * (255 - a)) / 255;
+        }
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
     }
 
     /** Direct RGBA frame encoding (codec first, ImageIO fallback). */
@@ -494,7 +545,9 @@ public final class ImageCodecs {
     private static byte[] imageIoEncode(BufferedImage image, ImageFormat format, int quality)
             throws IOException {
         BufferedImage source = image;
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        long estimate = (long) source.getWidth() * source.getHeight();
+        int initial = (int) Math.min(16L * 1024 * 1024, Math.max(4096L, estimate));
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(initial);
 
         if (format == ImageFormat.JPEG || format == ImageFormat.WEBP) {
             // JPEG/WEBP don't support alpha channels; composite over white if needed
@@ -509,8 +562,10 @@ public final class ImageCodecs {
                     ImageWriteParam param = writer.getDefaultWriteParam();
                     param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
                     param.setCompressionQuality(Math.clamp(quality / 100.0f, 0f, 1f));
-                    writer.setOutput(ImageIO.createImageOutputStream(baos));
-                    writer.write(null, new IIOImage(source, null, null), param);
+                    try (ImageOutputStream ios = ImageIO.createImageOutputStream(baos)) {
+                        writer.setOutput(ios);
+                        writer.write(null, new IIOImage(source, null, null), param);
+                    }
                 } finally {
                     writer.dispose();
                 }
