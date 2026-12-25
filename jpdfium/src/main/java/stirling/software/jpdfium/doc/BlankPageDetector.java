@@ -84,9 +84,9 @@ public final class BlankPageDetector {
                 // Analyze pixels
                 MemorySegment buffer = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap);
                 int stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
-                byte[] pixels = buffer.reinterpret((long) stride * h).toArray(ValueLayout.JAVA_BYTE);
-
-                return isUniform(pixels, w, h, varianceThreshold);
+                if (stride < w * 4) return true;
+                MemorySegment pixels = buffer.reinterpret((long) stride * h);
+                return isUniform(pixels, stride, w, h, varianceThreshold);
             } finally {
                 PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
             }
@@ -100,38 +100,38 @@ public final class BlankPageDetector {
         return isBlank(rawPage, pageWidth, pageHeight, 0.01);
     }
 
-    private static boolean isUniform(byte[] pixels, int width, int height, double threshold) {
-        if (pixels.length < 4) return true;
-
-        // Calculate mean color
+    private static boolean isUniform(MemorySegment pixels, int stride, int width, int height,
+                                     double threshold) {
+        long count = (long) width * height;
         long sumR = 0;
         long sumG = 0;
         long sumB = 0;
-        int count = width * height;
-        for (int i = 0; i < count && i * 4 + 2 < pixels.length; i++) {
-            sumR += pixels[i * 4] & 0xFF;
-            sumG += pixels[i * 4 + 1] & 0xFF;
-            sumB += pixels[i * 4 + 2] & 0xFF;
+        long sumSqR = 0;
+        long sumSqG = 0;
+        long sumSqB = 0;
+        for (int y = 0; y < height; y++) {
+            long row = (long) y * stride;
+            for (int x = 0; x < width; x++) {
+                long offset = row + (long) x * 4L;
+                int r = pixels.get(ValueLayout.JAVA_BYTE, offset) & 0xFF;
+                int g = pixels.get(ValueLayout.JAVA_BYTE, offset + 1) & 0xFF;
+                int b = pixels.get(ValueLayout.JAVA_BYTE, offset + 2) & 0xFF;
+                sumR += r;
+                sumG += g;
+                sumB += b;
+                sumSqR += (long) r * r;
+                sumSqG += (long) g * g;
+                sumSqB += (long) b * b;
+            }
         }
+        if (count <= 0) return true;
+
         double meanR = (double) sumR / count;
         double meanG = (double) sumG / count;
         double meanB = (double) sumB / count;
-
-        // Calculate variance
-        double varR = 0;
-        double varG = 0;
-        double varB = 0;
-        for (int i = 0; i < count && i * 4 + 2 < pixels.length; i++) {
-            double dr = (pixels[i * 4] & 0xFF) - meanR;
-            double dg = (pixels[i * 4 + 1] & 0xFF) - meanG;
-            double db = (pixels[i * 4 + 2] & 0xFF) - meanB;
-            varR += dr * dr;
-            varG += dg * dg;
-            varB += db * db;
-        }
-        varR /= count;
-        varG /= count;
-        varB /= count;
+        double varR = Math.max(0.0, (double) sumSqR / count - meanR * meanR);
+        double varG = Math.max(0.0, (double) sumSqG / count - meanG * meanG);
+        double varB = Math.max(0.0, (double) sumSqB / count - meanB * meanB);
 
         // Normalize to 0-1 range (variance of 255^2 = max)
         double normalizedVariance = (varR + varG + varB) / (3.0 * 255.0 * 255.0);

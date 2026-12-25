@@ -213,26 +213,34 @@ public final class PdfTableExtractor {
         float maxY = Float.MIN_VALUE;
 
         for (WordRow row : wordRows) {
-            String[] cells = new String[numCols];
-            Arrays.fill(cells, "");
+            StringBuilder[] cells = new StringBuilder[numCols];
 
             for (TextWord w : row.words) {
                 float wordCenter = w.x() + w.width() / 2f;
                 int col = findColumn(columns, wordCenter);
                 if (col >= 0 && col < numCols) {
-                    if (!cells[col].isEmpty()) cells[col] += " ";
-                    cells[col] += w.text();
+                    StringBuilder cell = cells[col];
+                    if (cell == null) {
+                        cells[col] = new StringBuilder(w.text());
+                    } else if (cell.length() > 0) {
+                        cell.append(' ').append(w.text());
+                    } else {
+                        cell.append(w.text());
+                    }
                 }
             }
 
             // Only include rows that have content in multiple columns
             int filledCols = 0;
-            for (String cell : cells) {
-                if (!cell.isEmpty()) filledCols++;
+            List<String> rowCells = new ArrayList<>(numCols);
+            for (StringBuilder cell : cells) {
+                String text = cell == null ? "" : cell.toString();
+                rowCells.add(text);
+                if (!text.isEmpty()) filledCols++;
             }
 
             if (filledCols >= 2) {
-                tableRows.add(Arrays.asList(cells));
+                tableRows.add(rowCells);
 
                 // Update bounds
                 for (TextWord w : row.words) {

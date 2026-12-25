@@ -64,7 +64,7 @@ public final class PdfLinks {
                 MemorySegment link = linkSeg.get(ValueLayout.ADDRESS, 0);
                 if (link.equals(MemorySegment.NULL)) break;
 
-                result.add(toLinkRecord(doc, link));
+                result.add(toLinkRecord(doc, link, arena));
             }
         }
         return Collections.unmodifiableList(result);
@@ -86,11 +86,13 @@ public final class PdfLinks {
         } catch (Throwable t) { throw new JPDFiumException("FPDFLink_GetLinkAtPoint failed", t); }
 
         if (link.equals(MemorySegment.NULL)) return Optional.empty();
-        return Optional.of(toLinkRecord(doc, link));
+        try (Arena arena = Arena.ofConfined()) {
+            return Optional.of(toLinkRecord(doc, link, arena));
+        }
     }
 
-    private static PdfLink toLinkRecord(MemorySegment doc, MemorySegment link) {
-        Rect rect = getLinkRect(link);
+    private static PdfLink toLinkRecord(MemorySegment doc, MemorySegment link, Arena arena) {
+        Rect rect = getLinkRect(link, arena);
         ActionType actionType = ActionType.UNSUPPORTED;
         int pageIndex = -1;
         Optional<String> uri = Optional.empty();
@@ -120,7 +122,7 @@ public final class PdfLinks {
             actionType = ActionType.fromCode(type);
 
             if (actionType == ActionType.URI) {
-                uri = Optional.ofNullable(getUri(doc, action));
+                uri = Optional.ofNullable(getUri(doc, action, arena));
             } else if (actionType == ActionType.GOTO && pageIndex < 0) {
                 MemorySegment actionDest;
                 try {
@@ -137,37 +139,35 @@ public final class PdfLinks {
         return new PdfLink(rect, pageIndex, uri, actionType);
     }
 
-    private static Rect getLinkRect(MemorySegment link) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
-            int ok;
-            try {
-                ok = (int) LinkBindings.FPDFLink_GetAnnotRect.invokeExact(link, rectSeg);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-            if (ok == 0) return new Rect(0, 0, 0, 0);
+    private static Rect getLinkRect(MemorySegment link, Arena arena) {
+        MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+        int ok;
+        try {
+            ok = (int) LinkBindings.FPDFLink_GetAnnotRect.invokeExact(link, rectSeg);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        if (ok == 0) return new Rect(0, 0, 0, 0);
 
-            float left = rectSeg.get(ValueLayout.JAVA_FLOAT, 0);
-            float top = rectSeg.get(ValueLayout.JAVA_FLOAT, 4);
-            float right = rectSeg.get(ValueLayout.JAVA_FLOAT, 8);
-            float bottom = rectSeg.get(ValueLayout.JAVA_FLOAT, 12);
-            return new Rect(left, bottom, right - left, top - bottom);
-        }
+        float left = rectSeg.get(ValueLayout.JAVA_FLOAT, 0);
+        float top = rectSeg.get(ValueLayout.JAVA_FLOAT, 4);
+        float right = rectSeg.get(ValueLayout.JAVA_FLOAT, 8);
+        float bottom = rectSeg.get(ValueLayout.JAVA_FLOAT, 12);
+        return new Rect(left, bottom, right - left, top - bottom);
     }
 
-    private static String getUri(MemorySegment doc, MemorySegment action) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(doc, action,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-            if (needed <= 1) return null;
+    private static String getUri(MemorySegment doc, MemorySegment action, Arena arena) {
+        long needed;
+        try {
+            needed = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(doc, action,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        if (needed <= 1) return null;
 
-            MemorySegment buf = arena.allocate(needed);
-            try {
-                long _ = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(doc, action, buf, needed);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-            return FfmHelper.fromByteString(buf, needed);
-        }
+        MemorySegment buf = arena.allocate(needed);
+        long written;
+        try {
+            written = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(doc, action, buf, needed);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        if (written < 0) throw new JPDFiumException("FPDFAction_GetURIPath failed");
+        return FfmHelper.fromByteString(buf, needed);
     }
 }

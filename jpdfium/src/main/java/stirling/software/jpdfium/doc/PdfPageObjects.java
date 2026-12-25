@@ -34,14 +34,16 @@ public final class PdfPageObjects {
         }
 
         List<PageObject> result = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            MemorySegment obj;
-            try {
-                obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-            } catch (Throwable t) { continue; }
-            if (obj.equals(MemorySegment.NULL)) continue;
+        try (Arena arena = Arena.ofConfined()) {
+            for (int i = 0; i < count; i++) {
+                MemorySegment obj;
+                try {
+                    obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                } catch (Throwable t) { continue; }
+                if (obj.equals(MemorySegment.NULL)) continue;
 
-            result.add(readObject(obj, i));
+                result.add(readObject(obj, i, arena));
+            }
         }
         return Collections.unmodifiableList(result);
     }
@@ -180,23 +182,23 @@ public final class PdfPageObjects {
         return false;
     }
 
-    private static PageObject readObject(MemorySegment obj, int index) {
+    private static PageObject readObject(MemorySegment obj, int index, Arena arena) {
         int typeCode;
         try { typeCode = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
         catch (Throwable t) { typeCode = 0; }
         PageObjectType type = PageObjectType.fromCode(typeCode);
 
-        Rect bounds = getObjBounds(obj);
-        float[] matrix = getObjMatrix(obj);
+        Rect bounds = getObjBounds(obj, arena);
+        float[] matrix = getObjMatrix(obj, arena);
 
         boolean hasTransparency;
         try { hasTransparency = (int) PageEditBindings.FPDFPageObj_HasTransparency.invokeExact(obj) != 0; }
         catch (Throwable t) { hasTransparency = false; }
 
-        int[] fill = getColor(PageEditBindings.FPDFPageObj_GetFillColor, obj);
-        int[] stroke = getColor(PageEditBindings.FPDFPageObj_GetStrokeColor, obj);
-        float strokeWidth = getStrokeWidth(obj);
-        List<String> marks = getMarks(obj);
+        int[] fill = getColor(PageEditBindings.FPDFPageObj_GetFillColor, obj, arena);
+        int[] stroke = getColor(PageEditBindings.FPDFPageObj_GetStrokeColor, obj, arena);
+        float strokeWidth = getStrokeWidth(obj, arena);
+        List<String> marks = getMarks(obj, arena);
 
         return new PageObject(index, type, bounds, matrix, hasTransparency,
                 fill[0], fill[1], fill[2], fill[3],
@@ -204,8 +206,8 @@ public final class PdfPageObjects {
                 strokeWidth, marks, obj);
     }
 
-    private static Rect getObjBounds(MemorySegment obj) {
-        try (Arena arena = Arena.ofConfined()) {
+    private static Rect getObjBounds(MemorySegment obj, Arena arena) {
+        try {
             MemorySegment l = arena.allocate(ValueLayout.JAVA_FLOAT);
             MemorySegment b = arena.allocate(ValueLayout.JAVA_FLOAT);
             MemorySegment r = arena.allocate(ValueLayout.JAVA_FLOAT);
@@ -220,8 +222,8 @@ public final class PdfPageObjects {
         } catch (Throwable e) { return new Rect(0, 0, 0, 0); }
     }
 
-    private static float[] getObjMatrix(MemorySegment obj) {
-        try (Arena arena = Arena.ofConfined()) {
+    private static float[] getObjMatrix(MemorySegment obj, Arena arena) {
+        try {
             MemorySegment mat = arena.allocate(PageEditBindings.FS_MATRIX_LAYOUT);
             int ok = (int) PageEditBindings.FPDFPageObj_GetMatrix.invokeExact(obj, mat);
             if (ok == 0) return new float[]{1, 0, 0, 1, 0, 0};
@@ -236,8 +238,8 @@ public final class PdfPageObjects {
         } catch (Throwable t) { return new float[]{1, 0, 0, 1, 0, 0}; }
     }
 
-    private static int[] getColor(MethodHandle mh, MemorySegment obj) {
-        try (Arena arena = Arena.ofConfined()) {
+    private static int[] getColor(MethodHandle mh, MemorySegment obj, Arena arena) {
+        try {
             MemorySegment r = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment g = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment b = arena.allocate(ValueLayout.JAVA_INT);
@@ -253,15 +255,15 @@ public final class PdfPageObjects {
         } catch (Throwable t) { return new int[]{0, 0, 0, 0}; }
     }
 
-    private static float getStrokeWidth(MemorySegment obj) {
-        try (Arena arena = Arena.ofConfined()) {
+    private static float getStrokeWidth(MemorySegment obj, Arena arena) {
+        try {
             MemorySegment w = arena.allocate(ValueLayout.JAVA_FLOAT);
             int ok = (int) PageEditBindings.FPDFPageObj_GetStrokeWidth.invokeExact(obj, w);
             return ok == 0 ? 0f : w.get(ValueLayout.JAVA_FLOAT, 0);
         } catch (Throwable t) { return 0f; }
     }
 
-    private static List<String> getMarks(MemorySegment obj) {
+    private static List<String> getMarks(MemorySegment obj, Arena arena) {
         int markCount;
         try { markCount = (int) PageEditBindings.FPDFPageObj_CountMarks.invokeExact(obj); }
         catch (Throwable t) {
@@ -271,7 +273,7 @@ public final class PdfPageObjects {
 
         List<String> marks = new ArrayList<>(markCount);
         for (int i = 0; i < markCount; i++) {
-            try (Arena arena = Arena.ofConfined()) {
+            try {
                 MemorySegment mark = (MemorySegment) PageEditBindings.FPDFPageObj_GetMark.invokeExact(obj, i);
                 if (mark.equals(MemorySegment.NULL)) continue;
                 MemorySegment buf = arena.allocate(256);

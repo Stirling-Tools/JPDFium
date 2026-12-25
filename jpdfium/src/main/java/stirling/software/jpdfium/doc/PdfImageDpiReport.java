@@ -74,19 +74,19 @@ public final class PdfImageDpiReport {
                     objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
                 } catch (Throwable t) { continue; }
 
-                for (int i = 0; i < objCount; i++) {
-                    MemorySegment obj;
-                    try {
-                        obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
-                    if (obj.equals(MemorySegment.NULL)) continue;
+                try (Arena arena = Arena.ofConfined()) {
+                    for (int i = 0; i < objCount; i++) {
+                        MemorySegment obj;
+                        try {
+                            obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                        } catch (Throwable t) { continue; }
+                        if (obj.equals(MemorySegment.NULL)) continue;
 
-                    int type;
-                    try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
-                    catch (Throwable t) { continue; }
-                    if (type != 3) continue; // 3 = IMAGE
+                        int type;
+                        try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
+                        catch (Throwable t) { continue; }
+                        if (type != 3) continue; // 3 = IMAGE
 
-                    try (Arena arena = Arena.ofConfined()) {
                         // Get pixel dimensions
                         MemorySegment widthSeg = arena.allocate(ValueLayout.JAVA_INT);
                         MemorySegment heightSeg = arena.allocate(ValueLayout.JAVA_INT);
