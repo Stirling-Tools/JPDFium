@@ -191,7 +191,7 @@ bool setCompactBitmap(FPDF_PAGEOBJECT imageObj, FPDF_BITMAP bmp, int fmt, int w,
     bool gray = true;
     for (int y = 0; y < h && (opaque || gray); y++) {
         const uint8_t* p = buf + static_cast<size_t>(y) * stride;
-        for (int x = 0; x < w; x++, p += bpp) {
+        for (int x = 0; x < w && (opaque || gray); x++, p += bpp) {
             if (fmt == FPDFBitmap_BGRA && p[3] != 255) opaque = false;
             if (p[0] != p[1] || p[1] != p[2]) gray = false;
         }
@@ -245,6 +245,62 @@ bool eraseImagePixels(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJECT imageOb
     if (!FPDFImageObj_GetImagePixelSize(imageObj, &srcW, &srcH) || srcW == 0 || srcH == 0) {
         return false;
     }
+
+    // Pixel-center -> page map (row-vector convention, row 0 = top):
+    //   px = pa*ix + pc*iy + pe,  py = pb*ix + pd*iy + pf
+    double pa = 0, pb = 0, pc = 0, pd = 0, pe = 0, pf = 0, det = 0;
+    int minIx = 0, minIy = 0, maxIx = 0, maxIy = 0;
+    auto computePixelBox = [&](double w, double h) -> bool {
+        pa = static_cast<double>(imgMatrix.a) / w;
+        pc = -static_cast<double>(imgMatrix.c) / h;
+        pb = static_cast<double>(imgMatrix.b) / w;
+        pd = -static_cast<double>(imgMatrix.d) / h;
+        pe = imgMatrix.e + imgMatrix.c + 0.5 * pa + 0.5 * pc;
+        pf = imgMatrix.f + imgMatrix.d + 0.5 * pb + 0.5 * pd;
+        det = pa * pd - pb * pc;
+        if (std::abs(det) < 1e-12) {
+            // Degenerate (zero-area) image: it paints nothing; nothing to erase.
+            return false;
+        }
+        // Inverse linear map applied to each erase rect's corners gives the
+        // pixel-space bbox that can possibly be affected.
+        const double ia = pd / det, ib = -pc / det;
+        const double ic = -pb / det, id = pa / det;
+        double pMinX = std::numeric_limits<double>::max();
+        double pMinY = std::numeric_limits<double>::max();
+        double pMaxX = std::numeric_limits<double>::lowest();
+        double pMaxY = std::numeric_limits<double>::lowest();
+        for (const FS_RECTF& rc : rects) {
+            const double cx[4] = {rc.left, rc.right, rc.right, rc.left};
+            const double cy[4] = {rc.bottom, rc.bottom, rc.top, rc.top};
+            for (int k = 0; k < 4; k++) {
+                double dx = cx[k] - pe;
+                double dy = cy[k] - pf;
+                double px = ia * dx + ib * dy;
+                double py = ic * dx + id * dy;
+                if (px < pMinX) pMinX = px;
+                if (py < pMinY) pMinY = py;
+                if (px > pMaxX) pMaxX = px;
+                if (py > pMaxY) pMaxY = py;
+            }
+        }
+        // Clamp to the bitmap; an erase rect far outside leaves an empty box.
+        // Reject out-of-range boxes before the int cast: a tiny image scale
+        // maps far margins past INT_MAX, and the cast would be undefined.
+        if (pMinX > w - 1 || pMinY > h - 1 || pMaxX < 0 || pMaxY < 0) {
+            return false;
+        }
+        minIx = static_cast<int>(std::max(0.0, std::floor(pMinX)));
+        minIy = static_cast<int>(std::max(0.0, std::floor(pMinY)));
+        maxIx = static_cast<int>(std::min(w - 1, std::ceil(pMaxX)));
+        maxIy = static_cast<int>(std::min(h - 1, std::ceil(pMaxY)));
+        return maxIx >= minIx && maxIy >= minIy;
+    };
+
+    // Resolve the affected pixel box from the source dimensions first so a
+    // degenerate image or a rect outside its footprint skips the full decode.
+    if (!computePixelBox(static_cast<double>(srcW), static_cast<double>(srcH))) return true;
+
     FPDF_BITMAP bmp = decodeWithExternalDecoder(imageObj, srcW, srcH);
     FS_MATRIX original;
     if (!bmp && FPDFPageObj_GetMatrix(imageObj, &original)) {
@@ -288,65 +344,29 @@ bool eraseImagePixels(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJECT imageOb
         FPDFBitmap_Destroy(bmp);
         return false;
     }
+    if (static_cast<unsigned int>(w) != srcW || static_cast<unsigned int>(h) != srcH) {
+        // Rendered bitmap dimensions differ from the source: recompute the
+        // pixel mapping and affected box for the bitmap actually decoded.
+        if (!computePixelBox(static_cast<double>(w), static_cast<double>(h))) {
+            FPDFBitmap_Destroy(bmp);
+            return true;
+        }
+    }
     unsigned int r = (argb >> 16) & 0xFF;
     unsigned int g = (argb >> 8) & 0xFF;
     unsigned int b = argb & 0xFF;
 
-    // Pixel-center -> page map (row-vector convention, row 0 = top):
-    //   px = pa*ix + pc*iy + pe,  py = pb*ix + pd*iy + pf
-    const double pa = static_cast<double>(imgMatrix.a) / w;
-    const double pc = -static_cast<double>(imgMatrix.c) / h;
-    const double pb = static_cast<double>(imgMatrix.b) / w;
-    const double pd = -static_cast<double>(imgMatrix.d) / h;
-    const double pe = imgMatrix.e + imgMatrix.c + 0.5 * pa + 0.5 * pc;
-    const double pf = imgMatrix.f + imgMatrix.d + 0.5 * pb + 0.5 * pd;
-
-    int minIx = 0, minIy = 0, maxIx, maxIy;
-    const double det = pa * pd - pb * pc;
-    if (std::abs(det) < 1e-12) {
-        // Degenerate (zero-area) image: it paints nothing; nothing to erase.
-        FPDFBitmap_Destroy(bmp);
-        return true;
+    uint8_t want[4] = {0, 0, 0, 255};
+    // BGRx has an unused 4th byte: compare/write only the color bytes.
+    const size_t n = (fmt == FPDFBitmap_BGRx) ? 3u : static_cast<size_t>(bpp);
+    if (bpp == 1) {
+        want[0] = static_cast<uint8_t>((r * 299 + g * 587 + b * 114) / 1000);
+    } else {
+        want[0] = static_cast<uint8_t>(b);
+        want[1] = static_cast<uint8_t>(g);
+        want[2] = static_cast<uint8_t>(r);
     }
-    {
-        // Inverse linear map applied to each erase rect's corners gives the
-        // pixel-space bbox that can possibly be affected.
-        const double ia = pd / det, ib = -pc / det;
-        const double ic = -pb / det, id = pa / det;
-        double pMinX = std::numeric_limits<double>::max();
-        double pMinY = std::numeric_limits<double>::max();
-        double pMaxX = std::numeric_limits<double>::lowest();
-        double pMaxY = std::numeric_limits<double>::lowest();
-        for (const FS_RECTF& rc : rects) {
-            const double cx[4] = {rc.left, rc.right, rc.right, rc.left};
-            const double cy[4] = {rc.bottom, rc.bottom, rc.top, rc.top};
-            for (int k = 0; k < 4; k++) {
-                double dx = cx[k] - pe;
-                double dy = cy[k] - pf;
-                double px = ia * dx + ib * dy;
-                double py = ic * dx + id * dy;
-                if (px < pMinX) pMinX = px;
-                if (py < pMinY) pMinY = py;
-                if (px > pMaxX) pMaxX = px;
-                if (py > pMaxY) pMaxY = py;
-            }
-        }
-        // Clamp to the bitmap; an erase rect far outside leaves an empty box.
-        // Reject out-of-range boxes before the int cast: a tiny image scale
-        // maps far margins past INT_MAX, and the cast would be undefined.
-        if (pMinX > w - 1 || pMinY > h - 1 || pMaxX < 0 || pMaxY < 0) {
-            FPDFBitmap_Destroy(bmp);
-            return true;
-        }
-        minIx = static_cast<int>(std::max(0.0, std::floor(pMinX)));
-        minIy = static_cast<int>(std::max(0.0, std::floor(pMinY)));
-        maxIx = static_cast<int>(std::min(static_cast<double>(w - 1), std::ceil(pMaxX)));
-        maxIy = static_cast<int>(std::min(static_cast<double>(h - 1), std::ceil(pMaxY)));
-        if (maxIx < minIx || maxIy < minIy) {
-            FPDFBitmap_Destroy(bmp);
-            return true;
-        }
-    }
+    const size_t bufSize = static_cast<size_t>(stride) * static_cast<size_t>(h);
 
     bool changed = false;
     for (int iy = minIy; iy <= maxIy; iy++) {
@@ -365,18 +385,8 @@ bool eraseImagePixels(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJECT imageOb
             }
             if (!inside) continue;
             size_t offset = rowOffset + static_cast<size_t>(ix) * bpp;
-            if (offset + static_cast<size_t>(bpp) > static_cast<size_t>(stride) * h) continue;
+            if (offset + static_cast<size_t>(bpp) > bufSize) continue;
             uint8_t* p = static_cast<uint8_t*>(buf) + offset;
-            uint8_t want[4] = {0, 0, 0, 255};
-            // BGRx has an unused 4th byte: compare/write only the color bytes.
-            size_t n = (fmt == FPDFBitmap_BGRx) ? 3u : static_cast<size_t>(bpp);
-            if (bpp == 1) {
-                want[0] = static_cast<uint8_t>((r * 299 + g * 587 + b * 114) / 1000);
-            } else {
-                want[0] = static_cast<uint8_t>(b);
-                want[1] = static_cast<uint8_t>(g);
-                want[2] = static_cast<uint8_t>(r);
-            }
             if (std::memcmp(p, want, n) == 0) continue;  // already erased
             std::memcpy(p, want, n);
             changed = true;

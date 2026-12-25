@@ -130,6 +130,16 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- Redaction avoids redundant work across Java and native code: `EntityRedactor`
+  runs pattern matching once per page and pre-lowercases coreference pronouns,
+  `PdfRedactor` skips unused `FastKeywordIndex` setup, retains extracted page
+  text for downstream stages, and reads text with `rawHandleForRead()`,
+  `eraseImagePixels` checks image matrix and bounding-box overlap before
+  decoding and exits early in `setCompactBitmap`, `buildNormalizedText`
+  fast-paths ASCII and caps its thread-local cache at 16,384 entries, and
+  `loadSystemFontFallback` checks its cache before building keywords and stores
+  shared font buffers.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
