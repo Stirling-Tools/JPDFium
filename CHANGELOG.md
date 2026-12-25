@@ -127,6 +127,10 @@ publishing workflows, not library releases, so they are not listed here.
   return a page's characters in a packed binary layout. `PdfTextExtractor` uses it
   when the native bundle exports it, instead of formatting and parsing JSON, which
   was most of the cost of text extraction.
+- `PdfFormRenderer.renderPageInto(...)` renders a form page into a caller-owned
+  native `MemorySegment` or direct `ByteBuffer`, clearing only the requested
+  region so reused targets cannot retain old pixels, and skipping `renderPage`'s
+  per-page native allocation and native-to-heap copy.
 
 ### Changed
 
