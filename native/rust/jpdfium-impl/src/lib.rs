@@ -581,7 +581,12 @@ unsafe fn encode_cmyk_jpeg(
 
     let mut buffer = CMYK_JPEG_BUFFER.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     buffer.clear();
-    let encoder = jpeg_encoder::Encoder::new(&mut buffer, quality);
+    let mut encoder = jpeg_encoder::Encoder::new(&mut buffer, quality);
+    // CMY are chroma relative to full-resolution K; subsample 2x2 below the top
+    // quality tier so default PDF/X quality 90 is not encoded as 4:4:4 CMYK.
+    if quality < 95 {
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+    }
     let encoded = encoder
         .encode(
             data,

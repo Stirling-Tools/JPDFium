@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -171,6 +172,24 @@ std::string FormatNumber(double v) {
 
 struct Raster;
 
+// Float copy of the RGB->CMYK grid with per-channel offsets and weights,
+// built once per Converter so the pixel loop reuses the interpolation data.
+struct FastLut {
+    bool built = false;
+    bool usable = false;
+    int32_t grid = 0;
+    std::vector<float> values;
+    std::array<uint32_t, 256> r_off0{};
+    std::array<uint32_t, 256> r_off1{};
+    std::array<uint32_t, 256> g_off0{};
+    std::array<uint32_t, 256> g_off1{};
+    std::array<uint32_t, 256> b_off0{};
+    std::array<uint32_t, 256> b_off1{};
+    std::array<float, 256> r_frac{};
+    std::array<float, 256> g_frac{};
+    std::array<float, 256> b_frac{};
+};
+
 class Converter {
    public:
     Converter(QPDF& pdf, const Options& options) : pdf_(pdf), o_(options) {}
@@ -208,10 +227,11 @@ class Converter {
                               bool* sets_font = nullptr);
     void ConvertImage(const QPDFObjectHandle& image);
     bool ConvertImagePixels(const QPDFObjectHandle& image, const ColourSpaceInfo& cs);
-    std::vector<uint8_t> RasterToCmyk(const Raster& raster, const ColourSpaceInfo& cs);
+    void BuildFastLut(const uint8_t* lut, int32_t grid);
+    void RasterToCmyk(const Raster& raster, const ColourSpaceInfo& cs, std::vector<uint8_t>& cmyk);
     QPDFObjectHandle ColourKeyToStencil(const Raster& raster, const QPDFObjectHandle& mask);
     void ConvertMatte(const QPDFObjectHandle& smask, const ColourSpaceInfo& cs);
-    void StoreCmyk(QPDFObjectHandle image, const std::vector<uint8_t>& cmyk, int64_t width,
+    void StoreCmyk(QPDFObjectHandle image, std::vector<uint8_t>& cmyk, int64_t width,
                    int64_t height, bool as_jpeg);
     std::shared_ptr<Buffer> DecodeImage(QPDFObjectHandle image, bool was_dct);
     void ConvertGroup(const QPDFObjectHandle& holder);
@@ -235,6 +255,8 @@ class Converter {
     int64_t images_ = 0;
     int64_t images_skipped_ = 0;
     int64_t spaces_ = 0;
+    FastLut fast_lut_;
+    std::vector<uint8_t> cmyk_scratch_;
 
     friend class ColourFilter;
 };
@@ -1116,10 +1138,100 @@ void ReadImageDecode(const QPDFObjectHandle& dict, const ColourSpaceInfo& cs, Ra
     }
 }
 
-std::vector<uint8_t> Converter::RasterToCmyk(const Raster& raster, const ColourSpaceInfo& cs) {
-    std::vector<uint8_t> cmyk(static_cast<size_t>(raster.width * raster.height * 4));
+void Converter::BuildFastLut(const uint8_t* lut, int32_t grid) {
+    fast_lut_ = FastLut{};
+    fast_lut_.grid = grid;
+    fast_lut_.built = true;
+    // A larger grid would make the float copy (and its cache footprint) too
+    // big for the image loop; the generic path handles that rare case.
+    if (!lut || grid < 2 || grid > 48) return;
+    const size_t entries =
+        static_cast<size_t>(grid) * static_cast<size_t>(grid) * static_cast<size_t>(grid);
+    fast_lut_.values.resize(entries * 4);
+    for (size_t i = 0; i < entries * 4; ++i) fast_lut_.values[i] = static_cast<float>(lut[i]);
+    const int32_t last = grid - 1;
+    auto fill_axis = [&](int axis, std::array<uint32_t, 256>& off0, std::array<uint32_t, 256>& off1,
+                         std::array<float, 256>& frac) {
+        const int64_t stride = axis == 0   ? static_cast<int64_t>(grid) * grid
+                               : axis == 1 ? static_cast<int64_t>(grid)
+                                           : int64_t{1};
+        for (int v = 0; v < 256; ++v) {
+            const double f = (v / 255.0) * static_cast<double>(last);
+            int i0 = static_cast<int>(f);
+            if (i0 > last) i0 = last;
+            const int i1 = std::min(i0 + 1, last);
+            off0[static_cast<size_t>(v)] =
+                static_cast<uint32_t>(static_cast<int64_t>(i0) * stride * 4);
+            off1[static_cast<size_t>(v)] =
+                static_cast<uint32_t>(static_cast<int64_t>(i1) * stride * 4);
+            frac[static_cast<size_t>(v)] = static_cast<float>(f - static_cast<double>(i0));
+        }
+    };
+    fill_axis(0, fast_lut_.r_off0, fast_lut_.r_off1, fast_lut_.r_frac);
+    fill_axis(1, fast_lut_.g_off0, fast_lut_.g_off1, fast_lut_.g_frac);
+    fill_axis(2, fast_lut_.b_off0, fast_lut_.b_off1, fast_lut_.b_frac);
+    fast_lut_.usable = true;
+}
+
+void Converter::RasterToCmyk(const Raster& raster, const ColourSpaceInfo& cs,
+                             std::vector<uint8_t>& cmyk) {
+    cmyk.resize(static_cast<size_t>(raster.width) * static_cast<size_t>(raster.height) * 4);
+    const bool plain_rgb = cs.kind == Kind::Rgb && raster.IsPlainRgb8();
+    if (plain_rgb && o_.lut && o_.grid >= 2) {
+        if (!fast_lut_.built) BuildFastLut(o_.lut, o_.grid);
+        if (fast_lut_.usable) {
+            const float* lut = fast_lut_.values.data();
+            uint32_t last_key = 0xFFFFFFFFu;
+            uint8_t last[4] = {0, 0, 0, 0};
+            for (int64_t y = 0; y < raster.height; ++y) {
+                const uint8_t* src = raster.data + y * raster.row_bytes;
+                uint8_t* dst = cmyk.data() + y * raster.width * 4;
+                for (int64_t x = 0; x < raster.width; ++x) {
+                    const uint8_t r = src[0];
+                    const uint8_t g = src[1];
+                    const uint8_t b = src[2];
+                    const uint32_t key =
+                        static_cast<uint32_t>(r) << 16 | static_cast<uint32_t>(g) << 8 | b;
+                    if (key != last_key) {
+                        const uint32_t ro0 = fast_lut_.r_off0[r];
+                        const uint32_t ro1 = fast_lut_.r_off1[r];
+                        const uint32_t go0 = fast_lut_.g_off0[g];
+                        const uint32_t go1 = fast_lut_.g_off1[g];
+                        const uint32_t bo0 = fast_lut_.b_off0[b];
+                        const uint32_t bo1 = fast_lut_.b_off1[b];
+                        const float* p000 = lut + ro0 + go0 + bo0;
+                        const float* p100 = lut + ro1 + go0 + bo0;
+                        const float* p010 = lut + ro0 + go1 + bo0;
+                        const float* p110 = lut + ro1 + go1 + bo0;
+                        const float* p001 = lut + ro0 + go0 + bo1;
+                        const float* p101 = lut + ro1 + go0 + bo1;
+                        const float* p011 = lut + ro0 + go1 + bo1;
+                        const float* p111 = lut + ro1 + go1 + bo1;
+                        const float dr = fast_lut_.r_frac[r];
+                        const float dg = fast_lut_.g_frac[g];
+                        const float db = fast_lut_.b_frac[b];
+                        for (int c = 0; c < 4; ++c) {
+                            const float v00 = p000[c] + (p100[c] - p000[c]) * dr;
+                            const float v10 = p010[c] + (p110[c] - p010[c]) * dr;
+                            const float v01 = p001[c] + (p101[c] - p001[c]) * dr;
+                            const float v11 = p011[c] + (p111[c] - p011[c]) * dr;
+                            const float v0 = v00 + (v10 - v00) * dg;
+                            const float v1 = v01 + (v11 - v01) * dg;
+                            const int iv = static_cast<int>(std::lround(v0 + (v1 - v0) * db));
+                            last[c] = static_cast<uint8_t>(std::clamp(iv, 0, 255));
+                        }
+                        last_key = key;
+                    }
+                    std::memcpy(dst, last, 4);
+                    src += 3;
+                    dst += 4;
+                }
+            }
+            return;
+        }
+    }
     const double max = static_cast<double>((1 << raster.bpc) - 1);
-    const bool use_cache = cs.kind == Kind::Rgb && raster.IsPlainRgb8();
+    const bool use_cache = plain_rgb;
     uint32_t last_key = 0xFFFFFFFFu;
     uint8_t last[4] = {0, 0, 0, 0};
     std::vector<double> in(3);
@@ -1150,7 +1262,6 @@ std::vector<uint8_t> Converter::RasterToCmyk(const Raster& raster, const ColourS
                 dst[c] = static_cast<uint8_t>(std::lround(Clamp01(out[c]) * 255.0));
         }
     }
-    return cmyk;
 }
 
 QPDFObjectHandle Converter::ColourKeyToStencil(const Raster& raster, const QPDFObjectHandle& mask) {
@@ -1198,7 +1309,53 @@ void Converter::ConvertMatte(const QPDFObjectHandle& smask, const ColourSpaceInf
     smask.getDict().replaceKey("/Matte", arr);
 }
 
-void Converter::StoreCmyk(QPDFObjectHandle image, const std::vector<uint8_t>& cmyk, int64_t width,
+#ifdef JPDFIUM_HAS_TURBOJPEG
+bool EncodeCmykTurboJpeg(const uint8_t* cmyk, size_t size, int64_t width, int64_t height,
+                         int32_t quality, unsigned char** out, unsigned long* out_size) {
+    if (!cmyk || !out || !out_size || width <= 0 || height <= 0 || width > 65535 ||
+        height > 65535) {
+        return false;
+    }
+    if (size < static_cast<size_t>(width) * static_cast<size_t>(height) * 4) return false;
+    tjhandle handle = tjInitCompress();
+    if (!handle) return false;
+    const int subsamp = quality >= 95 ? TJSAMP_444 : TJSAMP_420;
+    const int clamped = std::clamp(quality, 1, 100);
+    unsigned char* jpeg = nullptr;
+    unsigned long jpeg_size = 0;
+    // TJPF_CMYK expects Adobe's inverted samples; the PDF /Decode restores ink.
+    // YCCK 4:2:0 uses SIMD DCT and avoids the pure-Rust 4:4:4 path's bloat.
+    const int rc = tjCompress2(handle, cmyk, static_cast<int>(width), 0, static_cast<int>(height),
+                               TJPF_CMYK, &jpeg, &jpeg_size, subsamp, clamped, TJFLAG_FASTDCT);
+    tjDestroy(handle);
+    if (rc != 0 || !jpeg || jpeg_size == 0) {
+        if (jpeg) tjFree(jpeg);
+        return false;
+    }
+    *out = jpeg;
+    *out_size = jpeg_size;
+    return true;
+}
+#endif
+
+// Owns one codec allocation and its non-owning qpdf Buffer view so both are
+// released exactly once, including when shared_ptr control-block allocation fails.
+template <typename Free>
+struct CodecBufferStorage {
+    std::unique_ptr<unsigned char, Free> owner;
+    Buffer buffer;
+
+    CodecBufferStorage(std::unique_ptr<unsigned char, Free>&& raw, size_t size)
+        : owner(std::move(raw)), buffer(owner.get(), size) {}
+};
+
+template <typename Free>
+std::shared_ptr<Buffer> TakeCodecBuffer(std::unique_ptr<unsigned char, Free>&& owner, size_t size) {
+    auto storage = std::make_shared<CodecBufferStorage<Free>>(std::move(owner), size);
+    return std::shared_ptr<Buffer>(storage, &storage->buffer);
+}
+
+void Converter::StoreCmyk(QPDFObjectHandle image, std::vector<uint8_t>& cmyk, int64_t width,
                           int64_t height, bool as_jpeg) {
     QPDFObjectHandle dict = image.getDict();
     dict.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceCMYK"));
@@ -1206,21 +1363,39 @@ void Converter::StoreCmyk(QPDFObjectHandle image, const std::vector<uint8_t>& cm
     dict.removeKey("/Decode");
     dict.removeKey("/DecodeParms");
     if (as_jpeg) {
+        QPDFObjectHandle inverted = QPDFObjectHandle::newArray();
+        for (int i = 0; i < 4; ++i) {
+            inverted.appendItem(QPDFObjectHandle::newInteger(1));
+            inverted.appendItem(QPDFObjectHandle::newInteger(0));
+        }
+#ifdef JPDFIUM_HAS_TURBOJPEG
+        for (uint8_t& v : cmyk) v = static_cast<uint8_t>(255 - v);
+        unsigned char* turbo = nullptr;
+        unsigned long turbo_len = 0;
+        if (EncodeCmykTurboJpeg(cmyk.data(), cmyk.size(), width, height, o_.quality, &turbo,
+                                &turbo_len)) {
+            auto owner = std::unique_ptr<unsigned char, decltype(&tjFree)>(turbo, &tjFree);
+            std::shared_ptr<Buffer> data =
+                TakeCodecBuffer(std::move(owner), static_cast<size_t>(turbo_len));
+            dict.replaceKey("/Decode", inverted);
+            image.replaceStreamData(data, QPDFObjectHandle::newName("/DCTDecode"),
+                                    QPDFObjectHandle::newNull());
+            return;
+        }
+        for (uint8_t& v : cmyk) v = static_cast<uint8_t>(255 - v);
+#endif
         uint8_t* jpeg = nullptr;
         int64_t jpeg_len = 0;
         const int32_t rc = jpdfium_rust_encode_cmyk_jpeg(
             cmyk.data(), static_cast<int64_t>(cmyk.size()), static_cast<int32_t>(width),
             static_cast<int32_t>(height), o_.quality, &jpeg, &jpeg_len);
         if (rc == JPDFIUM_OK && jpeg && jpeg_len > 0) {
-            std::string bytes(reinterpret_cast<const char*>(jpeg), static_cast<size_t>(jpeg_len));
-            jpdfium_rust_free(jpeg);
-            QPDFObjectHandle inverted = QPDFObjectHandle::newArray();
-            for (int i = 0; i < 4; ++i) {
-                inverted.appendItem(QPDFObjectHandle::newInteger(1));
-                inverted.appendItem(QPDFObjectHandle::newInteger(0));
-            }
+            auto owner = std::unique_ptr<unsigned char, decltype(&jpdfium_rust_free)>(
+                jpeg, &jpdfium_rust_free);
+            std::shared_ptr<Buffer> data =
+                TakeCodecBuffer(std::move(owner), static_cast<size_t>(jpeg_len));
             dict.replaceKey("/Decode", inverted);
-            image.replaceStreamData(bytes, QPDFObjectHandle::newName("/DCTDecode"),
+            image.replaceStreamData(data, QPDFObjectHandle::newName("/DCTDecode"),
                                     QPDFObjectHandle::newNull());
             return;
         }
@@ -1259,10 +1434,10 @@ bool Converter::ConvertImagePixels(const QPDFObjectHandle& image, const ColourSp
     ReadImageDecode(dict, cs, &raster);
     QPDFObjectHandle mask = dict.getKey("/Mask");
     if (mask.isArray() && mask.getArrayNItems() != 6) return false;
-    std::vector<uint8_t> cmyk = RasterToCmyk(raster, cs);
+    RasterToCmyk(raster, cs, cmyk_scratch_);
     if (mask.isArray()) dict.replaceKey("/Mask", ColourKeyToStencil(raster, mask));
     ConvertMatte(dict.getKey("/SMask"), cs);
-    StoreCmyk(image, cmyk, raster.width, raster.height, was_dct);
+    StoreCmyk(image, cmyk_scratch_, raster.width, raster.height, was_dct);
     return true;
 }
 
