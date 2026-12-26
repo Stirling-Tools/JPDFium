@@ -3,6 +3,7 @@ package stirling.software.jpdfium.vips;
 import stirling.software.jpdfium.panama.NativeLoader;
 
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 
 public final class VipsAvailability {
 
@@ -85,21 +86,28 @@ public final class VipsAvailability {
                 // Version method optional across libvips bindings
             }
 
+            Method typeFind;
+            try {
+                typeFind = vipsClass.getMethod("typeFind", String.class, String.class);
+            } catch (NoSuchMethodException _) {
+                typeFind = null;
+            }
+
             // Save ops (encoding)
-            boolean heifsave = probeOperation("heifsave");
-            boolean jxlsave = probeOperation("jxlsave");
-            boolean webpsave = probeOperation("webpsave");
-            boolean tiffsave = probeOperation("tiffsave");
-            boolean jp2ksave = probeOperation("jp2ksave");
+            boolean heifsave = probeOperation(typeFind, "heifsave");
+            boolean jxlsave = probeOperation(typeFind, "jxlsave");
+            boolean webpsave = probeOperation(typeFind, "webpsave");
+            boolean tiffsave = probeOperation(typeFind, "tiffsave");
+            boolean jp2ksave = probeOperation(typeFind, "jp2ksave");
 
             // Load ops (decoding)
-            boolean heifload = probeOperation("heifload");
-            boolean jxlload = probeOperation("jxlload");
-            boolean webpload = probeOperation("webpload");
-            boolean pngload = probeOperation("pngload");
-            boolean jpegload = probeOperation("jpegload");
-            boolean tiffload = probeOperation("tiffload");
-            boolean jp2kload = probeOperation("jp2kload");
+            boolean heifload = probeOperation(typeFind, "heifload");
+            boolean jxlload = probeOperation(typeFind, "jxlload");
+            boolean webpload = probeOperation(typeFind, "webpload");
+            boolean pngload = probeOperation(typeFind, "pngload");
+            boolean jpegload = probeOperation(typeFind, "jpegload");
+            boolean tiffload = probeOperation(typeFind, "tiffload");
+            boolean jp2kload = probeOperation(typeFind, "jp2kload");
 
             return new State(true, platform, version,
                     heifsave, jxlsave, webpsave, true, true, tiffsave, jp2ksave,
@@ -114,18 +122,13 @@ public final class VipsAvailability {
         }
     }
 
-    private static boolean probeOperation(String name) {
+    private static boolean probeOperation(Method typeFind, String name) {
+        if (typeFind == null) return true;
         try {
-            Class<?> vipsClass = Class.forName("app.photofox.vipsffm.Vips");
-            try {
-                Object found = vipsClass.getMethod("typeFind", String.class, String.class)
-                        .invoke(null, "VipsOperation", name);
-                if (found instanceof Boolean b) return b;
-                if (found instanceof Long l) return l != 0;
-                return found != null;
-            } catch (NoSuchMethodException e) {
-                return true;
-            }
+            Object found = typeFind.invoke(null, "VipsOperation", name);
+            if (found instanceof Boolean b) return b;
+            if (found instanceof Long l) return l != 0;
+            return found != null;
         } catch (Throwable t) {
             return false;
         }

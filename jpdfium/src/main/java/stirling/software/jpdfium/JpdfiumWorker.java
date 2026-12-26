@@ -13,6 +13,8 @@ import java.util.Arrays;
  */
 public final class JpdfiumWorker {
 
+    private static final boolean DEBUG = Boolean.getBoolean("jpdfium.pool.debug");
+
     private JpdfiumWorker() {}
 
     public static void main(String[] args) throws Exception {
@@ -68,7 +70,7 @@ public final class JpdfiumWorker {
             }
             try {
                 int rc = JpdfiumCli.run(argv);
-                if (Boolean.getBoolean("jpdfium.pool.debug")) {
+                if (DEBUG) {
                     System.err.println(
                             "WORKER pid="
                                     + ProcessHandle.current().pid()
@@ -85,7 +87,7 @@ public final class JpdfiumWorker {
                 control.flush();
                 throw e;
             } catch (Throwable t) {
-                if (Boolean.getBoolean("jpdfium.pool.debug")) {
+                if (DEBUG) {
                     System.err.println("WORKER EXC " + oneLine(t));
                 }
                 control.println("ERR 70 " + oneLine(t));

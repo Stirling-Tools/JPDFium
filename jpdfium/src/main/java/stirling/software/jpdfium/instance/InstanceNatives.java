@@ -19,6 +19,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -185,7 +186,8 @@ final class InstanceNatives {
                 Files.createSymbolicLink(staging.resolve(name), library.toAbsolutePath());
                 continue;
             }
-            byte[] patched = patch(Files.readAllBytes(library), renamedNames, prefix);
+            byte[] patched = Files.readAllBytes(library);
+            patchInPlace(patched, renamedNames, prefix);
             if (name.equals(pdfiumName) && count(patched, renamed(pdfiumName, prefix)) == 0) {
                 throw new IOException(pdfiumName + " carries no name of its own to rename");
             }
@@ -194,9 +196,14 @@ final class InstanceNatives {
                         + ", so its copy could not be pointed at its own PDFium");
             }
             Path target = staging.resolve(renamed(name, prefix));
+            String digest = format == Format.MACH_O ? null : sha256(patched);
             write(patched, target, format);
+            if (digest == null) {
+                // codesign rewrites the Mach-O image after signing, so hash the signed file.
+                digest = sha256(target);
+            }
             copies.append("copy ").append(target.getFileName()).append('=')
-                    .append(sha256(target)).append('\n');
+                    .append(digest).append('\n');
         }
         Path marker = staging.resolve(MARKER);
         createOwnerOnlyFile(marker);
@@ -293,34 +300,52 @@ final class InstanceNatives {
      * commands store them. Returns a new array; the input is untouched.
      */
     static byte[] patch(byte[] binary, List<String> libraryNames, String prefix) {
+        byte[] out = binary.clone();
+        patchInPlace(out, libraryNames, prefix);
+        return out;
+    }
+
+    /** Renames references in {@code data} in place; the caller must own the array. */
+    static void patchInPlace(byte[] data, List<String> libraryNames, String prefix) {
         Set<String> names = Set.copyOf(libraryNames);
         int longest = 0;
         for (String name : names) {
             longest = Math.max(longest, name.length());
         }
+        byte[][] needles = new byte[names.size()][];
+        int n = 0;
+        for (String name : names) {
+            needles[n++] = name.getBytes(StandardCharsets.US_ASCII);
+        }
         byte[] tag = prefix.getBytes(StandardCharsets.US_ASCII);
-        byte[] out = binary.clone();
-        for (int i = 1; i + 3 < out.length; i++) {
-            if (out[i] != 'l' || out[i + 1] != 'i' || out[i + 2] != 'b') {
+        for (int i = 1; i + 3 < data.length; i++) {
+            if (data[i] != 'l' || data[i + 1] != 'i' || data[i + 2] != 'b') {
                 continue;
             }
-            byte before = out[i - 1];
+            byte before = data[i - 1];
             if (before != 0 && before != '/') {
                 continue;
             }
             int end = i;
-            while (end < out.length && end - i <= longest && out[end] != 0) {
+            while (end < data.length && end - i <= longest && data[end] != 0) {
                 end++;
             }
-            if (end >= out.length || out[end] != 0) {
+            if (end >= data.length || data[end] != 0) {
                 continue;
             }
-            if (names.contains(new String(out, i, end - i, StandardCharsets.US_ASCII))) {
-                System.arraycopy(tag, 0, out, i, tag.length);
+            int len = end - i;
+            boolean match = false;
+            for (byte[] needle : needles) {
+                if (needle.length == len && Arrays.equals(data, i, end, needle, 0, len)) {
+                    match = true;
+                    break;
+                }
+            }
+            if (match) {
+                System.arraycopy(tag, 0, data, i, tag.length);
                 i = end;
             }
         }
-        return out;
     }
 
     private static boolean matches(byte[] data, int at, byte[] needle) {
@@ -526,13 +551,20 @@ final class InstanceNatives {
         }
     }
 
-    private static String sha256(Path file) throws IOException {
-        MessageDigest digest;
+    private static MessageDigest sha256Digest() {
         try {
-            digest = MessageDigest.getInstance("SHA-256");
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
+    }
+
+    private static String sha256(byte[] bytes) {
+        return HexFormat.of().formatHex(sha256Digest().digest(bytes));
+    }
+
+    private static String sha256(Path file) throws IOException {
+        MessageDigest digest = sha256Digest();
         byte[] buffer = new byte[1 << 16];
         try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
             int read;

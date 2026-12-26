@@ -149,6 +149,9 @@ public final class VipsDecoder {
                 final int pageIndex = i;
                 // One arena per page so the decoded native image and its pixel
                 // buffer are released before the next page is decoded.
+                // Always pass an explicit page index, including 0: for HEIF an
+                // unspecified page selects the primary image, which need not be
+                // frame 0.
                 Vips.run((Arena arena) -> {
                     VImage pageImg = VImage.newFromFile(arena, p,
                             VipsOption.Int("page", pageIndex),
@@ -211,6 +214,9 @@ public final class VipsDecoder {
                 final int pageIndex = i;
                 // One arena per page so the decoded native image and its pixel
                 // buffer are released before the next page is decoded.
+                // Always pass an explicit page index, including 0: for HEIF an
+                // unspecified page selects the primary image, which need not be
+                // frame 0.
                 Vips.run((Arena arena) -> {
                     VImage pageImg = VImage.newFromBytes(arena, imageBytes,
                             VipsOption.Int("page", pageIndex),
