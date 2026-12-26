@@ -409,11 +409,24 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
 
 #include "jpdfium_internal.h"
 
-static FT_Library ft_lib = nullptr;
+namespace {
+struct ThreadFreeTypeLibrary {
+    FT_Library lib = nullptr;
+    ThreadFreeTypeLibrary() {
+        if (FT_Init_FreeType(&lib) != 0) lib = nullptr;
+    }
+    ~ThreadFreeTypeLibrary() {
+        if (lib) FT_Done_FreeType(lib);
+    }
+    ThreadFreeTypeLibrary(const ThreadFreeTypeLibrary&) = delete;
+    ThreadFreeTypeLibrary& operator=(const ThreadFreeTypeLibrary&) = delete;
+};
 
-static void ensure_freetype_init() {
-    if (!ft_lib) FT_Init_FreeType(&ft_lib);
+FT_Library ensure_freetype_init() {
+    thread_local ThreadFreeTypeLibrary holder;
+    return holder.lib;
 }
+}  // namespace
 
 int32_t jpdfium_font_get_data(int64_t page, int32_t font_index, uint8_t** data, int64_t* len) {
     try {
@@ -468,7 +481,8 @@ int32_t jpdfium_font_get_data(int64_t page, int32_t font_index, uint8_t** data, 
 int32_t jpdfium_font_classify(const uint8_t* data, int64_t len, char** json) {
     try {
         if (!data || len <= 0 || !json) return JPDFIUM_ERR_INVALID;
-        ensure_freetype_init();
+        FT_Library ft_lib = ensure_freetype_init();
+        if (!ft_lib) return JPDFIUM_ERR_NATIVE;
 
         FT_Face face;
         FT_Error err = FT_New_Memory_Face(ft_lib, data, (FT_Long)len, 0, &face);
@@ -533,7 +547,8 @@ int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len, const int32_t
     try {
         if (!data || len <= 0 || !codepoints || count <= 0 || !out_covered)
             return JPDFIUM_ERR_INVALID;
-        ensure_freetype_init();
+        FT_Library ft_lib = ensure_freetype_init();
+        if (!ft_lib) return JPDFIUM_ERR_NATIVE;
 
         FT_Face face;
         if (FT_New_Memory_Face(ft_lib, data, (FT_Long)len, 0, &face)) return JPDFIUM_ERR_INVALID;

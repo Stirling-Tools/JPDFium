@@ -21,7 +21,9 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -108,12 +110,37 @@ void ensureIcuInit() {
 #endif
 
 #ifdef JPDFIUM_HAS_FREETYPE
+// Legacy process-wide symbols kept for the shared header/ABI. FreeType's
+// library handle is not safe to share across threads, so all callers use the
+// per-thread RAII library returned by jpdfiumThreadFreeTypeLibrary().
 FT_Library g_ft_lib = nullptr;
 std::once_flag g_ft_once;
+
+namespace {
+struct ThreadFreeTypeLibrary {
+    FT_Library lib = nullptr;
+    ThreadFreeTypeLibrary() {
+        if (FT_Init_FreeType(&lib) != 0) lib = nullptr;
+    }
+    ~ThreadFreeTypeLibrary() {
+        if (lib) FT_Done_FreeType(lib);
+    }
+    ThreadFreeTypeLibrary(const ThreadFreeTypeLibrary&) = delete;
+    ThreadFreeTypeLibrary& operator=(const ThreadFreeTypeLibrary&) = delete;
+};
+
+FT_Library threadFreeTypeLibrary() {
+    thread_local ThreadFreeTypeLibrary holder;
+    return holder.lib;
+}
+}  // namespace
+
 void ensureFreeTypeInit() {
-    std::call_once(g_ft_once, [] {
-        if (!g_ft_lib) FT_Init_FreeType(&g_ft_lib);
-    });
+    (void)threadFreeTypeLibrary();
+}
+
+FT_Library jpdfiumThreadFreeTypeLibrary() {
+    return threadFreeTypeLibrary();
 }
 #endif
 
@@ -129,9 +156,10 @@ namespace fs = std::filesystem;
  * available system font files once in a thread-safe cache, and returns loaded bytes.
  *
  * @param fontName The base font name (e.g. "Arial,Bold", "ABCDEF+LiberationSans").
- * @return std::vector<uint8_t> Raw font bytes if found and successfully read, or empty vector.
+ * @return Shared raw font bytes if found and successfully read, or nullptr.
  */
-static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) {
+static std::shared_ptr<const std::vector<uint8_t>> loadSystemFontFallback(
+    const std::string& fontName) {
     // Return early if no font name is supplied
     if (fontName.empty()) return {};
 
@@ -248,106 +276,193 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
         searchKeywords = {lowerName};
     }
 
-    // Process-wide font cache state protected by mutex
+    // Process-wide font cache state protected by mutex. Font names map to a
+    // resolved path (empty string = negative lookup), and font bytes are
+    // shared by path through a bounded LRU cache.
+    static constexpr size_t kMaxNameCacheEntries = 512;
+    static constexpr size_t kMaxCachedFontFiles = 16;
+    static constexpr size_t kMaxCachedFontBytes = 64u * 1024u * 1024u;
+    static constexpr long long kMaxFontFileReadBytes = 100LL * 1024 * 1024;
+
+    struct CachedFontFile {
+        std::shared_ptr<const std::vector<uint8_t>> data;
+        size_t bytes = 0;
+        std::list<std::string>::iterator lruIt;
+    };
+
     static std::mutex s_font_mutex;
-    static std::unordered_map<std::string, std::vector<uint8_t>> s_font_data_cache;
+    static std::unordered_map<std::string, std::string> s_name_to_path_cache;
+    static std::unordered_map<std::string, CachedFontFile> s_path_data_cache;
+    static std::list<std::string> s_path_lru;
+    static size_t s_cached_font_bytes = 0;
     static std::vector<std::pair<std::string, std::string>> s_system_fonts;
     static bool s_indexed = false;
 
-    std::lock_guard<std::mutex> lock(s_font_mutex);
+    auto rememberName = [&](const std::string& name, const std::string& path) {
+        auto it = s_name_to_path_cache.find(name);
+        if (it != s_name_to_path_cache.end()) {
+            it->second = path;
+            return;
+        }
+        if (s_name_to_path_cache.size() >= kMaxNameCacheEntries) {
+            s_name_to_path_cache.clear();
+        }
+        s_name_to_path_cache.emplace(name, path);
+    };
 
-    // Return cached result if this font was previously resolved
-    auto cit = s_font_data_cache.find(lowerName);
-    if (cit != s_font_data_cache.end()) return cit->second;
+    std::string matchedPath;
+    {
+        std::lock_guard<std::mutex> lock(s_font_mutex);
 
-    // Scan font directories once on first request and index candidate font files
-    if (!s_indexed) {
-        s_indexed = true;
-        for (const auto& searchPath : fontSearchPaths) {
-            std::error_code ec;
-            if (!fs::exists(searchPath, ec) || !fs::is_directory(searchPath, ec)) continue;
-            for (const auto& entry : fs::recursive_directory_iterator(
-                     searchPath, fs::directory_options::skip_permission_denied, ec)) {
-                if (ec) break;
-                if (!entry.is_regular_file(ec)) continue;
-                std::string ext = entry.path().extension().string();
-                std::string lowerExt = toLower(ext);
-                if (lowerExt == ".ttf" || lowerExt == ".otf" || lowerExt == ".ttc" ||
-                    lowerExt == ".pfb") {
-                    s_system_fonts.emplace_back(toLower(entry.path().stem().string()),
-                                                entry.path().string());
+        // Return cached path/negative lookup if this font was previously resolved.
+        auto nit = s_name_to_path_cache.find(lowerName);
+        if (nit != s_name_to_path_cache.end()) {
+            matchedPath = nit->second;
+        } else {
+            // Scan font directories once on first request and index candidate font files.
+            if (!s_indexed) {
+                s_indexed = true;
+                for (const auto& searchPath : fontSearchPaths) {
+                    std::error_code ec;
+                    if (!fs::exists(searchPath, ec) || !fs::is_directory(searchPath, ec)) continue;
+                    for (const auto& entry : fs::recursive_directory_iterator(
+                             searchPath, fs::directory_options::skip_permission_denied, ec)) {
+                        if (ec) break;
+                        if (!entry.is_regular_file(ec)) continue;
+                        std::string ext = entry.path().extension().string();
+                        std::string lowerExt = toLower(ext);
+                        if (lowerExt == ".ttf" || lowerExt == ".otf" || lowerExt == ".ttc" ||
+                            lowerExt == ".pfb") {
+                            s_system_fonts.emplace_back(toLower(entry.path().stem().string()),
+                                                        entry.path().string());
+                        }
+                    }
                 }
             }
-        }
-    }
 
-    // Match indexed system fonts against resolved keywords
-    std::string matchedPath;
-    for (const auto& kw : searchKeywords) {
-        for (const auto& [stem, path] : s_system_fonts) {
-            if (stem == kw || stem.find(kw) != std::string::npos ||
-                kw.find(stem) != std::string::npos) {
-                matchedPath = path;
-                break;
+            // Match indexed system fonts against resolved keywords.
+            for (const auto& kw : searchKeywords) {
+                for (const auto& [stem, path] : s_system_fonts) {
+                    if (stem == kw || stem.find(kw) != std::string::npos ||
+                        kw.find(stem) != std::string::npos) {
+                        matchedPath = path;
+                        break;
+                    }
+                }
+                if (!matchedPath.empty()) break;
+            }
+
+            // Fallback: match any common fallback font if the specific keyword missed.
+            if (matchedPath.empty() && !s_system_fonts.empty()) {
+                for (const auto& [stem, path] : s_system_fonts) {
+                    if (stem.find("sans") != std::string::npos ||
+                        stem.find("dejavu") != std::string::npos ||
+                        stem.find("liberation") != std::string::npos) {
+                        matchedPath = path;
+                        break;
+                    }
+                }
+                if (matchedPath.empty()) matchedPath = s_system_fonts[0].second;
+            }
+            rememberName(lowerName, matchedPath);
+        }
+
+        if (!matchedPath.empty()) {
+            auto dataIt = s_path_data_cache.find(matchedPath);
+            if (dataIt != s_path_data_cache.end()) {
+                s_path_lru.splice(s_path_lru.begin(), s_path_lru, dataIt->second.lruIt);
+                return dataIt->second.data;
             }
         }
-        if (!matchedPath.empty()) break;
     }
 
-    // Fallback: match any common fallback font if specific keyword match was not found
-    if (matchedPath.empty() && !s_system_fonts.empty()) {
-        for (const auto& [stem, path] : s_system_fonts) {
-            if (stem.find("sans") != std::string::npos ||
-                stem.find("dejavu") != std::string::npos ||
-                stem.find("liberation") != std::string::npos) {
-                matchedPath = path;
-                break;
-            }
-        }
-        if (matchedPath.empty()) matchedPath = s_system_fonts[0].second;
-    }
+    if (matchedPath.empty()) return {};
 
-    // Read font file contents into memory if a match was identified
-    if (!matchedPath.empty()) {
+    // Read font bytes outside the mutex so a large file does not block other lookups.
+    std::shared_ptr<std::vector<uint8_t>> loaded;
+    try {
         std::ifstream file(matchedPath, std::ios::binary | std::ios::ate);
         if (file) {
             auto size = file.tellg();
-            if (size > 0 && size < 100LL * 1024 * 1024) {
-                std::vector<uint8_t> data(static_cast<size_t>(size));
+            if (size > 0 && size < kMaxFontFileReadBytes) {
+                const size_t byteCount = static_cast<size_t>(size);
+                loaded = std::make_shared<std::vector<uint8_t>>(byteCount);
                 file.seekg(0, std::ios::beg);
-                if (file.read(reinterpret_cast<char*>(data.data()), size)) {
-                    s_font_data_cache[lowerName] = data;
-                    return data;
+                if (!file.read(reinterpret_cast<char*>(loaded->data()),
+                               static_cast<std::streamsize>(byteCount))) {
+                    loaded.reset();
                 }
             }
         }
+    } catch (...) {
+        loaded.reset();
     }
 
-    // Cache negative lookup so repeated misses don't re-read disk
-    s_font_data_cache[lowerName] = {};
+    if (!loaded || loaded->empty()) {
+        std::lock_guard<std::mutex> lock(s_font_mutex);
+        // Cache negative lookup so repeated misses don't re-read disk.
+        rememberName(lowerName, "");
+        return {};
+    }
+
+    std::shared_ptr<const std::vector<uint8_t>> result = loaded;
+    const size_t bytes = result->size();
+    {
+        std::lock_guard<std::mutex> lock(s_font_mutex);
+        auto existing = s_path_data_cache.find(matchedPath);
+        if (existing != s_path_data_cache.end()) {
+            s_cached_font_bytes -= existing->second.bytes;
+            s_path_lru.erase(existing->second.lruIt);
+            s_path_data_cache.erase(existing);
+        }
+        // A font larger than the whole cache budget is returned uncached.
+        if (bytes <= kMaxCachedFontBytes) {
+            while (!s_path_data_cache.empty() &&
+                   (s_path_data_cache.size() >= kMaxCachedFontFiles ||
+                    s_cached_font_bytes + bytes > kMaxCachedFontBytes)) {
+                const std::string victim = s_path_lru.back();
+                s_path_lru.pop_back();
+                auto vit = s_path_data_cache.find(victim);
+                if (vit != s_path_data_cache.end()) {
+                    s_cached_font_bytes -= vit->second.bytes;
+                    s_path_data_cache.erase(vit);
+                }
+            }
+            s_path_lru.push_front(matchedPath);
+            s_path_data_cache.emplace(matchedPath,
+                                      CachedFontFile{result, bytes, s_path_lru.begin()});
+            s_cached_font_bytes += bytes;
+        }
+        rememberName(lowerName, matchedPath);
+    }
+    return result;
+}
+
+std::shared_ptr<const std::vector<uint8_t>> loadFontDataWithFallbackShared(FPDF_FONT font) {
+    if (!font) return {};
+    size_t buflen = 0;
+    if (FPDFFont_GetFontData(font, nullptr, 0, &buflen) && buflen > 0) {
+        auto data = std::make_shared<std::vector<uint8_t>>(buflen);
+        size_t actual = 0;
+        if (FPDFFont_GetFontData(font, data->data(), buflen, &actual) && actual > 0) {
+            data->resize(actual);
+            return data;
+        }
+    }
+
+    char baseName[256] = {0};
+    if (FPDFFont_GetBaseFontName(font, baseName, sizeof(baseName)) > 0 && baseName[0]) {
+        return loadSystemFontFallback(baseName);
+    }
     return {};
 }
 
 bool loadFontDataWithFallback(FPDF_FONT font, std::vector<uint8_t>& outData) {
     outData.clear();
-    if (!font) return false;
-    size_t buflen = 0;
-    if (FPDFFont_GetFontData(font, nullptr, 0, &buflen) && buflen > 0) {
-        outData.resize(buflen);
-        size_t actual = 0;
-        if (FPDFFont_GetFontData(font, outData.data(), buflen, &actual) && actual > 0) {
-            outData.resize(actual);
-            return true;
-        }
-        outData.clear();
-    }
-
-    char baseName[256] = {0};
-    if (FPDFFont_GetBaseFontName(font, baseName, sizeof(baseName)) > 0 && baseName[0]) {
-        outData = loadSystemFontFallback(baseName);
-        return !outData.empty();
-    }
-    return false;
+    auto data = loadFontDataWithFallbackShared(font);
+    if (!data || data->empty()) return false;
+    outData.assign(data->begin(), data->end());
+    return true;
 }
 
 // UTF-8 -> std::u32string. Decodes DEFENSIVELY: a truncated multi-byte
