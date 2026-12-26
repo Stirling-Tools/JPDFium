@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.ImageObjBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
@@ -20,8 +22,11 @@ import stirling.software.jpdfium.panama.PageEditBindings;
 /**
  * Detect and report duplicate embedded resources (images) across pages.
  *
- * <p>Walks all pages, fingerprints image objects by their dimensions, raw stream
- * length, and raw image stream bytes (SHA-256), and groups duplicates.
+ * <p>Walks all pages, fingerprints image objects by their dimensions, metadata (bits per pixel
+ * and colour space), transparency, filters, raw image stream bytes, and decoded bitmap pixels
+ * (SHA-256), and groups duplicates. Hashing the decoded bitmap keeps images with identical
+ * encoded streams but different {@code /Decode} arrays, colour spaces, or masks from being
+ * falsely grouped.
  *
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(Path.of("large.pdf"))) {
@@ -37,6 +42,15 @@ public final class PdfResourceDedup {
 
     private static final int FPDF_PAGEOBJ_IMAGE = 3;
     private static final long MAX_HASH_STREAM_BYTES = 32L * 1024 * 1024;
+    private static final long MAX_BITMAP_BYTES = MAX_HASH_STREAM_BYTES;
+    private static final int META_BITS_PER_PIXEL_OFFSET = 16;
+    private static final int META_COLOR_SPACE_OFFSET = 20;
+    private static final int MAX_FILTER_COUNT = 64;
+    private static final int FPDF_BITMAP_GRAY = 1;
+    private static final int FPDF_BITMAP_BGR = 2;
+    private static final int FPDF_BITMAP_BGRX = 3;
+    private static final int FPDF_BITMAP_BGRA = 4;
+    private static final int HEADER_BYTES = 64;
     private static final HexFormat HEX = HexFormat.of();
 
     /** An image resource identified by page and object index. */
@@ -91,7 +105,7 @@ public final class PdfResourceDedup {
         Map<String, List<ImageRef>> fingerprints = new LinkedHashMap<>();
         int totalImages = 0;
         MessageDigest md = sha256();
-        byte[] header = new byte[16];
+        byte[] header = new byte[HEADER_BYTES];
 
         for (int p = 0; p < doc.pageCount(); p++) {
             try (PdfPage page = doc.page(p);
@@ -108,6 +122,7 @@ public final class PdfResourceDedup {
 
                 MemorySegment wBuf = arena.allocate(ValueLayout.JAVA_INT);
                 MemorySegment hBuf = arena.allocate(ValueLayout.JAVA_INT);
+                MemorySegment metaBuf = arena.allocate(ImageObjBindings.IMAGE_METADATA_LAYOUT);
 
                 for (int i = 0; i < objCount; i++) {
                     MemorySegment obj;
@@ -152,7 +167,8 @@ public final class PdfResourceDedup {
 
                     String fp =
                             hasSize
-                                    ? fingerprint(obj, w, h, p, i, md, header)
+                                    ? fingerprint(
+                                            obj, rawPage, metaBuf, w, h, p, i, md, header)
                                     : "unhashed-" + p + "-" + i;
                     ImageRef ref = new ImageRef(p, i, w, h);
                     fingerprints.computeIfAbsent(fp, k -> new ArrayList<>()).add(ref);
@@ -180,41 +196,202 @@ public final class PdfResourceDedup {
     }
 
     /**
-     * Fingerprint an image object by dimensions, raw length, and raw encoded stream bytes.
-     * Unreadable or oversized streams receive a unique key so they are never falsely merged.
+     * Fingerprint an image object by dimensions, metadata, transparency, filters, raw encoded
+     * stream bytes, and decoded bitmap pixels. Unreadable or oversized data receive a unique key
+     * so they are never falsely merged.
      */
     private static String fingerprint(
             MemorySegment imgObj,
+            MemorySegment rawPage,
+            MemorySegment metaBuf,
             int width,
             int height,
             int pageIndex,
             int objIndex,
             MessageDigest md,
             byte[] header) {
+        String unhashed = "unhashed-" + pageIndex + "-" + objIndex;
         long rawLen = ImageObjBindings.imageDataRawLength(imgObj);
         if (rawLen <= 0 || rawLen > MAX_HASH_STREAM_BYTES) {
-            return "unhashed-" + pageIndex + "-" + objIndex;
+            return unhashed;
         }
-        try (Arena rawArena = Arena.ofConfined()) {
-            MemorySegment rawBuf = rawArena.allocate(rawLen);
+        // Bound the bitmap path before native allocation: GetBitmap is at most 4 bytes/pixel.
+        if ((long) width * height > MAX_BITMAP_BYTES / 4) {
+            return unhashed;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            int metaOk =
+                    (int)
+                            ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(
+                                    imgObj, rawPage, metaBuf);
+            int bitsPerPixel = -1;
+            int colorSpace = -1;
+            if (metaOk != 0) {
+                bitsPerPixel = metaBuf.get(ValueLayout.JAVA_INT, META_BITS_PER_PIXEL_OFFSET);
+                colorSpace = metaBuf.get(ValueLayout.JAVA_INT, META_COLOR_SPACE_OFFSET);
+            }
+            int transparency = transparencyFlag(imgObj);
+            int filterCount = imageFilterCount(imgObj);
+
+            putInt(header, 0, width);
+            putInt(header, 4, height);
+            putInt(header, 8, metaOk != 0 ? 1 : 0);
+            putInt(header, 12, bitsPerPixel);
+            putInt(header, 16, colorSpace);
+            putInt(header, 20, transparency);
+            putInt(header, 24, filterCount);
+            putInt(header, 28, 0);
+            putLong(header, 32, rawLen);
+            md.reset();
+            md.update(header, 0, 40);
+            hashFilters(imgObj, filterCount, md, header, arena);
+
+            MemorySegment rawBuf = arena.allocate(rawLen);
             long copied =
                     (long)
                             ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(
                                     imgObj, rawBuf, rawLen);
             if (copied != rawLen) {
-                return "unhashed-" + pageIndex + "-" + objIndex;
+                return unhashed;
             }
-            putInt(header, 0, width);
-            putInt(header, 4, height);
-            putLong(header, 8, rawLen);
-            md.reset();
-            md.update(header);
             md.update(rawBuf.asByteBuffer());
+
+            if (!hashBitmap(imgObj, md, header)) {
+                return unhashed;
+            }
             return HEX.formatHex(md.digest());
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
-            return "unhashed-" + pageIndex + "-" + objIndex;
+            return unhashed;
         }
+    }
+
+    private static int imageFilterCount(MemorySegment imgObj) {
+        if (ImageObjBindings.FPDFImageObj_GetImageFilterCount == null) {
+            return -1;
+        }
+        try {
+            int count =
+                    (int) ImageObjBindings.FPDFImageObj_GetImageFilterCount.invokeExact(imgObj);
+            return count >= 0 && count <= MAX_FILTER_COUNT ? count : -1;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return -1;
+        }
+    }
+
+    private static void hashFilters(
+            MemorySegment imgObj,
+            int filterCount,
+            MessageDigest md,
+            byte[] scratch,
+            Arena arena) {
+        if (filterCount <= 0 || ImageObjBindings.FPDFImageObj_GetImageFilter == null) {
+            return;
+        }
+        for (int i = 0; i < filterCount; i++) {
+            try {
+                long needed =
+                        (long)
+                                ImageObjBindings.FPDFImageObj_GetImageFilter.invokeExact(
+                                        imgObj, i, MemorySegment.NULL, 0L);
+                if (needed <= 0 || needed > 1024) {
+                    updateInt(md, scratch, -1);
+                    continue;
+                }
+                MemorySegment buf = arena.allocate(needed);
+                long written =
+                        (long)
+                                ImageObjBindings.FPDFImageObj_GetImageFilter.invokeExact(
+                                        imgObj, i, buf, needed);
+                if (written <= 0 || written > needed) {
+                    updateInt(md, scratch, -1);
+                    continue;
+                }
+                String filter = FfmHelper.fromByteString(buf, written);
+                byte[] bytes = filter.getBytes(StandardCharsets.UTF_8);
+                updateInt(md, scratch, bytes.length);
+                md.update(bytes);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                updateInt(md, scratch, -1);
+            }
+        }
+    }
+
+    private static int transparencyFlag(MemorySegment imgObj) {
+        if (ImageObjBindings.FPDFImageObj_HasTransparency == null) {
+            return -1;
+        }
+        try {
+            return (int) ImageObjBindings.FPDFImageObj_HasTransparency.invokeExact(imgObj) != 0
+                    ? 1
+                    : 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return -1;
+        }
+    }
+
+    private static boolean hashBitmap(MemorySegment imgObj, MessageDigest md, byte[] header) {
+        MemorySegment bitmap = MemorySegment.NULL;
+        try {
+            bitmap = (MemorySegment) ImageObjBindings.FPDFImageObj_GetBitmap.invokeExact(imgObj);
+            if (bitmap.equals(MemorySegment.NULL)) {
+                return false;
+            }
+            int width = (int) PageEditBindings.FPDFBitmap_GetWidth.invokeExact(bitmap);
+            int height = (int) PageEditBindings.FPDFBitmap_GetHeight.invokeExact(bitmap);
+            int stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
+            int format = (int) PageEditBindings.FPDFBitmap_GetFormat.invokeExact(bitmap);
+            int bytesPerPixel = bitmapBytesPerPixel(format);
+            MemorySegment buffer =
+                    (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap);
+            if (width <= 0
+                    || height <= 0
+                    || bytesPerPixel == 0
+                    || stride <= 0
+                    || (long) stride < (long) width * bytesPerPixel
+                    || buffer.equals(MemorySegment.NULL)) {
+                return false;
+            }
+            long bitmapBytes = (long) stride * height;
+            if (bitmapBytes <= 0 || bitmapBytes > MAX_BITMAP_BYTES) {
+                return false;
+            }
+            putInt(header, 0, width);
+            putInt(header, 4, height);
+            putInt(header, 8, stride);
+            putInt(header, 12, format);
+            md.update(header, 0, 16);
+            md.update(buffer.reinterpret(bitmapBytes).asByteBuffer());
+            return true;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        } finally {
+            if (!bitmap.equals(MemorySegment.NULL)) {
+                try {
+                    PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                }
+            }
+        }
+    }
+
+    private static int bitmapBytesPerPixel(int format) {
+        return switch (format) {
+            case FPDF_BITMAP_GRAY -> 1;
+            case FPDF_BITMAP_BGR -> 3;
+            case FPDF_BITMAP_BGRX, FPDF_BITMAP_BGRA -> 4;
+            default -> 0;
+        };
+    }
+
+    private static void updateInt(MessageDigest md, byte[] scratch, int value) {
+        putInt(scratch, 0, value);
+        md.update(scratch, 0, 4);
     }
 
     private static MessageDigest sha256() {
