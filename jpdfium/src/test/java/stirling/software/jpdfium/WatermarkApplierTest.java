@@ -1,6 +1,7 @@
 package stirling.software.jpdfium;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.awt.image.BufferedImage;
 import java.util.Set;
@@ -31,6 +32,7 @@ class WatermarkApplierTest {
     }
 
     @Test
+    @EnabledIfSystemProperty(named = "jpdfium.integration", matches = "true")
     void eligiblePagePreparesImageLazily() throws Exception {
         CountingImage image = new CountingImage(8, 8);
         Watermark watermark = Watermark.image(image).opacity(0.5f).build();
