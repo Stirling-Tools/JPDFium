@@ -718,9 +718,8 @@ bool embedJpeg(FPDF_PAGEOBJECT imageObject, FPDF_BITMAP bmp, int quality) {
         out = transient.get();
     }
     unsigned long outSize = needed;
-    const int rc =
-        tjCompress2(tj.handle, pixels, width, stride, height, TJPF_BGRX, &out, &outSize, TJSAMP_420,
-                    quality, TJFLAG_FASTDCT | TJFLAG_NOREALLOC);
+    const int rc = tjCompress2(tj.handle, pixels, width, stride, height, TJPF_BGRX, &out, &outSize,
+                               TJSAMP_420, quality, TJFLAG_FASTDCT | TJFLAG_NOREALLOC);
     if (rc != 0 || outSize == 0) {
         return false;
     }
