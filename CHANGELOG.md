@@ -130,6 +130,15 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- QPDF stream recompression now uses statically linked `libdeflate` when
+  available (`JPDFIUM_HAS_LIBDEFLATE=1`, zero new dynamic dependencies).
+  Standalone `/FlateDecode` streams are recompressed with reused per-call
+  buffers, keep `/DecodeParms` intact, and are replaced only when strictly
+  smaller, with per-stream size limits and a cumulative replacement-byte
+  budget. If libdeflate is absent or any eligible stream is skipped
+  (encrypted/QDF/oversized/decode error/budget), QPDFWriter's zlib
+  recompression remains active as the fallback.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
