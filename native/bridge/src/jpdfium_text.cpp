@@ -22,7 +22,7 @@
 // Bound JSON text extraction output. Per-char JSON size varies with font
 // name length, so the loops below check the accumulated size periodically
 // and fail instead of growing the string without limit on hostile inputs.
-constexpr size_t kMaxTextJsonBytes = 256u * 1024u * 1024u;
+constexpr size_t kMaxTextJsonBytes = 256ULL * 1024ULL * 1024ULL;
 // Append JSON scalars without std::ostringstream, which formats through the
 // locale facet and allocates on every value.
 static void appendJsonInt(std::string& out, int value) {
@@ -325,7 +325,8 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
 
         uint8_t* cursor = buf.get() + 8;
         std::vector<std::string> fonts;
-        std::unordered_map<std::string, int32_t> fontIndex;
+        std::unordered_map<std::string, int32_t, TransparentStringHash, TransparentStringEqual>
+            fontIndex;
         int32_t lastFontId = -1;
         int32_t emitted = 0;
 
@@ -338,9 +339,14 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
             if (!FPDFText_GetCharBox(tp.get(), i, &l, &r, &b, &t)) {
                 l = r = b = t = 0.0;
             }
-            std::memset(fontbuf, 0, sizeof(fontbuf));
-            FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
-            fontbuf[sizeof(fontbuf) - 1] = '\0';
+            fontbuf[0] = '\0';
+            const unsigned long fontLen =
+                FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
+            if (fontLen == 0 || fontLen > sizeof(fontbuf)) {
+                fontbuf[0] = '\0';
+            } else {
+                fontbuf[fontLen - 1] = '\0';
+            }
             float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
 
             // Fonts repeat across long runs, so a last-font check avoids
@@ -351,7 +357,7 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
             const std::string_view fontName(fontbuf);
             int32_t fontId = lastFontId;
             if (fontId < 0 || fontName != fonts[static_cast<size_t>(fontId)]) {
-                auto it = fontIndex.find(std::string(fontName));
+                auto it = fontIndex.find(fontName);
                 if (it != fontIndex.end()) {
                     fontId = it->second;
                 } else {

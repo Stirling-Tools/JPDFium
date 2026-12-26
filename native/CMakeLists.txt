@@ -1020,6 +1020,14 @@ if(JPDFIUM_BUILD_TESTS)
         target_compile_options(staging_publish PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME staging_publish COMMAND staging_publish)
+    # Exact scalar-vs-SIMD reference tests for the pixel hot paths. Header-only
+    # internal helpers, so this links no bridge and exports no new C ABI.
+    add_executable(pixel_ops bridge/tests/pixel_ops.cpp)
+    target_include_directories(pixel_ops PRIVATE bridge/include bridge/src)
+    if(NOT MSVC)
+        target_compile_options(pixel_ops PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME pixel_ops COMMAND pixel_ops)
     # Test environment. ENVIRONMENT is a whole-property value, so every
     # contributor has to append here: setting it twice silently drops the first
     # assignment, which previously cost the component-build library path as soon
