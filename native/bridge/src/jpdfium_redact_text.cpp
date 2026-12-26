@@ -218,6 +218,12 @@ void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& no
         if (uni > 0x10FFFF || (uni >= 0xD800 && uni <= 0xDFFF)) {
             uni = 0xFFFD;
         }
+        // Every ASCII codepoint is NFKC-invariant: skip the cache and ICU.
+        if (uni < 0x80) {
+            norm += static_cast<char32_t>(uni);
+            normIdxMap.push_back(i);
+            continue;
+        }
         auto it = cache.find(uni);
         if (it == cache.end()) {
             std::u32string in(1, static_cast<char32_t>(uni));
@@ -236,6 +242,16 @@ void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& no
                 for (int32_t k = 0; k < n32; k++) mapped += static_cast<char32_t>(buf[k]);
             }
             if (mapped.empty()) mapped = in;
+            // Cap the thread-local cache so pathological Unicode documents
+            // cannot grow it without bound; extra codepoints still normalize.
+            constexpr size_t kMaxNormCacheEntries = 16384;
+            if (cache.size() >= kMaxNormCacheEntries) {
+                for (char32_t c : mapped) {
+                    norm += c;
+                    normIdxMap.push_back(i);
+                }
+                continue;
+            }
             it = cache.emplace(uni, std::move(mapped)).first;
         }
         for (char32_t c : it->second) {
