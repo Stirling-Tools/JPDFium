@@ -1207,7 +1207,9 @@ public final class JpdfiumLib {
             }
             // Renders into native memory, so a plain downcall; the pixel copy back into the
             // raster skips renderPage's intermediate RGBA byte[] and per-pixel pack loop.
-            PdfiumRuntime.execute(() -> {
+            // Geometry was already admitted under RUNNING, so allow completion if quiesce()
+            // ran while the detached BufferedImage/native buffer were allocated.
+            PdfiumRuntime.executeContinuation(() -> {
                 MemorySegment rawPage = pageRawHandle0(page);
                 doRenderIntoNative(rawPage, nativeTarget, w, h, effective);
             });
