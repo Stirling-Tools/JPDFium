@@ -126,12 +126,12 @@ class ImageBulkLoopsTest {
             patterned(width, height, BufferedImage.TYPE_INT_BGR, 7),
             patterned(width, height, BufferedImage.TYPE_3BYTE_BGR, 11)
         };
-        for (int i = 0; i < images.length; i++) {
-            for (int j = 0; j < images.length; j++) {
-                double expected = referenceMeanAbsDiff(images[i], images[j], 1, 1, 2, 2);
-                double actual = PdfCompressor.meanAbsDiff(images[i], images[j], 1, 1, 2, 2);
+        for (BufferedImage a : images) {
+            for (BufferedImage b : images) {
+                double expected = referenceMeanAbsDiff(a, b, 1, 1, 2, 2);
+                double actual = PdfCompressor.meanAbsDiff(a, b, 1, 1, 2, 2);
                 assertEquals(expected, actual, 1e-9,
-                        "mismatch for types " + images[i].getType() + " vs " + images[j].getType());
+                        "mismatch for types " + a.getType() + " vs " + b.getType());
             }
         }
     }
