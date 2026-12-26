@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <cstring>
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -36,7 +36,7 @@ inline uint8_t unpremulChannel(uint8_t v, uint8_t a, uint32_t scale) {
     return static_cast<uint8_t>((clamped * scale + 32768u) >> 16);
 }
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__aarch64__) || defined(_M_ARM64)
 inline uint32x4_t unpremulScaleVec(uint32_t alphas) {
     uint32x4_t v = vdupq_n_u32(0);
     v = vsetq_lane_u32(kUnpremulScale[alphas & 0xFFu], v, 0);
@@ -76,7 +76,7 @@ inline void unpremulNeon16(uint8x16x4_t& px) {
 
 inline void swapBgraRow(uint8_t* __restrict r, size_t w) {
     size_t i = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__aarch64__) || defined(_M_ARM64)
     for (; i + 16 <= w; i += 16) {
         uint8_t* p = r + static_cast<std::ptrdiff_t>(i) * 4;
         uint8x16x4_t pixels = vld4q_u8(p);
@@ -122,7 +122,7 @@ inline void bgraToRgbaInPlace(uint8_t* __restrict buf, int w, int h, int stride)
 template <bool Reverse>
 inline void unpremulRow(uint8_t* __restrict r, size_t count) {
     size_t i = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__aarch64__) || defined(_M_ARM64)
     for (; i + 16 <= count; i += 16) {
         uint8_t* p = r + static_cast<std::ptrdiff_t>(i) * 4;
         uint8x16x4_t px = vld4q_u8(p);
@@ -244,7 +244,7 @@ inline void RgbToCmykLut(const uint8_t* __restrict lut, int32_t last, float scal
     const uint8_t* p011 = lut + r0off + g1off + b1off;
     const uint8_t* p111 = lut + r1off + g1off + b1off;
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__aarch64__) || defined(_M_ARM64)
     const auto loadCorner = [](const uint8_t* p) {
         uint32_t packed = 0;
         std::memcpy(&packed, p, sizeof(packed));
