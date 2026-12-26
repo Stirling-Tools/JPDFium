@@ -137,7 +137,7 @@ public final class PatternEngine implements AutoCloseable {
                     return false;
                 }
                 digits[n++] = c - '0';
-            } else if (c != ' ' && c != '-') {
+            } else if (c != ' ' && c != '-' && c != '\t' && c != '\n' && c != '\r') {
                 return false;
             }
         }

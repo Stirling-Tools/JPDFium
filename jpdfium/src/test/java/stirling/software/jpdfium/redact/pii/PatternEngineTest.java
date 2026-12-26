@@ -39,9 +39,12 @@ class PatternEngineTest {
 
     @Test
     void luhnHandlesFormattedNumbers() {
-        // Numbers with dashes and spaces
+        // Numbers with dashes, spaces, tabs, newlines, and mixed separators
         assertTrue(PatternEngine.validateCreditCard("4111-1111-1111-1111"));
         assertTrue(PatternEngine.validateCreditCard("4111 1111 1111 1111"));
+        assertTrue(PatternEngine.validateCreditCard("4111\t1111\t1111\t1111"));
+        assertTrue(PatternEngine.validateCreditCard("4111\n1111\n1111\n1111"));
+        assertTrue(PatternEngine.validateCreditCard("4111\r\n1111\t1111-1111"));
     }
 
     @Test
@@ -53,9 +56,9 @@ class PatternEngineTest {
 
     @Test
     void luhnEnforces13To19DigitBounds() {
-        assertFalse(PatternEngine.validateCreditCard("411111111111"));  // 12 digits
+        assertFalse(PatternEngine.validateCreditCard("000000000000"));  // 12 digits, Luhn-valid
         assertTrue(PatternEngine.validateCreditCard("4000000000000000006"));  // 19 digits
-        assertFalse(PatternEngine.validateCreditCard("41111111111111111111"));  // 20 digits
+        assertFalse(PatternEngine.validateCreditCard("00000000000000000000"));  // 20 digits, Luhn-valid
     }
 
     @Test
