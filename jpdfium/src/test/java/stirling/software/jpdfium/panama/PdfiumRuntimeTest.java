@@ -100,13 +100,64 @@ class PdfiumRuntimeTest {
 
     @Test
     void quiesceRejectsNewWorkButAdmitsTeardown() {
+        PdfiumRuntime.Admitted<String> prior = PdfiumRuntime.admitAndExecute(() -> "geom");
+        assertEquals("geom", prior.value());
         PdfiumRuntime.quiesce();
         assertEquals(PdfiumRuntime.State.QUIESCING, PdfiumRuntime.state());
         assertThrows(JPDFiumException.class, () -> PdfiumRuntime.execute(() -> null));
         assertThrows(JPDFiumException.class, () -> PdfiumRuntime.executeBatch(() -> {}));
+        assertThrows(JPDFiumException.class, PdfiumRuntime::admit);
+        assertThrows(JPDFiumException.class, () -> PdfiumRuntime.admitAndExecute(() -> "late"));
         AtomicBoolean retired = new AtomicBoolean();
         PdfiumRuntime.executeTeardown(() -> retired.set(true));
         assertTrue(retired.get(), "retirement must keep working while quiescing");
+        AtomicBoolean continued = new AtomicBoolean();
+        PdfiumRuntime.executeContinuation(prior.admission(), () -> continued.set(true));
+        assertTrue(continued.get(), "continuation of an admitted op must finish while quiescing");
+        assertThrows(JPDFiumException.class, () -> PdfiumRuntime.executeContinuation(prior.admission(), () -> {}));
+    }
+
+    @Test
+    void nestedAdmitAndContinuationPreserveOuterBatchContext() {
+        long before = PdfiumRuntime.stats().acquisitions();
+        String out = PdfiumRuntime.executeBatch(() -> {
+            PdfiumRuntime.Admission a = PdfiumRuntime.admit();
+            PdfiumRuntime.Admitted<String> b = PdfiumRuntime.admitAndExecute(() -> "geom");
+            AtomicBoolean ran = new AtomicBoolean();
+            PdfiumRuntime.executeContinuation(a, () -> ran.set(true));
+            assertTrue(ran.get());
+            AtomicBoolean ranB = new AtomicBoolean();
+            PdfiumRuntime.executeContinuation(b.admission(), () -> ranB.set(true));
+            assertTrue(ranB.get());
+            return b.value() + "+" + PdfiumRuntime.execute(() -> "after");
+        });
+        assertEquals("geom+after", out);
+        assertEquals(before + 1, PdfiumRuntime.stats().acquisitions(),
+                "nested admit/admitAndExecute/executeContinuation must share the outer admission");
+    }
+
+    @Test
+    void nestedAdmitAndContinuationInsideExecuteBatchKeepOuterOwnership() {
+        long before = PdfiumRuntime.stats().acquisitions();
+        AtomicBoolean continued = new AtomicBoolean();
+        String out = PdfiumRuntime.executeBatch(() -> {
+            PdfiumRuntime.Admission a = PdfiumRuntime.admit();
+            PdfiumRuntime.executeContinuation(a, () -> continued.set(true));
+            return PdfiumRuntime.execute(() -> "after");
+        });
+        assertTrue(continued.get());
+        assertEquals("after", out,
+                "nested admit/continuation must leave the outer batch's OWNER_CONTEXT intact");
+        assertEquals(before + 1, PdfiumRuntime.stats().acquisitions());
+    }
+
+    @Test
+    void admissionTokenRejectsSecondConsumption() {
+        PdfiumRuntime.Admission a = PdfiumRuntime.admit();
+        PdfiumRuntime.executeContinuation(a, () -> {});
+        assertThrows(JPDFiumException.class,
+                () -> PdfiumRuntime.executeContinuation(a, () -> {}),
+                "an admission token must be single-use");
     }
 
     @Test

@@ -8,6 +8,7 @@ import java.lang.invoke.MethodType;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
@@ -216,6 +217,76 @@ public final class PdfiumRuntime {
         enter(Context.ORDINARY);
         try {
             ensureRunningInside();
+            op.run();
+        } finally {
+            leave();
+        }
+    }
+
+    /** Proof that an operation was admitted while {@link State#RUNNING}. */
+    static final class Admission {
+        private final AtomicBoolean consumed = new AtomicBoolean();
+
+        private Admission() {}
+
+        private void consume() {
+            if (!consumed.compareAndSet(false, true)) {
+                throw new JPDFiumException("PDFium admission token already consumed");
+            }
+        }
+    }
+
+    /** Admission token paired with the value computed under the same domain acquisition. */
+    record Admitted<T>(Admission admission, T value) {}
+
+    /** Issue an admission token while {@link State#RUNNING}; consumed by {@link #executeContinuation}. */
+    static Admission admit() {
+        if (nested()) {
+            // Share the outer admission: do not enter/leave, or the outer
+            // OWNER_CONTEXT would be cleared while its lock is still held.
+            requireOrdinaryContext();
+            return new Admission();
+        }
+        enter(Context.ORDINARY);
+        try {
+            ensureRunningInside();
+            return new Admission();
+        } finally {
+            leave();
+        }
+    }
+
+    /** Admit while {@link State#RUNNING} and execute {@code op} in one domain acquisition. */
+    static <T> Admitted<T> admitAndExecute(Supplier<T> op) {
+        Objects.requireNonNull(op, "op");
+        if (nested()) {
+            requireOrdinaryContext();
+            return new Admitted<>(new Admission(), op.get());
+        }
+        enter(Context.ORDINARY);
+        try {
+            ensureRunningInside();
+            return new Admitted<>(new Admission(), op.get());
+        } finally {
+            leave();
+        }
+    }
+
+    /** Continuation of an operation already admitted via {@link #admit()}; allowed in RUNNING and QUIESCING only. */
+    static void executeContinuation(Admission admission, Runnable op) {
+        Objects.requireNonNull(admission, "admission");
+        Objects.requireNonNull(op, "op");
+        admission.consume();
+        if (nested()) {
+            // Nested continuation shares the outer admission and never
+            // releases the outer thread's domain/context on return.
+            requireOrdinaryContext();
+            op.run();
+            return;
+        }
+        enter(Context.ORDINARY);
+        try {
+            ensureNotDestroyedInside();
             op.run();
         } finally {
             leave();
