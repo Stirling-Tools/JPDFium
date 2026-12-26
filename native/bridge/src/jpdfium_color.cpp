@@ -34,6 +34,7 @@
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_pixel_ops.h"
 #include "jpdfium_rust.h"
 #include "jpdfium_staging.h"
 
@@ -56,6 +57,8 @@
 #endif
 
 namespace {
+
+using jpdfium_pixel_ops::RgbToCmykLut;
 
 // ---------------------------------------------------------------------------
 // CMYK pixel maths
@@ -91,63 +94,6 @@ void GrayToCmyk(uint8_t v, bool extract_black, uint8_t* out) {
         out[1] = cmy;
         out[2] = cmy;
         out[3] = 0;
-    }
-}
-
-// Trilinear interpolation over the same RGB->CMYK grid the Java vector path
-// builds. Keeping the order of operations identical makes an sRGB vector fill
-// and an sRGB image pixel quantise to the same ink values.
-void RgbToCmykLut(const uint8_t* lut, int32_t grid, uint8_t r, uint8_t g, uint8_t b, uint8_t* out) {
-    const int32_t last = grid - 1;
-    const float scale = static_cast<float>(last) / 255.0f;
-    const float fr = static_cast<float>(r) * scale;
-    const float fg = static_cast<float>(g) * scale;
-    const float fb = static_cast<float>(b) * scale;
-    const int32_t r0 = static_cast<int32_t>(fr);
-    const int32_t g0 = static_cast<int32_t>(fg);
-    const int32_t b0 = static_cast<int32_t>(fb);
-    const int32_t r1 = std::min(r0 + 1, last);
-    const int32_t g1 = std::min(g0 + 1, last);
-    const int32_t b1 = std::min(b0 + 1, last);
-    const float dr = fr - static_cast<float>(r0);
-    const float dg = fg - static_cast<float>(g0);
-    const float db = fb - static_cast<float>(b0);
-
-    for (int32_t c = 0; c < 4; ++c) {
-        const size_t i000 =
-            ((static_cast<size_t>(r0) * grid + static_cast<size_t>(g0)) * grid + b0) * 4 + c;
-        const size_t i100 =
-            ((static_cast<size_t>(r1) * grid + static_cast<size_t>(g0)) * grid + b0) * 4 + c;
-        const size_t i010 =
-            ((static_cast<size_t>(r0) * grid + static_cast<size_t>(g1)) * grid + b0) * 4 + c;
-        const size_t i110 =
-            ((static_cast<size_t>(r1) * grid + static_cast<size_t>(g1)) * grid + b0) * 4 + c;
-        const size_t i001 =
-            ((static_cast<size_t>(r0) * grid + static_cast<size_t>(g0)) * grid + b1) * 4 + c;
-        const size_t i101 =
-            ((static_cast<size_t>(r1) * grid + static_cast<size_t>(g0)) * grid + b1) * 4 + c;
-        const size_t i011 =
-            ((static_cast<size_t>(r0) * grid + static_cast<size_t>(g1)) * grid + b1) * 4 + c;
-        const size_t i111 =
-            ((static_cast<size_t>(r1) * grid + static_cast<size_t>(g1)) * grid + b1) * 4 + c;
-
-        const float v000 = static_cast<float>(lut[i000]);
-        const float v100 = static_cast<float>(lut[i100]);
-        const float v010 = static_cast<float>(lut[i010]);
-        const float v110 = static_cast<float>(lut[i110]);
-        const float v001 = static_cast<float>(lut[i001]);
-        const float v101 = static_cast<float>(lut[i101]);
-        const float v011 = static_cast<float>(lut[i011]);
-        const float v111 = static_cast<float>(lut[i111]);
-
-        const float v00 = v000 + (v100 - v000) * dr;
-        const float v10 = v010 + (v110 - v010) * dr;
-        const float v01 = v001 + (v101 - v001) * dr;
-        const float v11 = v011 + (v111 - v011) * dr;
-        const float v0 = v00 + (v10 - v00) * dg;
-        const float v1 = v01 + (v11 - v01) * dg;
-        const float value = v0 + (v1 - v0) * db;
-        out[c] = static_cast<uint8_t>(std::clamp(static_cast<int32_t>(std::lround(value)), 0, 255));
     }
 }
 
@@ -226,12 +172,18 @@ int32_t EncodeSamplesToCmykJpeg(const uint8_t* samples, int64_t samples_len, int
         local_cmyk = std::make_unique_for_overwrite<uint8_t[]>(cmyk_len);
         cmyk = local_cmyk.get();
     }
+    const bool use_lut = components == 3 && lut != nullptr;
+    const int32_t lut_last = use_lut ? lut_grid - 1 : 0;
+    const float lut_scale = use_lut ? static_cast<float>(lut_last) / 255.0f : 0.0f;
+    const size_t lut_stride_g = use_lut ? static_cast<size_t>(lut_grid) * 4u : 0u;
+    const size_t lut_stride_r = use_lut ? static_cast<size_t>(lut_grid) * lut_stride_g : 0u;
     for (int64_t i = 0; i < pixels; ++i) {
         uint8_t* dst = cmyk + static_cast<size_t>(i) * 4u;
         if (components == 3) {
             const uint8_t* src = samples + static_cast<size_t>(i) * 3u;
-            if (lut) {
-                RgbToCmykLut(lut, lut_grid, src[0], src[1], src[2], dst);
+            if (use_lut) {
+                RgbToCmykLut(lut, lut_last, lut_scale, lut_stride_g, lut_stride_r, src[0], src[1],
+                             src[2], dst);
             } else {
                 RgbToCmyk(src[0], src[1], src[2], extract_black, dst);
             }
