@@ -1072,7 +1072,11 @@ if(JPDFIUM_BUILD_TESTS)
         endif()
     endif()
     if(NOT _jpdfium_test_env STREQUAL "")
-        set_tests_properties(native_smoke handle_safety PROPERTIES
+        set(_jpdfium_env_tests native_smoke handle_safety)
+        if(TARGET openjpeg_bounds)
+            list(APPEND _jpdfium_env_tests openjpeg_bounds)
+        endif()
+        set_tests_properties(${_jpdfium_env_tests} PROPERTIES
             ENVIRONMENT "${_jpdfium_test_env}")
     endif()
     # handle_safety reads a real PDF fixture by relative path, and CTest runs

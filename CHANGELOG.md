@@ -179,7 +179,6 @@ publishing workflows, not library releases, so they are not listed here.
   front, and `jpdfium_import_n_pages_to_one` writes into a single
   `realloc`-backed buffer transferred directly to the caller.
 
-
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,

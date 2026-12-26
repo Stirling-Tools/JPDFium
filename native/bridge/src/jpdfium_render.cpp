@@ -696,7 +696,10 @@ bool embedJpeg(FPDF_PAGEOBJECT imageObject, FPDF_BITMAP bmp, int quality) {
     static thread_local TjHandle tj;
     static thread_local Scratch scratch;
     if (!tj.handle) {
-        return false;
+        tj.handle = tjInitCompress();
+        if (!tj.handle) {
+            return false;
+        }
     }
 
     const unsigned long needed = tjBufSize(width, height, TJSAMP_420);

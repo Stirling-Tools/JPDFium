@@ -151,9 +151,11 @@ public final class PdfPageImporter {
                         sourceDocSegment, outputWidth, outputHeight, cols, rows, pointerSegment, lengthSegment);
                 JpdfiumLib.check(returnCode, "importNPagesToOne");
                 MemorySegment nativePtr = pointerSegment.get(ADDRESS, 0);
-                byte[] result = nativePtr.reinterpret(lengthSegment.get(JAVA_LONG, 0)).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(nativePtr);
-                return result;
+                try {
+                    return nativePtr.reinterpret(lengthSegment.get(JAVA_LONG, 0)).toArray(JAVA_BYTE);
+                } finally {
+                    JpdfiumH.jpdfium_free_buffer(nativePtr);
+                }
             }
         });
     }
