@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -74,6 +75,62 @@ class PdfDiffBoundsTest {
         assertEquals(ChangeType.INSERTION, changes.get(1).type());
         assertEquals("new-0", changes.get(1).newText());
         assertEquals(7, changes.get(changes.size() - 1).pageIndex());
+    }
+
+    @Test
+    void lcsBoundaryRowAndColumnCountTowardTheCellBudget() {
+        int m = 1000;
+        int n = 4000;
+        String[] a = repeated(m, "old");
+        String[] b = repeated(n, "new");
+
+        List<TextChange> changes = PdfDiff.diffLines(a, b, 5);
+
+        assertEquals(m + n, changes.size(),
+                "m*n == budget must still reject the (m+1)*(n+1) table");
+        assertEquals(ChangeType.DELETION, changes.get(0).type());
+        assertEquals("old", changes.get(0).oldText());
+        assertEquals(ChangeType.INSERTION, changes.get(1).type());
+        assertEquals("new", changes.get(1).newText());
+        assertEquals(5, changes.get(changes.size() - 1).pageIndex());
+    }
+
+    @Test
+    void oneSidedDeletionsBypassLcsAllocation() {
+        String[] a = {"same", "old-1", "old-2", "tail"};
+        String[] b = {"same", "tail"};
+
+        List<TextChange> changes = PdfDiff.diffLines(a, b, 2);
+
+        assertEquals(2, changes.size());
+        assertEquals(ChangeType.DELETION, changes.get(0).type());
+        assertEquals("old-1", changes.get(0).oldText());
+        assertEquals("", changes.get(0).newText());
+        assertEquals(ChangeType.DELETION, changes.get(1).type());
+        assertEquals("old-2", changes.get(1).oldText());
+        assertEquals(2, changes.get(1).pageIndex());
+    }
+
+    @Test
+    void oneSidedInsertionsBypassLcsAllocation() {
+        String[] a = {"same", "tail"};
+        String[] b = {"same", "new-1", "new-2", "tail"};
+
+        List<TextChange> changes = PdfDiff.diffLines(a, b, 4);
+
+        assertEquals(2, changes.size());
+        assertEquals(ChangeType.INSERTION, changes.get(0).type());
+        assertEquals("", changes.get(0).oldText());
+        assertEquals("new-1", changes.get(0).newText());
+        assertEquals(ChangeType.INSERTION, changes.get(1).type());
+        assertEquals("new-2", changes.get(1).newText());
+        assertEquals(4, changes.get(1).pageIndex());
+    }
+
+    private static String[] repeated(int count, String value) {
+        String[] lines = new String[count];
+        Arrays.fill(lines, value);
+        return lines;
     }
 
     private static String[] lines(int count, String prefix) {

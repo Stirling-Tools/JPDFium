@@ -172,7 +172,19 @@ public final class PdfDiff {
         if (m == 0 && n == 0) {
             return new ArrayList<>();
         }
-        if ((long) m * n > MAX_LCS_CELLS) {
+        // One-sided changes need no DP table: emit the non-shared side directly.
+        if (m == 0 || n == 0) {
+            List<TextChange> changes = new ArrayList<>(m + n);
+            for (int i = prefix; i < prefix + m; i++) {
+                changes.add(new TextChange(pageIndex, ChangeType.DELETION, lines1[i], ""));
+            }
+            for (int i = prefix; i < prefix + n; i++) {
+                changes.add(new TextChange(pageIndex, ChangeType.INSERTION, "", lines2[i]));
+            }
+            return changes;
+        }
+        // computeLCS allocates int[m + 1][n + 1], so include the boundary row/column.
+        if ((m + 1L) * (n + 1L) > MAX_LCS_CELLS) {
             return linearDiff(lines1, lines2, pageIndex);
         }
         String[] a = Arrays.copyOfRange(lines1, prefix, prefix + m);

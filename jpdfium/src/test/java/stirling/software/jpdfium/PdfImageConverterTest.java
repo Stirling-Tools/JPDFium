@@ -7,8 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.model.ImageFormat;
+import stirling.software.jpdfium.model.ImageToPdfOptions;
+import stirling.software.jpdfium.panama.PdfiumRuntime;
 
 class PdfImageConverterTest {
 
@@ -36,5 +40,29 @@ class PdfImageConverterTest {
         BufferedImage img = new BufferedImage(10, 10, BufferedImage.TYPE_INT_ARGB);
         assertThrows(IOException.class, () ->
                 PdfImageConverter.imageToBytes(img, ImageFormat.WEBP, 85));
+    }
+
+    @Test
+    void failedSecondFrameEmbeddingReleasesDocumentHandle() {
+        byte[] validFrame = new byte[8 + 4];
+        validFrame[0] = 1; // width = 1
+        validFrame[4] = 1; // height = 1
+        ImageToPdfOptions options = ImageToPdfOptions.builder().build();
+
+        // Warm the native runtime before taking the resource baseline.
+        try (PdfDocument warmup =
+                PdfImageConverter.embedRgbaImages(List.of(validFrame), options)) {
+            assertNotNull(warmup);
+        }
+        PdfiumRuntime.LiveResources baseline = PdfiumRuntime.liveResources();
+
+        byte[] invalidFrame = new byte[8]; // zero dimensions are rejected before embedding
+        UncheckedIOException thrown = assertThrows(UncheckedIOException.class,
+                () -> PdfImageConverter.embedRgbaImages(
+                        List.of(validFrame, invalidFrame), options));
+
+        assertNotNull(thrown.getCause());
+        assertEquals(baseline, PdfiumRuntime.liveResources(),
+                "failed embedding must close the partially created document");
     }
 }
