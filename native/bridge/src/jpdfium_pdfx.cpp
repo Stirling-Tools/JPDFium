@@ -200,6 +200,8 @@ class Converter {
     bool ConvertPostScript(QPDFObjectHandle fn, Kind kind);
     std::vector<double> ConvertComponents(const ColourSpaceInfo& cs, const std::vector<double>& in,
                                           bool vector);
+    bool ConvertComponents3(const ColourSpaceInfo& cs, const double in[3], bool vector,
+                            double out[4]);
     Resources PrepareResources(const QPDFObjectHandle& resources);
     void ProcessContentHolder(QPDFObjectHandle stream, const QPDFObjectHandle& inherited,
                               int depth);
@@ -313,7 +315,7 @@ ColourSpaceInfo Converter::ClassifyIndexed(const QPDFObjectHandle& cs, int depth
     std::string converted;
     converted.reserve(static_cast<size_t>(hival + 1) * 4);
     for (int i = 0; i <= hival; ++i) {
-        std::vector<double> in(3);
+        double in[3];
         for (int c = 0; c < 3; ++c) {
             in[c] = static_cast<uint8_t>(raw[static_cast<size_t>(i) * 3 + c]) / 255.0;
         }
@@ -322,9 +324,10 @@ ColourSpaceInfo Converter::ClassifyIndexed(const QPDFObjectHandle& cs, int depth
             in[1] = base.range[0] + in[1] * (base.range[1] - base.range[0]);
             in[2] = base.range[2] + in[2] * (base.range[3] - base.range[2]);
         }
-        for (double v : ConvertComponents(base, in, false)) {
-            converted.push_back(static_cast<char>(std::lround(Clamp01(v) * 255.0)));
-        }
+        double dst[4];
+        const int n = ConvertComponents3(base, in, false, dst) ? 4 : 3;
+        for (int c = 0; c < n; ++c)
+            converted.push_back(static_cast<char>(std::lround(Clamp01(dst[c]) * 255.0)));
     }
     out.appendItem(QPDFObjectHandle::newString(converted));
     info.replacement = std::move(out);
@@ -404,18 +407,31 @@ ColourSpaceInfo Converter::Classify(const QPDFObjectHandle& cs, int depth) {
     return info;
 }
 
-std::vector<double> Converter::ConvertComponents(const ColourSpaceInfo& cs,
-                                                 const std::vector<double>& in, bool vector) {
-    double out[4];
-    if (cs.kind == Kind::Rgb && in.size() == 3) {
+bool Converter::ConvertComponents3(const ColourSpaceInfo& cs, const double in[3], bool vector,
+                                   double out[4]) {
+    if (cs.kind == Kind::Rgb) {
         RgbToCmyk(o_, in[0], in[1], in[2], vector, out);
-        return {out[0], out[1], out[2], out[3]};
+        return true;
     }
-    if (cs.kind == Kind::Lab && in.size() == 3) {
+    if (cs.kind == Kind::Lab) {
         double rgb[3];
         LabToRgb(cs, in[0], in[1], in[2], rgb);
         RgbToCmyk(o_, rgb[0], rgb[1], rgb[2], vector, out);
-        return {out[0], out[1], out[2], out[3]};
+        return true;
+    }
+    out[0] = in[0];
+    out[1] = in[1];
+    out[2] = in[2];
+    out[3] = 0.0;
+    return false;
+}
+
+std::vector<double> Converter::ConvertComponents(const ColourSpaceInfo& cs,
+                                                 const std::vector<double>& in, bool vector) {
+    if (in.size() == 3) {
+        double out[4];
+        if (ConvertComponents3(cs, in.data(), vector, out)) return {out[0], out[1], out[2], out[3]};
+        return in;
     }
     return in;
 }
@@ -453,7 +469,7 @@ bool Converter::ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpace
     std::string out;
     out.reserve(static_cast<size_t>(samples) * 4);
     for (int64_t s = 0; s < samples; ++s) {
-        std::vector<double> in(3);
+        double in[3];
         for (int c = 0; c < 3; ++c) {
             const size_t at = (static_cast<size_t>(s) * 3 + c) * bytes_per;
             const double raw = bits == 8 ? p[at] : (p[at] << 8 | p[at + 1]);
@@ -464,8 +480,10 @@ bool Converter::ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpace
         }
         ColourSpaceInfo cs = base;
         cs.kind = kind;
-        std::vector<double> cmyk = ConvertComponents(cs, in, false);
-        for (double v : cmyk) out.push_back(static_cast<char>(std::lround(Clamp01(v) * 255.0)));
+        double cmyk[4];
+        const int n = ConvertComponents3(cs, in, false, cmyk) ? 4 : 3;
+        for (int c = 0; c < n; ++c)
+            out.push_back(static_cast<char>(std::lround(Clamp01(cmyk[c]) * 255.0)));
     }
     QPDFObjectHandle unit = QPDFObjectHandle::newArray();
     for (int i = 0; i < 4; ++i) {
@@ -528,13 +546,12 @@ bool Converter::ConvertFunction(const QPDFObjectHandle& fn, int inputs, Kind kin
             ColourSpaceInfo cs = base;
             cs.kind = kind;
             for (QPDFObjectHandle* endpoint : {&c0, &c1}) {
-                std::vector<double> in;
-                in.reserve(3);
-                for (int i = 0; i < 3; ++i)
-                    in.push_back(endpoint->getArrayItem(i).getNumericValue());
-                std::vector<double> cmyk = ConvertComponents(cs, in, false);
+                double in[3];
+                for (int i = 0; i < 3; ++i) in[i] = endpoint->getArrayItem(i).getNumericValue();
+                double cmyk[4];
+                const int n = ConvertComponents3(cs, in, false, cmyk) ? 4 : 3;
                 QPDFObjectHandle arr = QPDFObjectHandle::newArray();
-                for (double v : cmyk) arr.appendItem(QPDFObjectHandle::newReal(v, 4));
+                for (int i = 0; i < n; ++i) arr.appendItem(QPDFObjectHandle::newReal(cmyk[i], 4));
                 dict.replaceKey(endpoint == &c0 ? "/C0" : "/C1", arr);
             }
             if (dict.hasKey("/Range")) dict.removeKey("/Range");
@@ -1122,7 +1139,6 @@ std::vector<uint8_t> Converter::RasterToCmyk(const Raster& raster, const ColourS
     const bool use_cache = cs.kind == Kind::Rgb && raster.IsPlainRgb8();
     uint32_t last_key = 0xFFFFFFFFu;
     uint8_t last[4] = {0, 0, 0, 0};
-    std::vector<double> in(3);
     for (int64_t y = 0; y < raster.height; ++y) {
         for (int64_t x = 0; x < raster.width; ++x) {
             uint8_t* dst = cmyk.data() + (y * raster.width + x) * 4;
@@ -1139,13 +1155,15 @@ std::vector<uint8_t> Converter::RasterToCmyk(const Raster& raster, const ColourS
                 std::memcpy(dst, last, 4);
                 continue;
             }
+            double in[3];
             for (int c = 0; c < 3; ++c) {
                 in[c] = raster.decode[static_cast<size_t>(c) * 2] +
                         raster.Sample(y, x * 3 + c) / max *
                             (raster.decode[static_cast<size_t>(c) * 2 + 1] -
                              raster.decode[static_cast<size_t>(c) * 2]);
             }
-            std::vector<double> out = ConvertComponents(cs, in, false);
+            double out[4];
+            ConvertComponents3(cs, in, false, out);
             for (int c = 0; c < 4; ++c)
                 dst[c] = static_cast<uint8_t>(std::lround(Clamp01(out[c]) * 255.0));
         }
@@ -1189,12 +1207,12 @@ void Converter::ConvertMatte(const QPDFObjectHandle& smask, const ColourSpaceInf
     if (!smask.isStream()) return;
     QPDFObjectHandle matte = smask.getDict().getKey("/Matte");
     if (!matte.isArray() || matte.getArrayNItems() != 3) return;
-    std::vector<double> mv;
-    mv.reserve(3);
-    for (int i = 0; i < 3; ++i) mv.push_back(matte.getArrayItem(i).getNumericValue());
+    double mv[3];
+    for (int i = 0; i < 3; ++i) mv[i] = matte.getArrayItem(i).getNumericValue();
+    double out[4];
+    const int n = ConvertComponents3(cs, mv, false, out) ? 4 : 3;
     QPDFObjectHandle arr = QPDFObjectHandle::newArray();
-    for (double v : ConvertComponents(cs, mv, false))
-        arr.appendItem(QPDFObjectHandle::newReal(v, 4));
+    for (int i = 0; i < n; ++i) arr.appendItem(QPDFObjectHandle::newReal(out[i], 4));
     smask.getDict().replaceKey("/Matte", arr);
 }
 
@@ -1349,10 +1367,10 @@ void Converter::ProcessResources(Resources& res, int depth) {
                     gdict.isDictionary() ? Classify(gdict.getKey("/CS")) : ColourSpaceInfo{};
                 if (bc.isArray() && bc.getArrayNItems() == 3 &&
                     (gcs.kind == Kind::Rgb || gcs.kind == Kind::Lab)) {
-                    std::vector<double> v;
-                    v.reserve(3);
-                    for (int i = 0; i < 3; ++i) v.push_back(bc.getArrayItem(i).getNumericValue());
-                    std::vector<double> c = ConvertComponents(gcs, v, false);
+                    double v[3];
+                    for (int i = 0; i < 3; ++i) v[i] = bc.getArrayItem(i).getNumericValue();
+                    double c[4];
+                    ConvertComponents3(gcs, v, false, c);
                     QPDFObjectHandle arr = QPDFObjectHandle::newArray();
                     for (double x : c) arr.appendItem(QPDFObjectHandle::newReal(x, 4));
                     smask.replaceKey("/BC", arr);

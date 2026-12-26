@@ -319,52 +319,47 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
     return result;
 }
 
-// Helper: attempt startxref offset correction
-static bool try_fix_startxref(std::vector<uint8_t>& data, int delta) {
-    // Find last "startxref" in the file
+// Locate the last "startxref" numeric offset span once so the delta
+// brute-force loop can patch one reusable buffer instead of recopying the
+// whole document twice per candidate.
+struct StartXrefSpan {
+    size_t numStart = 0;
+    size_t numEnd = 0;
+    long long offset = 0;
+    bool ok = false;
+};
+
+static StartXrefSpan find_startxref_span(const uint8_t* data, int64_t len) {
+    StartXrefSpan span;
     const char* needle = "startxref";
-    size_t needleLen = 9;
+    const size_t needleLen = 9;
 
     int64_t pos = -1;
     // NOLINTNEXTLINE(bugprone-narrowing-conversions) - bounded by input size
-    for (int64_t i = static_cast<int64_t>(data.size()) - static_cast<int64_t>(needleLen) - 1;
-         i >= 0; --i) {
-        if (memcmp(data.data() + i, needle, needleLen) == 0) {
+    for (int64_t i = len - static_cast<int64_t>(needleLen) - 1; i >= 0; --i) {
+        if (memcmp(data + i, needle, needleLen) == 0) {
             pos = i;
             break;
         }
     }
-    if (pos < 0) return false;
+    if (pos < 0) return span;
 
-    // Parse the offset value after "startxref\n"
-    size_t numStart = pos + needleLen;
-    while (numStart < data.size() &&
+    const size_t n = static_cast<size_t>(len);
+    size_t numStart = static_cast<size_t>(pos) + needleLen;
+    while (numStart < n &&
            (data[numStart] == '\n' || data[numStart] == '\r' || data[numStart] == ' '))
         numStart++;
 
     size_t numEnd = numStart;
-    while (numEnd < data.size() && data[numEnd] >= '0' && data[numEnd] <= '9') numEnd++;
+    while (numEnd < n && data[numEnd] >= '0' && data[numEnd] <= '9') numEnd++;
+    if (numEnd == numStart) return span;
 
-    if (numEnd == numStart) return false;
-
-    std::string offsetStr(data.begin() + static_cast<std::ptrdiff_t>(numStart),
-                          data.begin() + static_cast<std::ptrdiff_t>(numEnd));
-    long long offset = std::stoll(offsetStr);
-    long long newOffset = offset + delta;
-    if (newOffset < 0) return false;
-
-    // Replace the offset in the byte stream
-    std::string newOffsetStr = std::to_string(newOffset);
-
-    // Pad with spaces if shorter, or expand if longer
-    std::vector<uint8_t> result;
-    result.insert(result.end(), data.begin(), data.begin() + static_cast<std::ptrdiff_t>(numStart));
-    result.insert(result.end(), newOffsetStr.begin(), newOffsetStr.end());
-    // Keep the same trailing content
-    result.insert(result.end(), data.begin() + static_cast<std::ptrdiff_t>(numEnd), data.end());
-
-    data = std::move(result);
-    return true;
+    std::string offsetStr(reinterpret_cast<const char*>(data) + numStart, numEnd - numStart);
+    span.offset = std::stoll(offsetStr);
+    span.numStart = numStart;
+    span.numEnd = numEnd;
+    span.ok = true;
+    return span;
 }
 
 // Core repair pipeline over in-memory bytes, shared by the array and file
@@ -383,9 +378,20 @@ static int32_t repair_pipeline(const uint8_t* input, int64_t inputLen, uint8_t**
         // Stage 2: startxref offset brute-force (if enabled)
         if (flags & JPDFIUM_REPAIR_FIX_STARTXREF) {
             static const int deltas[] = {1, -1, 2, -2, 3, -3, 4, -4, 8, -8, 16, -16};
-            for (int delta : deltas) {
-                std::vector<uint8_t> patched(input, input + inputLen);
-                if (try_fix_startxref(patched, delta)) {
+            const StartXrefSpan span = find_startxref_span(input, inputLen);
+            if (span.ok) {
+                std::vector<uint8_t> patched;
+                patched.reserve(static_cast<size_t>(inputLen) + 32);
+                for (int delta : deltas) {
+                    const long long newOffset = span.offset + delta;
+                    if (newOffset < 0) continue;
+                    const std::string newOffsetStr = std::to_string(newOffset);
+                    patched.clear();
+                    patched.insert(patched.end(), input,
+                                   input + static_cast<std::ptrdiff_t>(span.numStart));
+                    patched.insert(patched.end(), newOffsetStr.begin(), newOffsetStr.end());
+                    patched.insert(patched.end(), input + static_cast<std::ptrdiff_t>(span.numEnd),
+                                   input + inputLen);
                     result = try_qpdf_repair(patched.data(), static_cast<int64_t>(patched.size()),
                                              output, outputLen, flags, errorMsg);
                     if (result != JPDFIUM_REPAIR_FAILED) return result;
