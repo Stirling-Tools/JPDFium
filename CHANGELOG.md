@@ -130,6 +130,12 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- `RenderResult.toBufferedImage` now packs RGBA pixels with a big-endian
+  `VarHandle` int view and bit shifts instead of byte-by-byte reads.
+  `JpdfiumLib.renderPageImage` moves `BufferedImage` allocation, per-call
+  confined native buffer setup, and the native-to-heap pixel copy outside
+  `PdfiumRuntime.DOMAIN` without retaining off-heap scratch memory.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
