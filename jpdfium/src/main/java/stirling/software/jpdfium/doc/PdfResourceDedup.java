@@ -1,28 +1,27 @@
 package stirling.software.jpdfium.doc;
 
-import stirling.software.jpdfium.panama.NativeRuntime;
-import stirling.software.jpdfium.PdfDocument;
-import stirling.software.jpdfium.PdfPage;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-
+import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.panama.ImageObjBindings;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
-import stirling.software.jpdfium.exception.JPDFiumException;
 
 /**
  * Detect and report duplicate embedded resources (images) across pages.
  *
- * <p>Walks all pages, fingerprints image objects by their rendered pixel data,
- * and groups duplicates. This helps identify opportunities to reduce file size
- * by de-duplicating shared images.
+ * <p>Walks all pages, fingerprints image objects by their dimensions, raw stream
+ * length, and raw image stream bytes (SHA-256), and groups duplicates.
  *
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(Path.of("large.pdf"))) {
@@ -37,13 +36,17 @@ public final class PdfResourceDedup {
     private PdfResourceDedup() {}
 
     private static final int FPDF_PAGEOBJ_IMAGE = 3;
+    private static final long MAX_HASH_STREAM_BYTES = 32L * 1024 * 1024;
+    private static final HexFormat HEX = HexFormat.of();
 
     /** An image resource identified by page and object index. */
     public record ImageRef(int pageIndex, int objectIndex, int widthPx, int heightPx) {}
 
     /** A group of duplicate image resources. */
     public record DuplicateGroup(String fingerprint, List<ImageRef> images) {
-        public int count() { return images.size(); }
+        public int count() {
+            return images.size();
+        }
     }
 
     /** Analysis result. */
@@ -51,19 +54,27 @@ public final class PdfResourceDedup {
             List<DuplicateGroup> groups,
             int totalImages,
             int uniqueImages,
-            int totalDuplicates
-    ) {
+            int totalDuplicates) {
         public String summary() {
             var sb = new StringBuilder();
-            sb.append(String.format("Resource Dedup Report: %d total images, %d unique, %d duplicates%n",
-                    totalImages, uniqueImages, totalDuplicates));
+            sb.append(
+                    String.format(
+                            "Resource Dedup Report: %d total images, %d unique, %d duplicates%n",
+                            totalImages, uniqueImages, totalDuplicates));
             for (DuplicateGroup g : groups) {
-                sb.append(String.format("  Group [%s...]: %d duplicates%n",
-                        g.fingerprint().substring(0, Math.min(12, g.fingerprint().length())),
-                        g.count()));
+                sb.append(
+                        String.format(
+                                "  Group [%s...]: %d duplicates%n",
+                                g.fingerprint().substring(0, Math.min(12, g.fingerprint().length())),
+                                g.count()));
                 for (ImageRef ref : g.images()) {
-                    sb.append(String.format("    page=%d, obj=%d, %dx%d px%n",
-                            ref.pageIndex(), ref.objectIndex(), ref.widthPx(), ref.heightPx()));
+                    sb.append(
+                            String.format(
+                                    "    page=%d, obj=%d, %dx%d px%n",
+                                    ref.pageIndex(),
+                                    ref.objectIndex(),
+                                    ref.widthPx(),
+                                    ref.heightPx()));
                 }
             }
             return sb.toString();
@@ -79,47 +90,72 @@ public final class PdfResourceDedup {
     public static DedupReport analyze(PdfDocument doc) {
         Map<String, List<ImageRef>> fingerprints = new LinkedHashMap<>();
         int totalImages = 0;
+        MessageDigest md = sha256();
+        byte[] header = new byte[16];
 
         for (int p = 0; p < doc.pageCount(); p++) {
-            try (PdfPage page = doc.page(p)) {
-                MemorySegment rawPage = page.rawHandle();
+            try (PdfPage page = doc.page(p);
+                    Arena arena = Arena.ofConfined()) {
+                MemorySegment rawPage = page.rawHandleForRead();
 
                 int objCount;
                 try {
                     objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
+
+                MemorySegment wBuf = arena.allocate(ValueLayout.JAVA_INT);
+                MemorySegment hBuf = arena.allocate(ValueLayout.JAVA_INT);
 
                 for (int i = 0; i < objCount; i++) {
                     MemorySegment obj;
                     try {
-                        obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
+                        obj =
+                                (MemorySegment)
+                                        PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        continue;
+                    }
 
                     int type;
-                    try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
-                    catch (Throwable t) { continue; }
-
-                    if (type == FPDF_PAGEOBJ_IMAGE) {
-                        totalImages++;
-                        String fp = fingerprint(obj);
-                        int w = 0;
-                        int h = 0;
-                        try (var arena = Arena.ofConfined()) {
-                            var wBuf = arena.allocate(ValueLayout.JAVA_INT);
-                            var hBuf = arena.allocate(ValueLayout.JAVA_INT);
-                            try {
-                                int ok = (int) ImageObjBindings
-                                        .FPDFImageObj_GetImagePixelSize.invokeExact(obj, wBuf, hBuf);
-                                if (ok != 0) {
-                                    w = wBuf.get(ValueLayout.JAVA_INT, 0);
-                                    h = hBuf.get(ValueLayout.JAVA_INT, 0);
-                                }
-                            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
-                        }
-
-                        ImageRef ref = new ImageRef(p, i, w, h);
-                        fingerprints.computeIfAbsent(fp, k -> new ArrayList<>()).add(ref);
+                    try {
+                        type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        continue;
                     }
+
+                    if (type != FPDF_PAGEOBJ_IMAGE) {
+                        continue;
+                    }
+                    totalImages++;
+
+                    int w = 0;
+                    int h = 0;
+                    boolean hasSize = false;
+                    try {
+                        int ok =
+                                (int)
+                                        ImageObjBindings.FPDFImageObj_GetImagePixelSize.invokeExact(
+                                                obj, wBuf, hBuf);
+                        if (ok != 0) {
+                            w = wBuf.get(ValueLayout.JAVA_INT, 0);
+                            h = hBuf.get(ValueLayout.JAVA_INT, 0);
+                            hasSize = true;
+                        }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                    }
+
+                    String fp =
+                            hasSize
+                                    ? fingerprint(obj, w, h, p, i, md, header)
+                                    : "unhashed-" + p + "-" + i;
+                    ImageRef ref = new ImageRef(p, i, w, h);
+                    fingerprints.computeIfAbsent(fp, k -> new ArrayList<>()).add(ref);
                 }
             }
         }
@@ -129,69 +165,81 @@ public final class PdfResourceDedup {
         int duplicateCount = 0;
         for (var entry : fingerprints.entrySet()) {
             if (entry.getValue().size() > 1) {
-                groups.add(new DuplicateGroup(entry.getKey(),
-                        Collections.unmodifiableList(entry.getValue())));
+                groups.add(
+                        new DuplicateGroup(
+                                entry.getKey(), Collections.unmodifiableList(entry.getValue())));
                 duplicateCount += entry.getValue().size();
             }
         }
 
         return new DedupReport(
                 Collections.unmodifiableList(groups),
-                totalImages, fingerprints.size(), duplicateCount
-        );
+                totalImages,
+                fingerprints.size(),
+                duplicateCount);
     }
 
     /**
-     * Generate a fingerprint for an image object based on its pixel data hash.
+     * Fingerprint an image object by dimensions, raw length, and raw encoded stream bytes.
+     * Unreadable or oversized streams receive a unique key so they are never falsely merged.
      */
-    private static String fingerprint(MemorySegment imgObj) {
-        try (var arena = Arena.ofConfined()) {
-            var wBuf = arena.allocate(ValueLayout.JAVA_INT);
-            var hBuf = arena.allocate(ValueLayout.JAVA_INT);
-            try {
-                int ok = (int) ImageObjBindings
-                        .FPDFImageObj_GetImagePixelSize.invokeExact(imgObj, wBuf, hBuf);
-                if (ok == 0) return "unknown-" + System.identityHashCode(imgObj);
-            } catch (Throwable t) { return "unknown-" + System.identityHashCode(imgObj); }
-
-            int w = wBuf.get(ValueLayout.JAVA_INT, 0);
-            int h = hBuf.get(ValueLayout.JAVA_INT, 0);
-
-            // Use dimensions as a quick fingerprint
-            // (Full pixel comparison would require rendering, which is expensive)
-            try {
-                long floatBytes = ValueLayout.JAVA_FLOAT.byteSize();
-                MemorySegment bounds = arena.allocate(ValueLayout.JAVA_FLOAT, 4);
-                int ok = (int) PageEditBindings.FPDFPageObj_GetBounds.invokeExact(
-                        imgObj,
-                        bounds.asSlice(0, floatBytes),
-                        bounds.asSlice(floatBytes, floatBytes),
-                        bounds.asSlice(floatBytes * 2, floatBytes),
-                        bounds.asSlice(floatBytes * 3, floatBytes));
-                if (ok == 0) {
-                    throw new JPDFiumException("FPDFPageObj_GetBounds failed");
-                }
-
-                // Hash dimensions
-                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                md.update(intBytes(w));
-                md.update(intBytes(h));
-                // Dimensions are a heuristic; full deduplication would hash the raw image data.
-                byte[] hash = md.digest(intBytes(w * 31 + h));
-                return hex(hash).substring(0, 16);
-            } catch (Throwable t) {
-                return String.format("dim-%dx%d", w, h);
+    private static String fingerprint(
+            MemorySegment imgObj,
+            int width,
+            int height,
+            int pageIndex,
+            int objIndex,
+            MessageDigest md,
+            byte[] header) {
+        long rawLen = ImageObjBindings.imageDataRawLength(imgObj);
+        if (rawLen <= 0 || rawLen > MAX_HASH_STREAM_BYTES) {
+            return "unhashed-" + pageIndex + "-" + objIndex;
+        }
+        try (Arena rawArena = Arena.ofConfined()) {
+            MemorySegment rawBuf = rawArena.allocate(rawLen);
+            long copied =
+                    (long)
+                            ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(
+                                    imgObj, rawBuf, rawLen);
+            if (copied != rawLen) {
+                return "unhashed-" + pageIndex + "-" + objIndex;
             }
+            putInt(header, 0, width);
+            putInt(header, 4, height);
+            putLong(header, 8, rawLen);
+            md.reset();
+            md.update(header);
+            md.update(rawBuf.asByteBuffer());
+            return HEX.formatHex(md.digest());
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "unhashed-" + pageIndex + "-" + objIndex;
         }
     }
 
-    private static byte[] intBytes(int v) {
-        return new byte[]{(byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v};
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
-    private static String hex(byte[] bytes) {
-        var sb = new StringBuilder();
-        for (byte b : bytes) sb.append(String.format("%02x", b));
-        return sb.toString();
+    private static void putInt(byte[] dst, int offset, int v) {
+        dst[offset] = (byte) (v >>> 24);
+        dst[offset + 1] = (byte) (v >>> 16);
+        dst[offset + 2] = (byte) (v >>> 8);
+        dst[offset + 3] = (byte) v;
+    }
+
+    private static void putLong(byte[] dst, int offset, long v) {
+        dst[offset] = (byte) (v >>> 56);
+        dst[offset + 1] = (byte) (v >>> 48);
+        dst[offset + 2] = (byte) (v >>> 40);
+        dst[offset + 3] = (byte) (v >>> 32);
+        dst[offset + 4] = (byte) (v >>> 24);
+        dst[offset + 5] = (byte) (v >>> 16);
+        dst[offset + 6] = (byte) (v >>> 8);
+        dst[offset + 7] = (byte) v;
     }
 }

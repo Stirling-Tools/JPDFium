@@ -217,6 +217,13 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Fixed
 
+- `PdfResourceDedup.analyze` now fingerprints image dimensions, raw stream
+  length, and raw encoded stream bytes via SHA-256 instead of hashing only
+  dimensions, avoiding false duplicate groups across same-sized images. It also
+  opens pages read-only, reuses one `Arena` per page and one `MessageDigest`
+  per document, removes the duplicate pixel-size lookup and unused bounds call,
+  and formats hex with `HexFormat`.
+
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
   ended, the rounding error from rewriting the text could make the audit count
