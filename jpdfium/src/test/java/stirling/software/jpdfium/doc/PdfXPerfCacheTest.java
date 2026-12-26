@@ -65,6 +65,7 @@ class PdfXPerfCacheTest {
         }
         assertTrue(IccCmykTransform.cachedLutCount() > 0);
         assertTrue(IccCmykTransform.cachedLutCount() <= IccCmykTransform.MAX_CACHED_LUTS);
+        assertTrue(IccCmykTransform.cachedLutBytes() <= IccCmykTransform.MAX_CACHED_BYTES);
 
         assertThrows(JPDFiumException.class, () -> new IccCmykTransform(null));
         assertThrows(JPDFiumException.class, () -> new IccCmykTransform(new byte[8]));

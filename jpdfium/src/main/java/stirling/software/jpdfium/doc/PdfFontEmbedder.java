@@ -632,7 +632,7 @@ public final class PdfFontEmbedder {
         return best;
     }
 
-    private record FontFile(Path path, long size, long mtime) {}
+    private record FontFile(Path path, long size, long mtime, Object fileKey) {}
 
     private static Map<String, Face> index(List<Path> dirs, Map<String, Face> bundled) {
         boolean bundledFirst = dirs.isEmpty();
@@ -667,7 +667,10 @@ public final class PdfFontEmbedder {
                                     long size = target.size();
                                     if (size <= 0) return FileVisitResult.CONTINUE;
                                     files.add(new FontFile(
-                                            file, size, target.lastModifiedTime().toMillis()));
+                                            file,
+                                            size,
+                                            target.lastModifiedTime().toMillis(),
+                                            target.fileKey()));
                                 } catch (IOException ignored) {
                                     // unreadable link or metadata skipped
                                 }
@@ -684,7 +687,7 @@ public final class PdfFontEmbedder {
             }
             files.sort(Comparator.comparing(FontFile::path));
             for (FontFile file : files) {
-                indexFile(file.path(), file.size(), file.mtime(), index);
+                indexFile(file.path(), file.size(), file.mtime(), file.fileKey(), index);
             }
         }
         if (!bundledFirst) bundled.forEach(index::putIfAbsent);
@@ -804,10 +807,18 @@ public final class PdfFontEmbedder {
         return loader != null && loader.get() != null;
     }
 
-    private static void indexFile(Path path, long size, long mtime, Map<String, Face> index) {
+    private static void indexFile(
+            Path path, long size, long mtime, Object fileKey, Map<String, Face> index) {
         try (FileChannel channel = FileChannel.open(path)) {
             long channelSize = channel.size();
-            if (channelSize <= 0) return;
+            BasicFileAttributes current = Files.readAttributes(path, BasicFileAttributes.class);
+            if (channelSize <= 0
+                    || channelSize != size
+                    || current.size() != channelSize
+                    || current.lastModifiedTime().toMillis() != mtime
+                    || !Objects.equals(fileKey, current.fileKey())) {
+                return;
+            }
             ByteBuffer b = channel.map(FileChannel.MapMode.READ_ONLY, 0, channelSize);
             if (b.getShort(0) == (short) 0x8001 || b.get(0) == '%') {
                 byte[] head = new byte[Math.min(b.capacity(), 8192)];

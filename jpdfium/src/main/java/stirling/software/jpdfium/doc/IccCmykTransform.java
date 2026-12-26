@@ -42,13 +42,10 @@ final class IccCmykTransform {
     private static ICC_ColorSpace cachedSourceSpace;
 
     static final int MAX_CACHED_LUTS = 4;
+    static final long MAX_CACHED_BYTES = 8L * 1024 * 1024;
+    private static long cachedBytes;
     private static final Map<CacheKey, CacheEntry> LUT_CACHE = new LinkedHashMap<>(
-            MAX_CACHED_LUTS, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<CacheKey, CacheEntry> eldest) {
-            return size() > MAX_CACHED_LUTS;
-        }
-    };
+            MAX_CACHED_LUTS, 0.75f, true);
 
     private record CacheKey(byte[] digest) {
         @Override
@@ -62,7 +59,11 @@ final class IccCmykTransform {
         }
     }
 
-    private record CacheEntry(byte[] profileBytes, byte[] lut, byte[] neutral) {}
+    private record CacheEntry(byte[] profileBytes, byte[] lut, byte[] neutral) {
+        long retainedBytes() {
+            return (long) profileBytes.length + lut.length + neutral.length;
+        }
+    }
 
     private final ColorSpace srgb = ColorSpace.getInstance(ColorSpace.CS_sRGB);
     private final ICC_ColorSpace cmyk;
@@ -97,17 +98,39 @@ final class IccCmykTransform {
         byte[] builtNeutral = new byte[256 * 4];
         buildNeutralRamp(builtNeutral);
         buildLut(builtLut);
-        CacheEntry entry = new CacheEntry(iccProfile.clone(), builtLut, builtNeutral);
-        synchronized (LUT_CACHE) {
-            LUT_CACHE.put(cacheKey, entry);
+        long entryBytes = (long) iccProfile.length + builtLut.length + builtNeutral.length;
+        if (entryBytes <= MAX_CACHED_BYTES) {
+            cacheTables(cacheKey, new CacheEntry(iccProfile.clone(), builtLut, builtNeutral));
         }
         this.lut = builtLut;
         this.neutral = builtNeutral;
     }
 
+    private static void cacheTables(CacheKey cacheKey, CacheEntry entry) {
+        synchronized (LUT_CACHE) {
+            CacheEntry previous = LUT_CACHE.put(cacheKey, entry);
+            if (previous != null) {
+                cachedBytes -= previous.retainedBytes();
+            }
+            cachedBytes += entry.retainedBytes();
+            var it = LUT_CACHE.entrySet().iterator();
+            while (it.hasNext() && (LUT_CACHE.size() > MAX_CACHED_LUTS
+                    || cachedBytes > MAX_CACHED_BYTES)) {
+                cachedBytes -= it.next().getValue().retainedBytes();
+                it.remove();
+            }
+        }
+    }
+
     static int cachedLutCount() {
         synchronized (LUT_CACHE) {
             return LUT_CACHE.size();
+        }
+    }
+
+    static long cachedLutBytes() {
+        synchronized (LUT_CACHE) {
+            return cachedBytes;
         }
     }
 
