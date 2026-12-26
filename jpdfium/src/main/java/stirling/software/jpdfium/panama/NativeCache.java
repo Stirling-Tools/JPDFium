@@ -60,6 +60,11 @@ final class NativeCache {
     // Obsolete content hashes are only removed once clearly stale.
     static final long OBSOLETE_MIN_AGE_MILLIS = 7L * 24L * 60L * 60L * 1000L;
 
+    // XZ_MEMORY_LIMIT_KB caps LZMA2 decoder memory, not output bytes. Keep a
+    // finite bound on what a solid bundle can expand to on disk.
+    static final long MAX_SOLID_ENTRY_BYTES = 512L * 1024 * 1024;
+    static final long MAX_SOLID_TOTAL_BYTES = 1024L * 1024 * 1024;
+
     private static final Pattern NEWLINE = Pattern.compile("\n");
     private static final int SHA256_HEX_LENGTH = 64;
     private static final int KEY_LENGTH = 32;
@@ -175,11 +180,13 @@ final class NativeCache {
             } finally {
                 deleteRecursively(staging);
             }
+            if (!isValidEntry(finalDir, names, hashes, key, verifyFull)) {
+                throw new IOException("cache entry invalid after publish");
+            }
+            // Hold the shared reader lock before releasing the key lock so
+            // cleanup cannot delete the freshly published entry in between.
+            acquireReaderLock(platformDir, key, false);
         }
-        if (!isValidEntry(finalDir, names, hashes, key, verifyFull)) {
-            throw new IOException("cache entry invalid after publish");
-        }
-        acquireReaderLock(platformDir, key, false);
         removeObsoleteEntries(platformDir, key, OBSOLETE_MIN_AGE_MILLIS);
         return finalDir;
     }
@@ -302,9 +309,7 @@ final class NativeCache {
                     continue;
                 }
                 if (!isOlderThan(entry, minAgeMillis)) continue;
-                if (deleteEntryIfUnused(platformDir, name, entry)) {
-                    Files.deleteIfExists(platformDir.resolve(READER_PREFIX + name));
-                }
+                deleteEntryIfUnused(platformDir, name, entry);
             }
         } catch (IOException _) {
             // Cleanup must never break loading.
@@ -332,6 +337,7 @@ final class NativeCache {
     static Path createFallbackDir() throws IOException {
         Path dir = Files.createTempDirectory("jpdfium-");
         try {
+            requireOwnerOnly(dir, true);
             Path lockFile = dir.resolve(FALLBACK_LOCK);
             createOwnerOnlyFile(lockFile);
             FileChannel channel =
@@ -464,11 +470,13 @@ final class NativeCache {
             } finally {
                 deleteRecursively(staging);
             }
+            if (!isValidEntry(finalDir, names, hashes, key, verifyFull)) {
+                throw new IOException("cache entry invalid after publish");
+            }
+            // Hold the shared reader lock before releasing the key lock so
+            // cleanup cannot delete the freshly published entry in between.
+            acquireReaderLock(platformDir, key, false);
         }
-        if (!isValidEntry(finalDir, names, hashes, key, verifyFull)) {
-            throw new IOException("cache entry invalid after publish");
-        }
-        acquireReaderLock(platformDir, key, false);
         removeObsoleteEntries(platformDir, key, OBSOLETE_MIN_AGE_MILLIS);
         return finalDir;
     }
@@ -484,6 +492,7 @@ final class NativeCache {
         List<Path> extracted = new ArrayList<>(sizeLines.size());
         byte[] buf = new byte[64 * 1024];
         MessageDigest digest = expectedHashes == null ? null : sha256();
+        long cumulativeBytes = 0;
         try (XZInputStream xz = new XZInputStream(packed, xzMemoryLimitKb)) {
             for (String line : sizeLines) {
                 int tab = line.indexOf('\t');
@@ -494,25 +503,27 @@ final class NativeCache {
                 if (!isSafeName(name)) {
                     throw new IOException("Unsafe library name in bundle.sizes: " + name);
                 }
-                long remaining;
-                try {
-                    remaining = Long.parseLong(line.substring(tab + 1).trim());
-                } catch (NumberFormatException e) {
-                    throw new IOException("Malformed size in bundle.sizes for " + name, e);
-                }
-                if (remaining < 0) {
-                    throw new IOException("Negative size in bundle.sizes for " + name);
-                }
+                long remaining = parseBundleSize(line.substring(tab + 1), name);
                 String expected = expectedHashes == null ? null : expectedHashes.get(name);
                 if (expectedHashes != null && expected == null) {
                     throw new IntegrityException("unlisted bundle entry: " + name);
                 }
                 if (digest != null) digest.reset();
                 long totalSize = remaining;
+                if (totalSize > MAX_SOLID_ENTRY_BYTES) {
+                    throw new IOException("bundle entry too large for " + name);
+                }
+                long padded = totalSize + (-totalSize & 15L);
+                if (padded > MAX_SOLID_TOTAL_BYTES - cumulativeBytes) {
+                    throw new IOException("solid bundle too large");
+                }
+                cumulativeBytes += padded;
                 Path target = dir.resolve(name);
+                boolean created = false;
                 try {
                     try (var out = Files.newOutputStream(target,
                             StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                        created = true;
                         while (remaining > 0) {
                             int want = (int) Math.min(buf.length, remaining);
                             int read = xz.read(buf, 0, want);
@@ -541,10 +552,12 @@ final class NativeCache {
                         pad -= skipped;
                     }
                 } catch (IOException | RuntimeException e) {
-                    try {
-                        Files.deleteIfExists(target);
-                    } catch (IOException suppressed) {
-                        e.addSuppressed(suppressed);
+                    if (created) {
+                        try {
+                            Files.deleteIfExists(target);
+                        } catch (IOException suppressed) {
+                            e.addSuppressed(suppressed);
+                        }
                     }
                     throw e;
                 }
@@ -649,10 +662,40 @@ final class NativeCache {
         if (exclusive == null) return false;
         try {
             deleteRecursively(dir);
+            // Never unlink the reader lock file: a reader may already have
+            // opened that inode, and removing it lets a second reader create a
+            // new inode and lock it concurrently (POSIX).
             return true;
         } finally {
             releaseReaderLock(platformDir, key, exclusive);
         }
+    }
+
+    /**
+     * Parses a strict non-negative digit-only bundle.sizes length. Rejects
+     * signs, blanks, non-digits, and zero so a malformed manifest cannot
+     * smuggle an unbounded or empty entry past validation.
+     */
+    static long parseBundleSize(String text, String name) throws IOException {
+        if (text.isEmpty()) {
+            throw new IOException("Malformed size in bundle.sizes for " + name);
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new IOException("Malformed size in bundle.sizes for " + name);
+            }
+        }
+        long size;
+        try {
+            size = Long.parseLong(text);
+        } catch (NumberFormatException e) {
+            throw new IOException("Malformed size in bundle.sizes for " + name, e);
+        }
+        if (size <= 0) {
+            throw new IOException("Zero size in bundle.sizes for " + name);
+        }
+        return size;
     }
 
     /** True when the lock is free; a held lock means a live reader. */

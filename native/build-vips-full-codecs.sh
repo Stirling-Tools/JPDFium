@@ -352,7 +352,7 @@ build_kvazaar() {
     local src="$work/kvazaar-${tag#v}"
 
     (cd "$src" && ./autogen.sh && \
-        CFLAGS="${CFLAGS:-} -ffunction-sections -fdata-sections" \
+        CFLAGS="${CFLAGS:--O2} -ffunction-sections -fdata-sections" \
         LDFLAGS="${LDFLAGS:-} -Wl,--gc-sections" \
         ./configure --prefix="$PREFIX")
     make -C "$src" -j"$(nproc 2>/dev/null || echo 4)" \

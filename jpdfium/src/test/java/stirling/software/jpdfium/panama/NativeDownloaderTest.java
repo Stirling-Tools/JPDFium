@@ -361,6 +361,34 @@ class NativeDownloaderTest {
         writeSolidJar(duplicate, PLATFORM, "liba.so\n", sha256Hex(a) + "  liba.so\n",
                 "liba.so\t" + a.length + "\nliba.so\t" + a.length + "\n", dupPacked.toByteArray());
         assertFalse(NativeDownloader.isUsableJar(duplicate, PLATFORM));
+
+        Path dupManifest = tempDir.resolve("solid-dup-manifest.jar");
+        writeSolidJar(dupManifest, PLATFORM, "liba.so\nliba.so\nlibb.so\n", sums, sizes,
+                packed.toByteArray());
+        assertFalse(NativeDownloader.isUsableJar(dupManifest, PLATFORM));
+
+        Path mixedLayout = tempDir.resolve("solid-mixed.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(
+                Files.newOutputStream(mixedLayout), StandardCharsets.UTF_8)) {
+            addEntry(zip, "natives/" + PLATFORM + "/native-libs.txt", manifest);
+            addEntry(zip, "natives/" + PLATFORM + "/native-libs.sha256", sums);
+            addEntry(zip, "natives/" + PLATFORM + "/bundle.sizes", sizes);
+            addEntry(zip, "natives/" + PLATFORM + "/bundle.xz", packed.toByteArray());
+            addEntry(zip, "natives/" + PLATFORM + "/libjpdfium.so", a);
+        }
+        assertFalse(NativeDownloader.isUsableJar(mixedLayout, PLATFORM));
+
+        Path noBridge = tempDir.resolve("solid-linux-no-bridge.jar");
+        writeSolidJar(noBridge, "linux-x64", manifest, sums, sizes, packed.toByteArray());
+        assertFalse(NativeDownloader.isUsableJar(noBridge, "linux-x64"));
+
+        String withBridgeManifest = "libjpdfium.so\nlibb.so\n";
+        String withBridgeSums = sha256Hex(a) + "  libjpdfium.so\n" + sha256Hex(b) + "  libb.so\n";
+        String withBridgeSizes = "libjpdfium.so\t" + a.length + "\nlibb.so\t" + b.length + "\n";
+        Path withBridge = tempDir.resolve("solid-linux-bridge.jar");
+        writeSolidJar(withBridge, "linux-x64", withBridgeManifest, withBridgeSums,
+                withBridgeSizes, packed.toByteArray());
+        assertTrue(NativeDownloader.isUsableJar(withBridge, "linux-x64"));
     }
 
     private static void writeSolidJar(

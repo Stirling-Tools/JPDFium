@@ -57,10 +57,19 @@ public final class VipsNatives {
         try {
             Path dir = null;
             List<Path> extracted = null;
+            String checksumText = readText(base + "native-libs.sha256");
+            Map<String, String> checksums = null;
+            if (checksumText != null && !checksumText.isBlank()) {
+                checksums = NativeLoader.parseChecksums(checksumText);
+                if (checksums.isEmpty()) {
+                    throw new IOException("unreadable vips checksum manifest");
+                }
+            }
             List<String> sizeLines = readIndex(base + "bundle.sizes");
-            if (!sizeLines.isEmpty() && VipsNatives.class.getResource(base + "bundle.xz") != null) {
-                String checksumText = readText(base + "native-libs.sha256");
-                if (checksumText != null && !checksumText.isBlank()) {
+            boolean hasSolidBundle =
+                    !sizeLines.isEmpty() && VipsNatives.class.getResource(base + "bundle.xz") != null;
+            if (hasSolidBundle) {
+                if (checksums != null) {
                     dir = NativeLoader.prepareCachedSolidBundle(
                             "vips-" + platform,
                             libs,
@@ -74,11 +83,16 @@ public final class VipsNatives {
                         }
                     }
                 }
-            }
-            if (dir == null) {
-                dir = Files.createTempDirectory("jpdfium-vips-");
-                dir.toFile().deleteOnExit();
-                extracted = extractAll(base, libs, dir);
+                if (dir == null) {
+                    if (checksums == null) {
+                        NativeLoader.failClosedOnMissingChecksums(platform);
+                    }
+                    dir = NativeLoader.createFallbackDir();
+                    extracted = extractAll(base, libs, dir, checksums);
+                }
+            } else {
+                dir = NativeLoader.createFallbackDir();
+                extracted = extractAll(base, libs, dir, checksums);
             }
             String vips = null;
             String glib = null;
@@ -277,7 +291,12 @@ public final class VipsNatives {
      * {@code bundle.sizes}) when present, returning an empty list otherwise.
      */
     static List<Path> extractAll(String base, List<String> libs, Path dir) throws IOException {
-        List<Path> extracted = new ArrayList<>(extractSolidBundle(base, dir));
+        return extractAll(base, libs, dir, null);
+    }
+
+    static List<Path> extractAll(String base, List<String> libs, Path dir,
+                                 Map<String, String> expectedHashes) throws IOException {
+        List<Path> extracted = new ArrayList<>(extractSolidBundle(base, dir, expectedHashes));
         if (extracted.isEmpty()) {
             for (String lib : libs) {
                 Path out = extract(base + lib, dir);
@@ -290,6 +309,11 @@ public final class VipsNatives {
     }
 
     static List<Path> extractSolidBundle(String base, Path dir) throws IOException {
+        return extractSolidBundle(base, dir, null);
+    }
+
+    static List<Path> extractSolidBundle(String base, Path dir,
+                                         Map<String, String> expectedHashes) throws IOException {
         List<String> sizeLines = readIndex(base + "bundle.sizes");
         if (sizeLines.isEmpty()) {
             return List.of();
@@ -298,13 +322,20 @@ public final class VipsNatives {
             if (packed == null) {
                 return List.of();
             }
-            return extractSolidBundleStream(sizeLines, packed, dir);
+            return extractSolidBundleStream(sizeLines, packed, dir, expectedHashes);
         }
     }
 
     static List<Path> extractSolidBundleStream(List<String> sizeLines, InputStream packed, Path dir)
             throws IOException {
-        List<Path> extracted = NativeLoader.extractSolidBundleStream(sizeLines, packed, dir);
+        return extractSolidBundleStream(sizeLines, packed, dir, null);
+    }
+
+    static List<Path> extractSolidBundleStream(List<String> sizeLines, InputStream packed, Path dir,
+                                               Map<String, String> expectedHashes)
+            throws IOException {
+        List<Path> extracted =
+                NativeLoader.extractSolidBundleStream(sizeLines, packed, dir, expectedHashes);
         for (Path target : extracted) {
             target.toFile().deleteOnExit();
         }

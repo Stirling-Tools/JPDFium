@@ -208,6 +208,10 @@ val compressStagedNatives = tasks.register("compressStagedNatives") {
             // Solid 16-byte-aligned BCJ+LZMA2 pack shares a 32 MiB dictionary
             // across all libraries in the jar (measured -0.57 MB on core
             // darwin-arm64 and -1.49 MB across the 6 vips jars).
+            // Intentional: one solid bundle uses a single XZInputStream (one
+            // decoder, capped at 64 MiB by NativeLoader.XZ_MEMORY_LIMIT_KB),
+            // unlike the loose per-file .xz layout whose ~26 decoders are why
+            // #359 shrinks the per-file dictionary to 1 MiB.
             val lzma = LZMA2Options(9).apply {
                 dictSize = 32 shl 20
                 niceLen = 273

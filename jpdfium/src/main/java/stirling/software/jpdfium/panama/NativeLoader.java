@@ -278,8 +278,25 @@ public final class NativeLoader {
      */
     public static List<Path> extractSolidBundleStream(
             List<String> sizeLines, InputStream packed, Path dir) throws IOException {
+        return extractSolidBundleStream(sizeLines, packed, dir, null);
+    }
+
+    /** Same as above, verifying every entry against {@code expectedHashes} when non-null. */
+    public static List<Path> extractSolidBundleStream(
+            List<String> sizeLines, InputStream packed, Path dir,
+            Map<String, String> expectedHashes) throws IOException {
         return NativeCache.extractSolidBundleStream(
-                sizeLines, packed, dir, null, XZ_MEMORY_LIMIT_KB);
+                sizeLines, packed, dir, expectedHashes, XZ_MEMORY_LIMIT_KB);
+    }
+
+    /** Creates an owner-only per-JVM fallback directory; shared with the vips module. */
+    public static Path createFallbackDir() throws IOException {
+        return NativeCache.createFallbackDir();
+    }
+
+    /** Parses a native-libs.sha256 manifest; shared with the vips module. */
+    public static Map<String, String> parseChecksums(String text) {
+        return NativeCache.parseChecksums(text);
     }
 
     private static void tryLoadFromClasspath() {
@@ -506,8 +523,8 @@ public final class NativeLoader {
      * unless the {@code jpdfium.natives.allowUnsigned} system property opts out
      * (local development against hand-built jars only - never in production).
      */
-    // Package-private so the fail-closed contract is directly testable.
-    static void failClosedOnMissingChecksums(String platform) {
+    // Public so the jpdfium-vips module shares the same fail-closed contract.
+    public static void failClosedOnMissingChecksums(String platform) {
         if (Boolean.getBoolean("jpdfium.natives.allowUnsigned")) return;
         throw new NativeLoadException(
                 "natives jar for "

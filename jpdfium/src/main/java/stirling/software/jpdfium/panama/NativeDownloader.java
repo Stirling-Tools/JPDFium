@@ -256,6 +256,9 @@ final class NativeDownloader {
                             : shortName);
                 }
             }
+            if (bundleEntry != null && !names.isEmpty()) {
+                return false;
+            }
             var shaEntry = zip.getEntry(prefix + "native-libs.sha256");
             if (shaEntry == null) {
                 return bundleEntry == null;
@@ -284,13 +287,17 @@ final class NativeDownloader {
                     while ((line = reader.readLine()) != null) {
                         String trimmed = line.trim();
                         if (!trimmed.isEmpty() && trimmed.charAt(0) != '#') {
-                            if (!NativeCache.isSafeName(trimmed)) return false;
-                            manifestNames.add(trimmed);
+                            if (!NativeCache.isSafeName(trimmed) || !manifestNames.add(trimmed)) {
+                                return false;
+                            }
                         }
                     }
                 }
                 if (manifestNames.isEmpty()) return false;
-                return verifySolidBundle(zip.getInputStream(bundleEntry), sizeLines, manifestNames, hashes);
+                String bridge = bridgeFor(platform);
+                if (bridge != null && !manifestNames.contains(bridge)) return false;
+                return verifySolidBundle(zip.getInputStream(bundleEntry), sizeLines, manifestNames,
+                        hashes, bridge);
             }
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[64 * 1024];
@@ -322,12 +329,21 @@ final class NativeDownloader {
         }
     }
 
+    private static String bridgeFor(String platform) {
+        if (platform.startsWith("darwin-")) return "libjpdfium.dylib";
+        if (platform.startsWith("windows-")) return "jpdfium.dll";
+        if (platform.startsWith("linux-")) return "libjpdfium.so";
+        return null;
+    }
+
     private static boolean verifySolidBundle(
             InputStream packed, List<String> sizeLines, Set<String> manifestNames,
-            Map<String, String> hashes) throws IOException, NoSuchAlgorithmException {
+            Map<String, String> hashes, String requiredBridge)
+            throws IOException, NoSuchAlgorithmException {
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         byte[] buf = new byte[64 * 1024];
         Set<String> seen = new HashSet<>();
+        long cumulativeBytes = 0;
         try (XZInputStream xz = new XZInputStream(packed, NativeLoader.XZ_MEMORY_LIMIT_KB)) {
             for (String line : sizeLines) {
                 int tab = line.indexOf('\t');
@@ -336,9 +352,13 @@ final class NativeDownloader {
                 if (!NativeCache.isSafeName(name)) return false;
                 String expected = hashes.get(name);
                 if (expected == null) return false;
-                long remaining = Long.parseLong(line.substring(tab + 1).trim());
-                if (remaining < 0) return false;
+                long remaining = NativeCache.parseBundleSize(line.substring(tab + 1), name);
+                if (name.equals(requiredBridge) && remaining == 0) return false;
                 long totalSize = remaining;
+                if (totalSize > NativeCache.MAX_SOLID_ENTRY_BYTES) return false;
+                long padded = totalSize + (-totalSize & 15L);
+                if (padded > NativeCache.MAX_SOLID_TOTAL_BYTES - cumulativeBytes) return false;
+                cumulativeBytes += padded;
                 sha.reset();
                 while (remaining > 0) {
                     int want = (int) Math.min(buf.length, remaining);

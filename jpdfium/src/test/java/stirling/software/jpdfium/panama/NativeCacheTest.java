@@ -8,6 +8,7 @@ import org.tukaani.xz.XZOutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -420,6 +421,14 @@ class NativeCacheTest {
                 NativeCache.prepareSolidIn(
                         platformDir, NAMES, badHashes, badKey, sizeLines, opener, 64 * 1024, true));
         assertFalse(Files.exists(platformDir.resolve(badKey)));
+
+        Path occupied = Files.createDirectory(tmp.resolve("occupied"));
+        Path existing = occupied.resolve("libpdfium.dylib");
+        Files.writeString(existing, "keep-me");
+        assertThrows(FileAlreadyExistsException.class, () ->
+                NativeCache.extractSolidBundleStream(
+                        sizeLines, new ByteArrayInputStream(packed.toByteArray()), occupied, null, 64 * 1024));
+        assertEquals("keep-me", Files.readString(existing));
     }
 
     private record NamePrincipal(String name) implements UserPrincipal {
