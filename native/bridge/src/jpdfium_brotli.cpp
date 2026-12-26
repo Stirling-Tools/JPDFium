@@ -25,9 +25,8 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t 
 
         constexpr size_t kMaxBrotliOutputBytes = 64u * 1024u * 1024u;
         const size_t compressedSize = static_cast<size_t>(compressedLen);
-        size_t outCapacity = compressedSize > kMaxBrotliOutputBytes / 4
-                                 ? kMaxBrotliOutputBytes
-                                 : compressedSize * 4u;
+        size_t outCapacity = compressedSize > kMaxBrotliOutputBytes / 4 ? kMaxBrotliOutputBytes
+                                                                        : compressedSize * 4u;
         if (outCapacity < 4096) outCapacity = 4096;
         uint8_t* outBuf = static_cast<uint8_t*>(malloc(outCapacity));
         if (!outBuf) {
@@ -56,9 +55,9 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t 
                     *outputLen = 0;
                     return JPDFIUM_ERR_INVALID;
                 }
-                const size_t nextCapacity =
-                    outCapacity > kMaxBrotliOutputBytes / 2 ? kMaxBrotliOutputBytes
-                                                            : outCapacity * 2;
+                const size_t nextCapacity = outCapacity > kMaxBrotliOutputBytes / 2
+                                                ? kMaxBrotliOutputBytes
+                                                : outCapacity * 2;
                 uint8_t* grown = static_cast<uint8_t*>(realloc(outBuf, nextCapacity));
                 if (!grown) {
                     // realloc leaves the original block intact; free it.

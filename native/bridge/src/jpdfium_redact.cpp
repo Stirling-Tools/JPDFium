@@ -596,8 +596,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         std::vector<char> redactSet(count, 0);
         for (auto& m : matches)
             for (int ci : m.charIndices) redactSet[ci] = 1;
-        std::u32string expectedFp =
-            survivingFingerprint(tp.get(), count, wtext, idxMap, redactSet);
+        std::u32string expectedFp = survivingFingerprint(tp.get(), count, wtext, idxMap, redactSet);
 
         // Best case scenario: Wrap EmbedPDF core engine (EPDFPage_ApplyRedactions)
         // High-fidelity native in-place redaction via EmbedPDF core engine.
@@ -1223,9 +1222,9 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             if (words[wi] && pw->core) pw->core->addRedactLiteral(words[wi]);
         }
 #ifdef JPDFIUM_HAS_PCRE2
-        scanPagePatterns(pw->core.get(), tp.get(), wtext, idxMap, words, wordCount,
-                         wholeWord != 0, caseSensitive != 0, useRegex != 0, padding, matches,
-                         &compiledPatterns, rejectedPatterns, compiledCount);
+        scanPagePatterns(pw->core.get(), tp.get(), wtext, idxMap, words, wordCount, wholeWord != 0,
+                         caseSensitive != 0, useRegex != 0, padding, matches, &compiledPatterns,
+                         rejectedPatterns, compiledCount);
 #endif
         if (matchCount) *matchCount = logicalMatchCount(matches);
 
@@ -1295,8 +1294,8 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
                       return a.bboxL > b.bboxL;
                   });
 
-        const CoverAnchors anchors = snapshotCoverAnchors(pw->doc, pw->page, tp.get(),
-                                                         pw->pageIndex, pw->core.get());
+        const CoverAnchors anchors =
+            snapshotCoverAnchors(pw->doc, pw->page, tp.get(), pw->pageIndex, pw->core.get());
         std::vector<FS_RECTF>& appliedRects = t_redactScratch.appliedRects;
         appliedRects.reserve(sortedMatches.size());
         bool epdfOk = true;
@@ -1595,9 +1594,9 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
 #ifdef JPDFIUM_HAS_PCRE2
         int rejectedPatterns = 0;
         int compiledCount = 0;
-        scanPagePatterns(pw->core.get(), tp.get(), wtext, idxMap, words, wordCount,
-                         wholeWord != 0, caseSensitive != 0, useRegex != 0, padding, matches,
-                         nullptr, rejectedPatterns, compiledCount);
+        scanPagePatterns(pw->core.get(), tp.get(), wtext, idxMap, words, wordCount, wholeWord != 0,
+                         caseSensitive != 0, useRegex != 0, padding, matches, nullptr,
+                         rejectedPatterns, compiledCount);
 #endif
         alignMatchesToGraphemes(tp.get(), unicodeSeq, matches);
 #ifdef JPDFIUM_HAS_HARFBUZZ

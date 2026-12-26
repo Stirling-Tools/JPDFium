@@ -126,9 +126,8 @@ FPDF_BITMAP decodeWithExternalDecoder(FPDF_PAGEOBJECT imageObj, unsigned int src
     } catch (const std::bad_alloc&) {
         return nullptr;
     }
-    const int decodeResult =
-        decoder(data.get(), static_cast<int64_t>(dataSize), frame.get(),
-                static_cast<int64_t>(frameSize));
+    const int decodeResult = decoder(data.get(), static_cast<int64_t>(dataSize), frame.get(),
+                                     static_cast<int64_t>(frameSize));
     data.reset();  // Release the encoded buffer before creating the bitmap.
     if (decodeResult != 1) return nullptr;
     // A frame of other dimensions would put the erase on the wrong pixels.

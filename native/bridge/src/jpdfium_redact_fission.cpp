@@ -707,7 +707,8 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                         // Lazy advance load: only glyphs that appear in a survivor
                         // run are loaded (a full-cmap sweep costs thousands of
                         // FT_Load_Glyph calls per crop).
-                        if (!ft.face || FT_Load_Glyph(ft.face.get(), git->second, FT_LOAD_NO_SCALE) != 0)
+                        if (!ft.face ||
+                            FT_Load_Glyph(ft.face.get(), git->second, FT_LOAD_NO_SCALE) != 0)
                             continue;
                         ait = ft.advances.emplace(git->second, ft.face->glyph->advance.x).first;
                     }
