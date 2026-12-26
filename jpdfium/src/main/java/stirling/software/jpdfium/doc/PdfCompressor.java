@@ -163,6 +163,8 @@ public final class PdfCompressor {
 
     // Package-private seam so tests can inject a failing zopfli compressor and
     // exercise the verify/reject branch without the native backend.
+    // Explicit null assignments drop large byte[] references for GC promptly.
+    @SuppressWarnings("PMD.UnusedAssignment")
     static CompressResultWithBytes compress(PdfDocument doc, CompressOptions opts,
             BiFunction<byte[], Integer, byte[]> zopfliCompressor) {
         List<String> actions = new ArrayList<>();
@@ -180,6 +182,7 @@ public final class PdfCompressor {
         if (retained != null) {
             originalBytesKnown = true;
             sourceBytes = retained;
+            retained = null;
         } else if (sourcePath != null) {
             byte[] read;
             try {
@@ -281,6 +284,7 @@ public final class PdfCompressor {
         // Bytes carrying every pass so far. Passes run on copies opened from these,
         // never on the caller's live document, so its open pages stay valid.
         byte[] baseBytes = openStateBytes;
+        sourceBytes = null;
 
         // 2. Remove metadata if requested, before serializing.
         if (removeMetadata) {
@@ -369,6 +373,9 @@ public final class PdfCompressor {
                     }
                 }
             }
+            // preImage is captured by imageRollbackBytes only when selected; drop
+            // the local slot now so the rejected/old snapshot can be collected.
+            preImage = null;
         }
 
         // 4. Serialize once, then run the structural passes on the bytes.
@@ -382,6 +389,9 @@ public final class PdfCompressor {
         } else {
             resultBytes = baseBytes;
         }
+        baseBytes = null;
+        imageRollbackBytes = null;
+        imagePostBytes = null;
         boolean streamsOptimized = false;
 
         // 5. qpdf pass: recompress streams, generate object/xref streams.
@@ -474,6 +484,7 @@ public final class PdfCompressor {
                         + "the size guarantee does not hold for this document");
             }
         }
+        openStateBytes = null;
 
         CompressResult result = new CompressResult(
                 originalSize, resultBytes.length,

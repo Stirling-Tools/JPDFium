@@ -1,9 +1,11 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.RenderBindings;
 import stirling.software.jpdfium.panama.TextPageBindings;
@@ -13,6 +15,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -151,13 +154,43 @@ public final class PdfDiff {
         // Line-level diff
         String[] lines1 = text1.split("\n", -1);
         String[] lines2 = text2.split("\n", -1);
+        return diffLines(lines1, lines2, pageIndex);
+    }
 
-        // Simple LCS-based diff
-        int[][] lcs = computeLCS(lines1, lines2);
-        List<TextChange> lineChanges = extractDiffs(lcs, lines1, lines2, pageIndex);
-        List<TextChange> changes = new ArrayList<>(lineChanges);
+    private static final long MAX_LCS_CELLS = 4_000_000L;
 
-        return changes;
+    /**
+     * Line-level diff with common prefix/suffix trimming and a bounded LCS table.
+     * Inputs whose differing middle exceeds the cell budget fall back to a linear
+     * positional diff so adversarial documents cannot exhaust the heap.
+     */
+    static List<TextChange> diffLines(String[] lines1, String[] lines2, int pageIndex) {
+        int prefix = commonPrefix(lines1, lines2);
+        int suffix = commonSuffix(lines1, lines2, prefix);
+        int m = lines1.length - prefix - suffix;
+        int n = lines2.length - prefix - suffix;
+        if (m == 0 && n == 0) {
+            return new ArrayList<>();
+        }
+        // One-sided changes need no DP table: emit the non-shared side directly.
+        if (m == 0 || n == 0) {
+            List<TextChange> changes = new ArrayList<>(m + n);
+            for (int i = prefix; i < prefix + m; i++) {
+                changes.add(new TextChange(pageIndex, ChangeType.DELETION, lines1[i], ""));
+            }
+            for (int i = prefix; i < prefix + n; i++) {
+                changes.add(new TextChange(pageIndex, ChangeType.INSERTION, "", lines2[i]));
+            }
+            return changes;
+        }
+        // computeLCS allocates int[m + 1][n + 1], so include the boundary row/column.
+        if ((m + 1L) * (n + 1L) > MAX_LCS_CELLS) {
+            return linearDiff(lines1, lines2, pageIndex);
+        }
+        String[] a = Arrays.copyOfRange(lines1, prefix, prefix + m);
+        String[] b = Arrays.copyOfRange(lines2, prefix, prefix + n);
+        int[][] lcs = computeLCS(a, b);
+        return extractDiffs(lcs, a, b, pageIndex);
     }
 
     private static VisualChange compareVisualPage(PdfDocument doc1, PdfDocument doc2,
@@ -181,6 +214,20 @@ public final class PdfDiff {
         int bmpH = (int) (pageHeight * dpi / 72.0f);
         if (bmpW <= 0 || bmpH <= 0) return null;
 
+        long pixelCount = (long) bmpW * bmpH;
+        long maxPixels = JpdfiumLib.maxRenderPixels();
+        if (maxPixels > 0 && pixelCount > maxPixels) {
+            throw new JPDFiumException(String.format(
+                    "refusing to render %dx%d pixels for visual diff - exceeds "
+                            + "jpdfium.maxRenderPixels=%d. Reduce the DPI or raise "
+                            + "-Djpdfium.maxRenderPixels (0 disables the bound)",
+                    bmpW, bmpH, maxPixels));
+        }
+        if (pixelCount > (Integer.MAX_VALUE - 8L) / 4L) {
+            throw new JPDFiumException("refusing to render " + bmpW + "x" + bmpH
+                    + " pixels for visual diff: pixel buffer exceeds Java array size");
+        }
+
         byte[] pixels1 = renderPage(doc1, pageIndex, bmpW, bmpH);
         byte[] pixels2 = renderPage(doc2, pageIndex, bmpW, bmpH);
 
@@ -192,7 +239,7 @@ public final class PdfDiff {
         int maxX = -1;
         int maxY = -1;
         int diffCount = 0;
-        int totalPixels = bmpW * bmpH;
+        int totalPixels = (int) pixelCount;
 
         for (int y = 0; y < bmpH; y++) {
             for (int x = 0; x < bmpW; x++) {
@@ -228,6 +275,8 @@ public final class PdfDiff {
     }
 
     private static byte[] renderPage(PdfDocument doc, int pageIndex, int bmpW, int bmpH) {
+        long pixelBytes = (long) bmpW * bmpH * 4L;
+        if (pixelBytes > Integer.MAX_VALUE - 8L) return null;
         try (PdfPage page = doc.page(pageIndex)) {
             MemorySegment rawPage = page.rawHandleForRead();
             MemorySegment bitmap;
@@ -270,7 +319,7 @@ public final class PdfDiff {
                 MemorySegment buffer = bufferPtr.reinterpret((long) stride * bmpH);
 
                 // Copy to byte array (stride may differ from bmpW*4)
-                byte[] pixels = new byte[bmpW * bmpH * 4];
+                byte[] pixels = new byte[(int) pixelBytes];
                 for (int y = 0; y < bmpH; y++) {
                     MemorySegment.copy(buffer, ValueLayout.JAVA_BYTE, (long) y * stride,
                             pixels, y * bmpW * 4, bmpW * 4);
@@ -324,14 +373,18 @@ public final class PdfDiff {
         }
     }
 
-    // Simple LCS (Longest Common Subsequence) implementation
-    private static int[][] computeLCS(String[] a, String[] b) {
-        int m = a.length;
-        int n = b.length;
+    // Simple LCS (Longest Common Subsequence) implementation over the
+    // already-trimmed middle; trims again if called directly with shared ends.
+    // Package-private for bounds tests.
+    static int[][] computeLCS(String[] a, String[] b) {
+        int prefix = commonPrefix(a, b);
+        int suffix = commonSuffix(a, b, prefix);
+        int m = a.length - prefix - suffix;
+        int n = b.length - prefix - suffix;
         int[][] dp = new int[m + 1][n + 1];
         for (int i = 1; i <= m; i++) {
             for (int j = 1; j <= n; j++) {
-                if (a[i - 1].equals(b[j - 1])) {
+                if (a[prefix + i - 1].equals(b[prefix + j - 1])) {
                     dp[i][j] = dp[i - 1][j - 1] + 1;
                 } else {
                     dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
@@ -339,6 +392,52 @@ public final class PdfDiff {
             }
         }
         return dp;
+    }
+
+    private static int commonPrefix(String[] a, String[] b) {
+        int limit = Math.min(a.length, b.length);
+        int prefix = 0;
+        while (prefix < limit && a[prefix].equals(b[prefix])) {
+            prefix++;
+        }
+        return prefix;
+    }
+
+    private static int commonSuffix(String[] a, String[] b, int prefix) {
+        int limit = Math.min(a.length, b.length) - prefix;
+        int suffix = 0;
+        while (suffix < limit
+                && a[a.length - 1 - suffix].equals(b[b.length - 1 - suffix])) {
+            suffix++;
+        }
+        return suffix;
+    }
+
+    // Linear fallback when the differing middle is too large for an LCS table.
+    private static List<TextChange> linearDiff(String[] lines1, String[] lines2, int pageIndex) {
+        int prefix = commonPrefix(lines1, lines2);
+        int suffix = commonSuffix(lines1, lines2, prefix);
+        int end1 = lines1.length - suffix;
+        int end2 = lines2.length - suffix;
+        List<TextChange> changes = new ArrayList<>(
+                Math.max(0, (end1 - prefix) + (end2 - prefix)));
+        int i = prefix;
+        int j = prefix;
+        while (i < end1 && j < end2) {
+            if (!lines1[i].equals(lines2[j])) {
+                changes.add(new TextChange(pageIndex, ChangeType.DELETION, lines1[i], ""));
+                changes.add(new TextChange(pageIndex, ChangeType.INSERTION, "", lines2[j]));
+            }
+            i++;
+            j++;
+        }
+        while (i < end1) {
+            changes.add(new TextChange(pageIndex, ChangeType.DELETION, lines1[i++], ""));
+        }
+        while (j < end2) {
+            changes.add(new TextChange(pageIndex, ChangeType.INSERTION, "", lines2[j++]));
+        }
+        return changes;
     }
 
     private static List<TextChange> extractDiffs(int[][] dp, String[] a, String[] b, int pageIndex) {

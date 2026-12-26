@@ -217,6 +217,19 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Fixed
 
+- Closed leaked native handles and buffers across Java paths:
+  `PdfImageConverter.embedRgbaImages` closes `docHandle` on failure and avoids
+  cloning internally decoded frames, `JpdfiumLib` frees native strings and
+  buffers in `finally` blocks, `PdfPipeline` removes `deleteOnExit()` hook
+  retention and cleans up temp files on failed flush, `PdfDiff` trims common
+  prefix and suffix before LCS allocation with a 4M-cell linear fallback and
+  visual pixel bounds, `PdfLongImage` accumulates height in `long`, checks
+  for null native bitmaps, and disposes `Graphics2D` in `finally`,
+  `VipsDecoder.decodeAllFrames` scopes `Vips.run` per page while preserving
+  frame and pixel limits, `PdfCompressor` clears dead intermediate byte array
+  references promptly, and `RenderOptions` copies padded rows directly into
+  the owned native arena.
+
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
   ended, the rounding error from rewriting the text could make the audit count
