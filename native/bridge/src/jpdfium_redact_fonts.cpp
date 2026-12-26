@@ -133,7 +133,7 @@ namespace fs = std::filesystem;
  * @return std::vector<uint8_t> Raw font bytes if found and successfully read, or empty vector.
  */
 static std::shared_ptr<const std::vector<uint8_t>> loadSystemFontFallback(
-        const std::string& fontName) {
+    const std::string& fontName) {
     // Return early if no font name is supplied
     if (fontName.empty()) return {};
 
@@ -350,8 +350,7 @@ bool loadFontDataWithFallback(FPDF_FONT font, std::vector<uint8_t>& outData) {
 
     char baseName[256] = {0};
     if (FPDFFont_GetBaseFontName(font, baseName, sizeof(baseName)) > 0 && baseName[0]) {
-        std::shared_ptr<const std::vector<uint8_t>> data =
-            loadSystemFontFallback(baseName);
+        std::shared_ptr<const std::vector<uint8_t>> data = loadSystemFontFallback(baseName);
         if (!data || data->empty()) return false;
         outData = *data;
         return true;
