@@ -27,6 +27,15 @@ use std::cell::RefCell;
 /// the thread's lifetime. Ordinary runs keep reusing the buffer.
 const MAX_RETAINED_SHAPED_GLYPHS: usize = 8192;
 
+/// Drop a shaping buffer whose output is too large to retain. harfrust does
+/// not expose its internal Vec capacities, so use the shaped glyph count as
+/// the proxy: `clear` keeps those allocations alive otherwise.
+fn release_oversized_shaping_buffer(buffer: &mut HarfBuffer) {
+    if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
+        *buffer = HarfBuffer::new();
+    }
+}
+
 thread_local! {
     /// Reused encoding buffer. JPEG output is copied into a libc allocation
     /// for the C ABI, but the scratch Vec keeps its capacity between images.
@@ -247,6 +256,10 @@ fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn s
                     .dict
                     .set("Filter", lopdf::Object::Name(b"FlateDecode".to_vec()));
             }
+            // Otherwise leave the stream in its current post-decompress state.
+            // In particular, a stream that still carries /Filter /FlateDecode
+            // must keep its original compressed bytes: replacing them with raw
+            // bytes while leaving the Filter in place would corrupt the stream.
         }
     }
 
@@ -641,7 +654,12 @@ unsafe fn encode_cmyk_jpeg(
         )
         .is_ok();
     if !encoded || buffer.is_empty() {
-        CMYK_JPEG_BUFFER.with(|cell| *cell.borrow_mut() = buffer);
+        if buffer.capacity() > 4 * 1024 * 1024 {
+            // A failed huge encode must not pin its capacity to a worker thread.
+            CMYK_JPEG_BUFFER.with(|cell| *cell.borrow_mut() = Vec::new());
+        } else {
+            CMYK_JPEG_BUFFER.with(|cell| *cell.borrow_mut() = buffer);
+        }
         return JPDFIUM_ERR_GENERIC;
     }
 
@@ -870,16 +888,16 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
         return JPDFIUM_ERR_GENERIC;
     }
 
-    // Render straight into a malloc'd buffer: PixmapMut borrows the exact
+    // Render straight into an allocated buffer: PixmapMut borrows the exact
     // memory the caller will free with jpdfium_rust_free, so there is no
-    // intermediate Vec and no second copy. Zero it first (PixmapMut over
-    // uninitialised memory would be UB).
+    // intermediate Vec and no second copy. calloc zeroes it without eagerly
+    // faulting pages: untouched pages stay zero-mapped lazily instead of
+    // faulting in up to 1 GiB up front.
     let byte_len = (target_w as usize) * (target_h as usize) * 4;
-    let ptr = libc::malloc(byte_len) as *mut u8;
+    let ptr = libc::calloc(1, byte_len) as *mut u8;
     if ptr.is_null() {
         return JPDFIUM_ERR_ALLOC;
     }
-    std::ptr::write_bytes(ptr, 0, byte_len);
     let buf = slice::from_raw_parts_mut(ptr, byte_len);
     let mut pixmap = match tiny_skia::PixmapMut::from_bytes(buf, target_w, target_h) {
         Some(pixmap) => pixmap,
@@ -1179,6 +1197,7 @@ unsafe fn encode_jbig2(
 }
 
 /// Copy `s` into a libc allocation with a trailing NUL.
+#[cfg(windows)]
 fn malloc_cstring(s: &str) -> *mut c_char {
     let len = s.len();
     let raw = unsafe { libc::malloc(len + 1) } as *mut u8;
@@ -1190,6 +1209,32 @@ fn malloc_cstring(s: &str) -> *mut c_char {
         *raw.add(len) = 0;
     }
     raw as *mut c_char
+}
+
+/// Transfer an owned string to the C ABI as a NUL-terminated libc string.
+/// Interior NULs are rejected (returning null).
+#[cfg(not(windows))]
+fn string_into_cstring(mut s: String) -> *mut c_char {
+    if s.as_bytes().contains(&0) {
+        return std::ptr::null_mut();
+    }
+    // On Unix Rust's global allocator is libc malloc, so the caller's free can
+    // release the String allocation directly without copying it again (same
+    // assumption as `write_subset`).
+    s.push('\0');
+    let ptr = s.as_mut_ptr() as *mut c_char;
+    std::mem::forget(s);
+    ptr
+}
+
+/// Transfer an owned string to the C ABI as a NUL-terminated libc string.
+/// Interior NULs are rejected (returning null).
+#[cfg(windows)]
+fn string_into_cstring(s: String) -> *mut c_char {
+    if s.as_bytes().contains(&0) {
+        return std::ptr::null_mut();
+    }
+    malloc_cstring(&s)
 }
 
 /// Match HarfBuzz's process-locale default instead of leaving the language
@@ -1290,15 +1335,11 @@ unsafe fn with_shaped_utf8<R>(
         )
         .is_err()
         {
-            if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
-                *buffer = HarfBuffer::new();
-            }
+            release_oversized_shaping_buffer(&mut buffer);
             return Err(JPDFIUM_ERR_NATIVE);
         }
         let out = use_buffer(&buffer);
-        if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
-            *buffer = HarfBuffer::new();
-        }
+        release_oversized_shaping_buffer(&mut buffer);
         Ok(out)
     })
 }
@@ -1341,7 +1382,7 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape(
                 );
             }
             json.push(']');
-            malloc_cstring(&json)
+            string_into_cstring(json)
         })
     };
     match result {
@@ -1498,16 +1539,12 @@ pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
         )
         .is_err()
         {
-            if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
-                *buffer = HarfBuffer::new();
-            }
+            release_oversized_shaping_buffer(&mut buffer);
             return JPDFIUM_ERR_NATIVE;
         }
         let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
         fill_cluster_starts(cps.len(), buffer.glyph_infos(), slots);
-        if buffer.glyph_infos().len() > MAX_RETAINED_SHAPED_GLYPHS {
-            *buffer = HarfBuffer::new();
-        }
+        release_oversized_shaping_buffer(&mut buffer);
         count
     })
 }
@@ -1641,10 +1678,12 @@ pub unsafe extern "C" fn jpdfium_rust_shape_session_clusters(
     )
     .is_err()
     {
+        release_oversized_shaping_buffer(&mut session.buffer);
         return JPDFIUM_ERR_NATIVE;
     }
     let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
     fill_cluster_starts(cps.len(), session.buffer.glyph_infos(), slots);
+    release_oversized_shaping_buffer(&mut session.buffer);
     count
 }
 
@@ -1997,8 +2036,10 @@ mod shaping_tests {
 
 #[cfg(test)]
 mod compress_tests {
-    use super::stream_is_single_flate;
+    use super::*;
+    use flate2::write::ZlibEncoder;
     use lopdf::{Dictionary, Object};
+    use std::io::Write as _;
 
     #[test]
     fn single_flate_filter_guard_rejects_multi_stage_chains() {
@@ -2027,5 +2068,58 @@ mod compress_tests {
         let mut non_flate = Dictionary::new();
         non_flate.set("Filter", Object::Name(b"DCTDecode".to_vec()));
         assert!(!stream_is_single_flate(&non_flate));
+    }
+
+    #[test]
+    fn incompressible_flate_stream_stays_valid_zlib() {
+        // Deterministic incompressible payload, so zopfli cannot shrink it.
+        let mut raw = vec![0u8; 8192];
+        let mut state = 0x1234_5678u32;
+        for b in &mut raw {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *b = state as u8;
+        }
+        let mut encoder = ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&raw).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert!(zopfli_compress_zlib(&raw, 1).is_none());
+
+        // Force lopdf's decompress() to reject the stream (invalid TIFF
+        // predictor depth) while our flate2 fallback still decodes it, leaving
+        // /Filter in place when zopfli declines to recompress.
+        let mut doc = Document::new();
+        let mut catalog = lopdf::Dictionary::new();
+        catalog.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
+        doc.objects.insert((1, 0), lopdf::Object::Dictionary(catalog));
+        doc.trailer.set("Root", lopdf::Object::Reference((1, 0)));
+        let mut parms = lopdf::Dictionary::new();
+        parms.set("Predictor", 2i64);
+        parms.set("BitsPerComponent", 3i64);
+        let mut stream_dict = lopdf::Dictionary::new();
+        stream_dict.set("Filter", lopdf::Object::Name(b"FlateDecode".to_vec()));
+        stream_dict.set("DecodeParms", lopdf::Object::Dictionary(parms));
+        let stream = lopdf::Stream::new(stream_dict, compressed.clone());
+        doc.objects.insert((2, 0), lopdf::Object::Stream(stream));
+        // Saving an xref stream allocates max_id + 1; keep it clear of objects 1/2.
+        doc.max_id = 2;
+        let mut input = Vec::new();
+        doc.save_to(&mut Cursor::new(&mut input)).unwrap();
+
+        let output = compress_pdf_impl(&input, 1).unwrap();
+        let out_doc = Document::load_from(Cursor::new(&output)).unwrap();
+        let out_stream = out_doc.get_object((2, 0)).unwrap().as_stream().unwrap();
+        assert_eq!(
+            out_stream.dict.get(b"Filter").unwrap().as_name().unwrap(),
+            b"FlateDecode"
+        );
+        assert_eq!(
+            out_stream.content, compressed,
+            "non-shrinkable stream must keep its original compressed bytes"
+        );
+        let decoded = flate2_decompress_zlib(&out_stream.content)
+            .expect("output stream must remain valid zlib");
+        assert_eq!(decoded, raw);
     }
 }
