@@ -210,10 +210,10 @@ fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn s
                     .dict
                     .set("Filter", lopdf::Object::Name(b"FlateDecode".to_vec()));
             }
-            // Otherwise leave the stream untouched. In particular, a stream
-            // that still carries /Filter /FlateDecode must keep its original
-            // compressed bytes: replacing them with raw bytes while leaving
-            // the Filter in place would corrupt the stream.
+            // Otherwise leave the stream in its current post-decompress state.
+            // In particular, a stream that still carries /Filter /FlateDecode
+            // must keep its original compressed bytes: replacing them with raw
+            // bytes while leaving the Filter in place would corrupt the stream.
         }
     }
 

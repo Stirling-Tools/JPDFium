@@ -217,13 +217,14 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Fixed
 
-- `compress_pdf_impl` leaves streams untouched when `zopfli_compress_zlib`
-  returns `None`, instead of replacing compressed bytes with raw bytes while
-  keeping `/Filter /FlateDecode`. `jpdfium_rust_svg_to_rgba` allocates with
-  `libc::calloc` instead of eager `malloc` plus zero-fill, `encode_cmyk_jpeg`
-  drops failed scratch buffers over 4 MiB, `ShapeSession` and `SHAPE_BUFFER`
-  share oversized-buffer release, and `jpdfium_rust_text_shape` transfers the
-  owned JSON string directly on Unix after rejecting interior NUL bytes.
+- `compress_pdf_impl` leaves each stream in its current post-decompress state
+  when `zopfli_compress_zlib` returns `None`, instead of replacing compressed
+  bytes with raw bytes while keeping `/Filter /FlateDecode`.
+  `jpdfium_rust_svg_to_rgba` allocates with `libc::calloc` instead of eager
+  `malloc` plus zero-fill, `encode_cmyk_jpeg` drops failed scratch buffers over
+  4 MiB, `ShapeSession` and `SHAPE_BUFFER` share oversized-buffer release, and
+  `jpdfium_rust_text_shape` transfers the owned JSON string directly on Unix
+  after rejecting interior NUL bytes.
 
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
