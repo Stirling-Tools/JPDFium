@@ -130,6 +130,16 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- Native fallback and helper paths avoid extra work and copies:
+  `ConvertImageToCmykJpeg` checks its pixel ceiling before rendering for
+  transparency, OpenJPEG validation caps stream buffering at 64 KiB, orders
+  JP2/J2K decoding from stream magic, validates dimensions before `opj_decode`,
+  and hoists plane pointers, `progressive_continue` erases cancelled state
+  under its initial lock, `embedJpeg` reuses thread-local TurboJPEG state and
+  scratch buffers up to 4 MiB, `jpdfium_doc_save_bytes` reserves 4 KiB up
+  front, and `jpdfium_import_n_pages_to_one` writes into a single
+  `realloc`-backed buffer transferred directly to the caller.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,

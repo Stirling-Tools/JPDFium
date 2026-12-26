@@ -533,24 +533,24 @@ int32_t jpdfium_render_page_progressive_continue(void* fpdf_page,
 
     // noexcept boundary: map operations may throw on allocation failure.
     ProgressiveState state;
+    bool cancelled = false;
     try {
         std::lock_guard<std::mutex> lock(g_progLock);
         auto it = g_progMap.find(fpdf_page);
         if (it == g_progMap.end()) return JPDFIUM_ERR_NOT_FOUND;
         state = it->second;
+        // Cancellation is terminal: erase under the same lock instead of
+        // reacquiring it below.
+        if (isCancelRequested(cancel_flag)) {
+            g_progMap.erase(it);
+            cancelled = true;
+        }
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
     // Cancellation is terminal: tear down the render so callers looping on
     // TO_BE_CONTINUED always terminate instead of spinning forever.
-    if (isCancelRequested(cancel_flag)) {
-        try {
-            std::lock_guard<std::mutex> lock(g_progLock);
-            g_progMap.erase(fpdf_page);
-            // NOLINTNEXTLINE(bugprone-empty-catch)
-        } catch (...) {
-            // Map erase cannot usefully fail here; teardown continues below.
-        }
+    if (cancelled) {
         FPDF_PAGE page = static_cast<FPDF_PAGE>(fpdf_page);
         FPDF_RenderPage_Close(page);
         if (state.bmp) FPDFBitmap_Destroy(state.bmp);
@@ -657,16 +657,6 @@ int flattenJpegQuality() {
     return quality;
 }
 
-// FPDF_FILEACCESS reader over an in-memory JPEG buffer.
-int jpegGetBlock(void* param, unsigned long position, unsigned char* buffer, unsigned long size) {
-    const auto* jpeg = static_cast<const std::vector<unsigned char>*>(param);
-    if (position + size > jpeg->size()) {
-        return 0;
-    }
-    memcpy(buffer, jpeg->data() + position, size);
-    return 1;
-}
-
 // Encodes the rendered BGRx frame as a baseline JPEG and embeds it as a
 // DCTDecode stream instead of 6 MiB of raw pixels.
 bool embedJpeg(FPDF_PAGEOBJECT imageObject, FPDF_BITMAP bmp, int quality) {
@@ -678,25 +668,67 @@ bool embedJpeg(FPDF_PAGEOBJECT imageObject, FPDF_BITMAP bmp, int quality) {
         return false;
     }
 
-    tjhandle tj = tjInitCompress();
-    if (!tj) {
+    struct TjHandle {
+        tjhandle handle = nullptr;
+        TjHandle() : handle(tjInitCompress()) {}
+        TjHandle(const TjHandle&) = delete;
+        TjHandle& operator=(const TjHandle&) = delete;
+        ~TjHandle() {
+            if (handle) tjDestroy(handle);
+        }
+    };
+    struct Scratch {
+        std::unique_ptr<unsigned char[]> data;
+        size_t capacity = 0;
+    };
+    struct JpegView {
+        const unsigned char* data = nullptr;
+        unsigned long size = 0;
+        static int GetBlock(void* param, unsigned long position, unsigned char* buffer,
+                            unsigned long size) {
+            const auto* view = static_cast<const JpegView*>(param);
+            if (position > view->size || size > view->size - position) return 0;
+            if (size) memcpy(buffer, view->data + position, size);
+            return 1;
+        }
+    };
+
+    static thread_local TjHandle tj;
+    static thread_local Scratch scratch;
+    if (!tj.handle) {
         return false;
     }
-    std::vector<unsigned char> jpeg(static_cast<size_t>(tjBufSize(width, height, TJSAMP_420)));
-    unsigned char* out = jpeg.data();
-    unsigned long outSize = static_cast<unsigned long>(jpeg.size());
-    const int rc = tjCompress2(tj, pixels, width, stride, height, TJPF_BGRX, &out, &outSize,
-                               TJSAMP_420, quality, TJFLAG_FASTDCT);
-    tjDestroy(tj);
+
+    const unsigned long needed = tjBufSize(width, height, TJSAMP_420);
+    if (needed == 0 || needed == static_cast<unsigned long>(-1)) {
+        return false;
+    }
+    constexpr size_t kRetainScratchBytes = 4u * 1024 * 1024;
+    std::unique_ptr<unsigned char[]> transient;
+    unsigned char* out = nullptr;
+    if (needed <= kRetainScratchBytes) {
+        if (!scratch.data || scratch.capacity < needed) {
+            scratch.data = std::make_unique_for_overwrite<unsigned char[]>(needed);
+            scratch.capacity = needed;
+        }
+        out = scratch.data.get();
+    } else {
+        // Oversized frames are encoded without retaining their scratch buffer.
+        transient = std::make_unique_for_overwrite<unsigned char[]>(needed);
+        out = transient.get();
+    }
+    unsigned long outSize = needed;
+    const int rc = tjCompress2(tj.handle, pixels, width, stride, height, TJPF_BGRX, &out, &outSize,
+                               TJSAMP_420, quality, TJFLAG_FASTDCT | TJFLAG_NOREALLOC);
     if (rc != 0 || outSize == 0) {
         return false;
     }
-    jpeg.resize(outSize);
 
+    JpegView view{out, outSize};
     FPDF_FILEACCESS access = {};
-    access.m_FileLen = static_cast<unsigned long>(jpeg.size());
-    access.m_GetBlock = jpegGetBlock;
-    access.m_Param = &jpeg;
+    access.m_FileLen = outSize;
+    access.m_GetBlock = JpegView::GetBlock;
+    access.m_Param = &view;
     return FPDFImageObj_LoadJpegFileInline(nullptr, 0, imageObject, &access) != 0;
 }
 #endif  // JPDFIUM_HAS_TURBOJPEG

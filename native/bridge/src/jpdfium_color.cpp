@@ -363,6 +363,11 @@ int32_t ConvertImageToCmykJpeg(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJEC
     // Over the encoder's per-dimension limit: skipping avoids a huge allocation
     // that the JPEG encoder would reject only after the buffer is filled.
     if (meta.width > 65535u || meta.height > 65535u) return -2;
+    // Reject oversized images before the transparency probe renders the full
+    // bitmap: the check is cheap and the render would only be discarded.
+    const int64_t pixels = static_cast<int64_t>(meta.width) * static_cast<int64_t>(meta.height);
+    constexpr int64_t kMaxImagePixels = 64LL * 1024 * 1024;
+    if (pixels <= 0 || pixels > kMaxImagePixels || pixels > (INT64_MAX / 4)) return -2;
 
 #ifdef JPDFIUM_HAVE_CMYK_API
     // Only render when a mask is present; an opaque SMask is safe to drop.
@@ -373,9 +378,6 @@ int32_t ConvertImageToCmykJpeg(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJEC
     if (ImageHasTransparency(doc, page, obj)) return -2;
 #endif
 
-    const int64_t pixels = static_cast<int64_t>(meta.width) * static_cast<int64_t>(meta.height);
-    constexpr int64_t kMaxImagePixels = 64LL * 1024 * 1024;
-    if (pixels <= 0 || pixels > kMaxImagePixels || pixels > (INT64_MAX / 4)) return -2;
     const size_t sample_len = static_cast<size_t>(pixels) * static_cast<size_t>(components);
     std::unique_ptr<uint8_t[]> local_samples;
     uint8_t* samples;
