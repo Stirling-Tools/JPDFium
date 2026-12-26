@@ -5,10 +5,12 @@ import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.ThumbnailBindings;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.ByteOrder;
 import java.util.Optional;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
@@ -90,8 +92,9 @@ public final class PdfThumbnails {
 
             if (w <= 0 || h <= 0 || buf.equals(MemorySegment.NULL)) return Optional.empty();
 
-            // Copy raw buffer into a Java byte array to avoid MemorySegment bounds issues
-            byte[] raw = buf.reinterpret((long) stride * h).toArray(ValueLayout.JAVA_BYTE);
+            MemorySegment pixels = buf.reinterpret((long) stride * h);
+            long limit = pixels.byteSize();
+            var pixelLayout = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
             int bpp = switch (fmt) {
                 case FMT_GRAY -> 1;
@@ -100,40 +103,27 @@ public final class PdfThumbnails {
             };
 
             BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+            int[] dst = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
                     int off = y * stride + x * bpp;
-                    if (off + bpp - 1 >= raw.length) continue;
-                    int r;
-                    int g;
-                    int b;
-                    int a;
-                    switch (fmt) {
-                        case FMT_GRAY -> {
-                            r = g = b = raw[off] & 0xFF;
-                            a = 255;
-                        }
-                        case FMT_BGR -> {
-                            b = raw[off] & 0xFF;
-                            g = raw[off + 1] & 0xFF;
-                            r = raw[off + 2] & 0xFF;
-                            a = 255;
-                        }
-                        case FMT_BGRA -> {
-                            b = raw[off] & 0xFF;
-                            g = raw[off + 1] & 0xFF;
-                            r = raw[off + 2] & 0xFF;
-                            a = raw[off + 3] & 0xFF;
-                        }
-                        default -> {
-                            // BGRx: ignore the padding byte.
-                            b = raw[off] & 0xFF;
-                            g = raw[off + 1] & 0xFF;
-                            r = raw[off + 2] & 0xFF;
-                            a = 255;
-                        }
+                    if ((long) off + bpp - 1 >= limit) continue;
+                    int argb;
+                    if (fmt == FMT_GRAY) {
+                        int gray = pixels.get(ValueLayout.JAVA_BYTE, off) & 0xFF;
+                        argb = 0xFF000000 | (gray << 16) | (gray << 8) | gray;
+                    } else if (fmt == FMT_BGR) {
+                        int b = pixels.get(ValueLayout.JAVA_BYTE, off) & 0xFF;
+                        int g = pixels.get(ValueLayout.JAVA_BYTE, off + 1) & 0xFF;
+                        int r = pixels.get(ValueLayout.JAVA_BYTE, off + 2) & 0xFF;
+                        argb = 0xFF000000 | (r << 16) | (g << 8) | b;
+                    } else {
+                        // BGRA bytes are A,R,G,B in little-endian int order (already ARGB);
+                        // BGRx ignores the padding byte and is always opaque.
+                        int px = pixels.get(pixelLayout, off);
+                        argb = fmt == FMT_BGRA ? px : (px & 0x00FFFFFF) | 0xFF000000;
                     }
-                    img.setRGB(x, y, (a << 24) | (r << 16) | (g << 8) | b);
+                    dst[y * w + x] = argb;
                 }
             }
             return Optional.of(img);
