@@ -67,9 +67,58 @@ public final class ImageObjBindings {
             "FPDFImageObj_GetImageDataDecoded",
             FunctionDescriptor.of(NativeLayouts.C_ULONG, ADDRESS, ADDRESS, NativeLayouts.C_ULONG));
 
+    private static final MethodHandle FPDFImageObj_GetImageFilterNative = downcallOptional(
+            "FPDFImageObj_GetImageFilter",
+            FunctionDescriptor.of(NativeLayouts.C_ULONG, ADDRESS, JAVA_INT, ADDRESS, NativeLayouts.C_ULONG));
+
     /** Raw (encoded) data length using the native {@code unsigned long} width. */
     public static long imageDataRawLength(MemorySegment image) {
         return querySize(FPDFImageObj_GetImageDataRawNative, image);
+    }
+
+    /** Copies raw (encoded) image bytes using the native {@code unsigned long} width. */
+    public static long imageDataRaw(MemorySegment image, MemorySegment buffer, long buflen) {
+        if (FPDFImageObj_GetImageDataRawNative == null
+                || image == null
+                || image.equals(MemorySegment.NULL)
+                || buflen < 0) {
+            return -1;
+        }
+        try {
+            if (NativeLayouts.C_ULONG_IS_64_BIT) {
+                return (long) FPDFImageObj_GetImageDataRawNative.invokeExact(image, buffer, buflen);
+            }
+            if (buflen > 0xFFFF_FFFFL) return -1;
+            return Integer.toUnsignedLong(
+                    (int) FPDFImageObj_GetImageDataRawNative.invokeExact(image, buffer, (int) buflen));
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return -1;
+        }
+    }
+
+    /** Queries or copies a filter name using the native {@code unsigned long} width. */
+    public static long imageFilter(
+            MemorySegment image, int index, MemorySegment buffer, long buflen) {
+        if (FPDFImageObj_GetImageFilterNative == null
+                || image == null
+                || image.equals(MemorySegment.NULL)
+                || buflen < 0) {
+            return -1;
+        }
+        try {
+            if (NativeLayouts.C_ULONG_IS_64_BIT) {
+                return (long) FPDFImageObj_GetImageFilterNative.invokeExact(
+                        image, index, buffer, buflen);
+            }
+            if (buflen > 0xFFFF_FFFFL) return -1;
+            return Integer.toUnsignedLong(
+                    (int) FPDFImageObj_GetImageFilterNative.invokeExact(
+                            image, index, buffer, (int) buflen));
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return -1;
+        }
     }
 
     /** Decoded data length using the native {@code unsigned long} width. */

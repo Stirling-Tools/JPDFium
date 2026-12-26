@@ -38,6 +38,28 @@ class PdfResourceDedupJpxBoundsTest {
         assertTrue(check(jp2WithTwo));
     }
 
+    @Test
+    void rejectsJp2WithCodestreamPast128BoxesAndExcessComponents() {
+        byte[] small = minimalJ2k(16, 16);
+        assertTrue(check(wrapWithFillerBoxesThenTwoCodestreams(128, small, small)));
+        assertTrue(check(minimalJ2kWithComponents(16, 16, 17)));
+    }
+
+    @Test
+    void validatesDctDecodeDimensionsBeforeDecode() {
+        assertFalse(checkDct(minimalJpeg(16, 16)));
+        assertTrue(checkDct(minimalJpeg(10_000, 10_000)));
+        assertTrue(checkDct(new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9}));
+    }
+
+    private static boolean checkDct(byte[] data) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment seg = arena.allocate(data.length);
+            seg.copyFrom(MemorySegment.ofArray(data));
+            return PdfResourceDedup.dctExceedsBitmapBudget(seg, data.length, MAX_PIXELS);
+        }
+    }
+
     private static boolean check(byte[] data) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = arena.allocate(data.length);
@@ -94,6 +116,65 @@ class PdfResourceDedupJpxBoundsTest {
         buf.putInt(boxB);
         buf.putInt(0x6A703263);
         buf.put(b);
+        return buf.array();
+    }
+
+    private static byte[] wrapWithFillerBoxesThenTwoCodestreams(int fillers, byte[] a, byte[] b) {
+        int fillerLen = 8;
+        int total = 12 + fillers * fillerLen + (8 + a.length) + (8 + b.length);
+        ByteBuffer buf = ByteBuffer.allocate(total).order(ByteOrder.BIG_ENDIAN);
+        buf.putInt(12);
+        buf.putInt(0x6A502020);
+        buf.putInt(0x0D0A870A);
+        for (int i = 0; i < fillers; i++) {
+            buf.putInt(fillerLen);
+            buf.putInt(0x66726565); // "free"
+        }
+        buf.putInt(8 + a.length);
+        buf.putInt(0x6A703263);
+        buf.put(a);
+        buf.putInt(8 + b.length);
+        buf.putInt(0x6A703263);
+        buf.put(b);
+        return buf.array();
+    }
+
+    private static byte[] minimalJ2kWithComponents(int width, int height, int comps) {
+        int lsiz = 38 + 3 * comps;
+        ByteBuffer buf = ByteBuffer.allocate(6 + lsiz).order(ByteOrder.BIG_ENDIAN);
+        buf.putShort((short) 0xFF4F);
+        buf.putShort((short) 0xFF51);
+        buf.putShort((short) lsiz);
+        buf.putShort((short) 0);
+        buf.putInt(width);
+        buf.putInt(height);
+        buf.putInt(0);
+        buf.putInt(0);
+        buf.putInt(width);
+        buf.putInt(height);
+        buf.putInt(0);
+        buf.putInt(0);
+        buf.putShort((short) comps);
+        for (int c = 0; c < comps; c++) {
+            buf.put((byte) 7);
+            buf.put((byte) 1);
+            buf.put((byte) 1);
+        }
+        buf.putShort((short) 0xFFD9);
+        return buf.array();
+    }
+
+    private static byte[] minimalJpeg(int width, int height) {
+        ByteBuffer buf = ByteBuffer.allocate(17).order(ByteOrder.BIG_ENDIAN);
+        buf.putShort((short) 0xFFD8); // SOI
+        buf.putShort((short) 0xFFC0); // SOF0
+        buf.putShort((short) 11); // length (8 + 3*1)
+        buf.put((byte) 8); // precision
+        buf.putShort((short) height);
+        buf.putShort((short) width);
+        buf.put((byte) 1); // components
+        buf.put((byte) 1).put((byte) 0x11).put((byte) 0);
+        buf.putShort((short) 0xFFD9); // EOI
         return buf.array();
     }
 }

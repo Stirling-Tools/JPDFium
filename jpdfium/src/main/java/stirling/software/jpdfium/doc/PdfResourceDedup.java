@@ -235,25 +235,27 @@ public final class PdfResourceDedup {
                 return unhashed;
             }
             boolean hasJpx = false;
+            boolean hasDct = false;
             for (String filter : filters) {
                 if ("JPXDecode".equals(filter)) {
                     hasJpx = true;
-                    break;
+                } else if ("DCTDecode".equals(filter) || "DCT".equals(filter)) {
+                    hasDct = true;
                 }
             }
 
-            // Read raw bytes and validate JPX codestream dimensions BEFORE
+            // Read raw bytes and validate JPX/DCT codestream dimensions BEFORE
             // calling FPDFImageObj_GetImageMetadata (which invokes
             // StartLoadDIBBase and decodes the image in PDFium).
             MemorySegment rawBuf = arena.allocate(rawLen);
-            long copied =
-                    (long)
-                            ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(
-                                    imgObj, rawBuf, rawLen);
+            long copied = ImageObjBindings.imageDataRaw(imgObj, rawBuf, rawLen);
             if (copied != rawLen) {
                 return unhashed;
             }
             if (hasJpx && jpxExceedsBitmapBudget(rawBuf, rawLen, MAX_BITMAP_BYTES / 4)) {
+                return unhashed;
+            }
+            if (hasDct && dctExceedsBitmapBudget(rawBuf, rawLen, MAX_BITMAP_BYTES / 4)) {
                 return unhashed;
             }
 
@@ -320,18 +322,12 @@ public final class PdfResourceDedup {
         String[] filters = new String[filterCount];
         for (int i = 0; i < filterCount; i++) {
             try {
-                long needed =
-                        (long)
-                                ImageObjBindings.FPDFImageObj_GetImageFilter.invokeExact(
-                                        imgObj, i, MemorySegment.NULL, 0L);
+                long needed = ImageObjBindings.imageFilter(imgObj, i, MemorySegment.NULL, 0L);
                 if (needed <= 0 || needed > 1024) {
                     return null;
                 }
                 MemorySegment buf = arena.allocate(needed);
-                long written =
-                        (long)
-                                ImageObjBindings.FPDFImageObj_GetImageFilter.invokeExact(
-                                        imgObj, i, buf, needed);
+                long written = ImageObjBindings.imageFilter(imgObj, i, buf, needed);
                 if (written <= 0 || written > needed) {
                     return null;
                 }
@@ -385,7 +381,8 @@ public final class PdfResourceDedup {
                 }
                 pos += boxLen;
             }
-            if (!found) {
+            if (pos < rawLen || !found) {
+                // Reject unvisited boxes past the 128-box limit as well as missing jp2c.
                 return true;
             }
         }
@@ -406,20 +403,88 @@ public final class PdfResourceDedup {
         long xosiz = u32be(rawBuf, csStart + 16);
         long yosiz = u32be(rawBuf, csStart + 20);
         int csiz = u16be(rawBuf, csStart + 40);
-        if (csiz <= 0 || lsiz != 38 + 3 * csiz || xsiz <= xosiz || ysiz <= yosiz) {
+        if (csiz <= 0 || csiz > 16 || lsiz != 38 + 3 * csiz || xsiz <= xosiz || ysiz <= yosiz) {
             return true;
         }
+        long refW = xsiz - xosiz;
+        long refH = ysiz - yosiz;
+        if (refW > maxPixels || refH > maxPixels || refW > maxPixels / refH) {
+            return true;
+        }
+        long totalCompBytes = 0;
         for (int c = 0; c < csiz; c++) {
             long off = csStart + 42 + 3L * c;
+            int ssiz = rawBuf.get(ValueLayout.JAVA_BYTE, off) & 0xFF;
+            int precision = (ssiz & 0x7F) + 1;
+            int bytesPerSample = (precision + 7) / 8;
             int xrsiz = rawBuf.get(ValueLayout.JAVA_BYTE, off + 1) & 0xFF;
             int yrsiz = rawBuf.get(ValueLayout.JAVA_BYTE, off + 2) & 0xFF;
             if (xrsiz == 0 || yrsiz == 0) {
                 return true;
             }
+            long cw = (refW + xrsiz - 1) / xrsiz;
+            long ch = (refH + yrsiz - 1) / yrsiz;
+            if (cw > MAX_BITMAP_BYTES / bytesPerSample
+                    || ch > MAX_BITMAP_BYTES / (cw * bytesPerSample)) {
+                return true;
+            }
+            long cBytes = cw * ch * bytesPerSample;
+            if (cBytes > MAX_BITMAP_BYTES - totalCompBytes) {
+                return true;
+            }
+            totalCompBytes += cBytes;
         }
-        long refW = xsiz - xosiz;
-        long refH = ysiz - yosiz;
-        return refW > maxPixels || refH > maxPixels || refW > maxPixels / refH;
+        return false;
+    }
+
+    /**
+     * Returns true when a DCTDecode (JPEG) stream's SOF dimensions exceed
+     * {@code maxPixels} or cannot be determined safely before PDFium decodes it.
+     */
+    static boolean dctExceedsBitmapBudget(MemorySegment rawBuf, long rawLen, long maxPixels) {
+        if (rawLen < 4 || u16be(rawBuf, 0) != 0xFFD8) {
+            return true;
+        }
+        long pos = 2;
+        for (int markers = 0; markers < 256 && pos < rawLen; markers++) {
+            if ((rawBuf.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) != 0xFF) {
+                return true;
+            }
+            while (pos < rawLen && (rawBuf.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0xFF) {
+                pos++;
+            }
+            if (pos >= rawLen) {
+                return true;
+            }
+            int marker = rawBuf.get(ValueLayout.JAVA_BYTE, pos++) & 0xFF;
+            if (marker == 0xD9 || marker == 0xDA) {
+                return true; // EOI or SOS before SOF
+            }
+            if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+                continue; // standalone markers
+            }
+            if (rawLen - pos < 2) {
+                return true;
+            }
+            int segLen = u16be(rawBuf, pos);
+            if (segLen < 2 || segLen > rawLen - pos) {
+                return true;
+            }
+            boolean isSof = (marker >= 0xC0 && marker <= 0xC3)
+                    || (marker >= 0xC5 && marker <= 0xC7)
+                    || (marker >= 0xC9 && marker <= 0xCB)
+                    || (marker >= 0xCD && marker <= 0xCF);
+            if (isSof) {
+                if (segLen < 7) {
+                    return true;
+                }
+                long h = u16be(rawBuf, pos + 3);
+                long w = u16be(rawBuf, pos + 5);
+                return w <= 0 || h <= 0 || w > maxPixels / h;
+            }
+            pos += segLen;
+        }
+        return true;
     }
 
     private static int u16be(MemorySegment seg, long off) {
