@@ -22,7 +22,7 @@
 // Bound JSON text extraction output. Per-char JSON size varies with font
 // name length, so the loops below check the accumulated size periodically
 // and fail instead of growing the string without limit on hostile inputs.
-constexpr size_t kMaxTextJsonBytes = 256u * 1024u * 1024u;
+constexpr size_t kMaxTextJsonBytes = 256ULL * 1024ULL * 1024ULL;
 // Append JSON scalars without std::ostringstream, which formats through the
 // locale facet and allocates on every value.
 static void appendJsonInt(std::string& out, int value) {
