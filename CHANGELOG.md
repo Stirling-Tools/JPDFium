@@ -130,6 +130,13 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- `JpdfiumCli` split now delegates to `PdfSplit.extractPageRangesToFiles`
+  instead of extracting one range at a time from a live document. `PdfSplit`
+  uses `Collections.binarySearch` for bookmark filtering, reuses known page
+  counts, and avoids retrying failed native extracts. `PdfMerge` skips
+  redundant qpdf retries and doomed bytes fallbacks, and `PdfPipeline` avoids
+  double chunk writes and re-serialization in parallel modes.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,

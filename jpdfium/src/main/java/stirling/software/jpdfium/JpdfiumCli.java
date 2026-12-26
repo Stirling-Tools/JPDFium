@@ -25,6 +25,7 @@ import stirling.software.jpdfium.doc.RepairResult;
 import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.model.RenderResult;
+import stirling.software.jpdfium.model.StorageOptions;
 import stirling.software.jpdfium.panama.NativeLoader;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.Pcre2Lib;
@@ -651,18 +652,18 @@ public final class JpdfiumCli {
             throw new UsageError("--pages-per must be >= 1");
         }
         Files.createDirectories(outDir);
-        int parts;
+        List<int[]> ranges;
         try (PdfDocument doc = PdfDocument.open(in)) {
-            List<int[]> ranges = PdfSplit.SplitStrategy.everyNPages(per).computeRanges(doc);
-            parts = ranges.size();
-            for (int i = 0; i < ranges.size(); i++) {
-                int[] range = ranges.get(i);
-                try (PdfDocument part = PdfSplit.extractPageRange(doc, range[0], range[1])) {
-                    Path partPath = outDir.resolve(String.format("part-%03d.pdf", i + 1));
-                    part.save(partPath);
-                }
-            }
+            ranges = PdfSplit.SplitStrategy.everyNPages(per).computeRanges(doc);
         }
+        List<Path> outputs = new ArrayList<>(ranges.size());
+        for (int i = 0; i < ranges.size(); i++) {
+            outputs.add(outDir.resolve(String.format("part-%03d.pdf", i + 1)));
+        }
+        if (!ranges.isEmpty()) {
+            PdfSplit.extractPageRangesToFiles(in, ranges, outputs, StorageOptions.defaults());
+        }
+        int parts = ranges.size();
         if (!a.has("quiet")) {
             System.out.println("split " + in + " into " + parts + " parts in " + outDir);
         }
