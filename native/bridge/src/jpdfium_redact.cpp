@@ -410,10 +410,9 @@ static bool resolveIncompleteRedaction(PageWrapper* pw) {
     if (!pw->core) return true;
     auto it = pw->core->incompleteRedactPages.find(pw->pageIndex);
     if (it == pw->core->incompleteRedactPages.end()) return true;
-    FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+    UniqueTextPage audit(FPDFText_LoadPage(pw->page));
     if (!audit) return false;
-    bool survivors = textLeftIn(audit, it->second);
-    FPDFText_ClosePage(audit);
+    bool survivors = textLeftIn(audit.get(), it->second);
     if (survivors) return false;
     pw->core->incompleteRedactPages.erase(it);
     return true;
@@ -438,10 +437,10 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         // text page cannot be built there is no way to verify what survived:
         // a geometric bbox fallback for text is the banned degrade path, so
         // this is a loud unverifiable error instead.
-        FPDF_TEXTPAGE tp = FPDFText_LoadPage(pw->page);
+        UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
 
-        int charCount = FPDFText_CountChars(tp);
+        int charCount = FPDFText_CountChars(tp.get());
 
         // One match per region: its bbox IS the region rect (so the
         // painted cover matches the requested area exactly), plus
@@ -453,7 +452,7 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         tm.bboxT = y + h;
         for (int ci = 0; ci < charCount; ++ci) {
             double l, r, b, t;
-            if (!FPDFText_GetCharBox(tp, ci, &l, &r, &b, &t)) continue;
+            if (!FPDFText_GetCharBox(tp.get(), ci, &l, &r, &b, &t)) continue;
             if (charInRect(l, b, r, t, x, y, x + w, y + h)) {
                 tm.charIndices.push_back(ci);
             }
@@ -464,9 +463,9 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         std::vector<FPDF_PAGEOBJECT> paintedCovers;
         bool refusedUnmodified = false;
         int32_t rc =
-            objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, pw->pageIndex,
+            objectFissionRedact(pw->doc, pw->page, tp.get(), matches, argb, pw->core, pw->pageIndex,
                                 &paintedCovers, nullptr, false, &refusedUnmodified);
-        FPDFText_ClosePage(tp);
+        tp.reset();
         if (rc != JPDFIUM_OK) {
             // objectFissionRedact mutates the page before it audits, so a
             // half-finished region redaction has already destroyed content. A
@@ -480,7 +479,7 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         // Audit 1 (text): reload the text page and confirm no glyph box
         // still intersects the redaction region. An audit that cannot even
         // run is a loud unverifiable error - never a silent pass.
-        FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+        UniqueTextPage audit(FPDFText_LoadPage(pw->page));
         if (!audit) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
         std::vector<FS_RECTF> regions;
         FS_RECTF r;
@@ -491,16 +490,15 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         regions.push_back(r);
 
         bool remaining = false;
-        int n = FPDFText_CountChars(audit);
+        int n = FPDFText_CountChars(audit.get());
         for (int ci = 0; ci < n; ++ci) {
             double l, r2, b, t;
-            if (!FPDFText_GetCharBox(audit, ci, &l, &r2, &b, &t)) continue;
+            if (!FPDFText_GetCharBox(audit.get(), ci, &l, &r2, &b, &t)) continue;
             if (charInRect(l, b, r2, t, x, y, x + w, y + h)) {
                 remaining = true;
                 break;
             }
         }
-        FPDFText_ClosePage(audit);
         if (remaining) {
             // The fission engine already removed content in this region while
             // glyphs that must be gone are still extractable, so record the page
@@ -539,16 +537,16 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
     try {
         if (!pageAllowsGenerateContent(pw)) return JPDFIUM_ERR_NATIVE;
         ScopedCoverPage coverPage(pw->page);
-        FPDF_TEXTPAGE tp = FPDFText_LoadPage(pw->page);
+        UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
 
-        int count = FPDFText_CountChars(tp);
+        int count = FPDFText_CountChars(tp.get());
 
         // Build the search buffer: NFKC-normalized text (ligature and
         // compatibility characters decomposed) with an index map back to the
         // original character indices.
         std::vector<int> idxMap;
-        std::u32string wtext = buildNormalizedText(tp, count, idxMap);
+        std::u32string wtext = buildNormalizedText(tp.get(), count, idxMap);
 
         // Compile the pattern (PCRE2 UTF/UCP, JIT, hardened limits).
         // Sanitize-stage bookkeeping: metadata/outlines/form values containing
@@ -558,12 +556,10 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         Pcre2Pattern pc;
         std::string compileErr;
         if (!pattern || !compilePcre2(utf8_to_u32(pattern), false, pc, compileErr)) {
-            FPDFText_ClosePage(tp);
             return JPDFIUM_ERR_INVALID;
         }
 #else
         if (!pattern) {
-            FPDFText_ClosePage(tp);
             return JPDFIUM_ERR_INVALID;
         }
 #endif
@@ -571,13 +567,12 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         // Collect matches with character-level indices
         std::vector<TextMatch> matches;
 #ifdef JPDFIUM_HAS_PCRE2
-        collectPcre2Matches(tp, wtext, idxMap, pc, 0.0f, matches);
+        collectPcre2Matches(tp.get(), wtext, idxMap, pc, 0.0f, matches);
 #else
         (void)wtext;
 #endif
 
         if (matches.empty()) {
-            FPDFText_ClosePage(tp);
             return JPDFIUM_OK;
         }
 
@@ -586,22 +581,22 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         std::vector<uint32_t> unicodeSeq;
         unicodeSeq.reserve(static_cast<size_t>(count));
         for (int i = 0; i < count; ++i) {
-            unicodeSeq.push_back(FPDFText_GetUnicode(tp, i));
+            unicodeSeq.push_back(FPDFText_GetUnicode(tp.get(), i));
         }
-        alignMatchesToGraphemes(tp, unicodeSeq, matches);
+        alignMatchesToGraphemes(tp.get(), unicodeSeq, matches);
 #ifdef JPDFIUM_HAS_HARFBUZZ
         // Snap every span to shaped-cluster boundaries (ligature safety):
         // a cut inside a shaped cluster would leave the survivor
         // unrenderable, so the span grows to the whole cluster.
-        alignMatchesToShapedClusters(tp, matches);
+        alignMatchesToShapedClusters(tp.get(), matches);
 #endif
-        orientMatchQuads(tp, matches);
+        orientMatchQuads(tp.get(), matches);
 
         // Expected surviving-text fingerprint (pre-redaction).
         std::vector<char> redactSet(count, 0);
         for (auto& m : matches)
             for (int ci : m.charIndices) redactSet[ci] = 1;
-        std::u32string expectedFp = survivingFingerprint(tp, count, wtext, idxMap, redactSet);
+        std::u32string expectedFp = survivingFingerprint(tp.get(), count, wtext, idxMap, redactSet);
 
         // Best case scenario: Wrap EmbedPDF core engine (EPDFPage_ApplyRedactions)
         // High-fidelity native in-place redaction via EmbedPDF core engine.
@@ -615,7 +610,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
                   });
 
         const CoverAnchors anchors =
-            snapshotCoverAnchors(pw->doc, pw->page, tp, pw->pageIndex, pw->core.get());
+            snapshotCoverAnchors(pw->doc, pw->page, tp.get(), pw->pageIndex, pw->core.get());
         std::vector<FS_RECTF> appliedRects;
         appliedRects.reserve(sortedMatches.size());
         bool epdfOk = true;
@@ -647,7 +642,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         // stand in for the unapplied boxes either: it re-matches whole patterns, and
         // a match split across lines no longer matches once one piece is gone.
         if (!epdfOk && !appliedRects.empty()) {
-            FPDFText_ClosePage(tp);
+            tp.reset();
             // The applied boxes already removed content while the surviving half
             // of the match is still extractable: a full save would ship a
             // half-redacted document, so keep the redacted-save guards (no
@@ -657,8 +652,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
             return JPDFIUM_ERR_REDACT_INCOMPLETE;
         }
         if (epdfOk) {
-            FPDFText_ClosePage(tp);
-            tp = nullptr;
+            tp.reset();
 
             for (const TextMatch& m : sortedMatches)
                 paintCover(pw->page, areaOf(m), argb, anchors, pw->core.get());
@@ -672,10 +666,9 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
             }
         } else {
             // Fallback: Object Fission engine if EPDFPage_ApplyRedactions is unavailable
-            int32_t rc =
-                objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, pw->pageIndex);
-            FPDFText_ClosePage(tp);
-            tp = nullptr;
+            int32_t rc = objectFissionRedact(pw->doc, pw->page, tp.get(), matches, argb, pw->core,
+                                             pw->pageIndex);
+            tp.reset();
             if (rc != JPDFIUM_OK) {
                 // The fission engine mutates the page before it audits, and the
                 // failed EPDF pass may have left its REDACT annotations behind:
@@ -688,19 +681,18 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         // Audit loop: re-extract the page text and verify the pattern no
         // longer matches and the surviving fingerprint is bit-identical.
         // An audit that cannot run is a loud unverifiable error.
-        FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+        UniqueTextPage audit(FPDFText_LoadPage(pw->page));
         if (!audit) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
         std::vector<int> idxMap2;
-        int n2 = FPDFText_CountChars(audit);
-        std::u32string wtext2 = buildNormalizedText(audit, n2, idxMap2);
+        int n2 = FPDFText_CountChars(audit.get());
+        std::u32string wtext2 = buildNormalizedText(audit.get(), n2, idxMap2);
         std::vector<TextMatch> remaining;
         // Padding 0: the audit re-matches the RAW pattern (the pre-redaction
         // padded bboxes were only for cover painting / geometric rules).
 #ifdef JPDFIUM_HAS_PCRE2
-        collectPcre2Matches(audit, wtext2, idxMap2, pc, 0.0f, remaining);
+        collectPcre2Matches(audit.get(), wtext2, idxMap2, pc, 0.0f, remaining);
 #endif
-        std::u32string actualFp = survivingFingerprint(audit, n2, wtext2, idxMap2, {});
-        FPDFText_ClosePage(audit);
+        std::u32string actualFp = survivingFingerprint(audit.get(), n2, wtext2, idxMap2, {});
         if (!remaining.empty() || actualFp != expectedFp) {
             // Content was removed but the audit still finds survivors: the page is
             // half-redacted, so no save may serialize it until a commit resolves it.
@@ -1209,15 +1201,15 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         if (!pageAllowsGenerateContent(pw)) return JPDFIUM_ERR_NATIVE;
         ScratchGuard scratchGuard;
         ScopedCoverPage coverPage(pw->page);
-        FPDF_TEXTPAGE tp = FPDFText_LoadPage(pw->page);
+        UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
 
-        int count = FPDFText_CountChars(tp);
+        int count = FPDFText_CountChars(tp.get());
 
         t_redactScratch.clear();
         std::vector<int>& idxMap = t_redactScratch.idxMap;
         std::u32string& wtext = t_redactScratch.wtext;
-        buildNormalizedText(tp, count, idxMap, wtext);
+        buildNormalizedText(tp.get(), count, idxMap, wtext);
 
         std::vector<TextMatch>& matches = t_redactScratch.matches;
 #ifdef JPDFIUM_HAS_PCRE2
@@ -1230,7 +1222,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             if (words[wi] && pw->core) pw->core->addRedactLiteral(words[wi]);
         }
 #ifdef JPDFIUM_HAS_PCRE2
-        scanPagePatterns(pw->core.get(), tp, wtext, idxMap, words, wordCount, wholeWord != 0,
+        scanPagePatterns(pw->core.get(), tp.get(), wtext, idxMap, words, wordCount, wholeWord != 0,
                          caseSensitive != 0, useRegex != 0, padding, matches, &compiledPatterns,
                          rejectedPatterns, compiledCount);
 #endif
@@ -1238,26 +1230,24 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
 
 #ifdef JPDFIUM_HAS_PCRE2
         if (rejectedPatterns > 0 && compiledCount == 0) {
-            FPDFText_ClosePage(tp);
             return JPDFIUM_ERR_INVALID;
         }
 #endif
 
         if (matches.empty()) {
-            FPDFText_ClosePage(tp);
             return JPDFIUM_OK;
         }
 
         std::vector<uint32_t>& unicodeSeq = t_redactScratch.unicodeSeq;
         unicodeSeq.reserve(static_cast<size_t>(count));
         for (int i = 0; i < count; ++i) {
-            unicodeSeq.push_back(FPDFText_GetUnicode(tp, i));
+            unicodeSeq.push_back(FPDFText_GetUnicode(tp.get(), i));
         }
-        alignMatchesToGraphemes(tp, unicodeSeq, matches);
+        alignMatchesToGraphemes(tp.get(), unicodeSeq, matches);
 #ifdef JPDFIUM_HAS_HARFBUZZ
-        alignMatchesToShapedClusters(tp, matches);
+        alignMatchesToShapedClusters(tp.get(), matches);
 #endif
-        orientMatchQuads(tp, matches);
+        orientMatchQuads(tp.get(), matches);
         std::vector<char>& redactSet = t_redactScratch.redactSet;
         redactSet.assign(count, 0);
         for (auto& m : matches)
@@ -1287,10 +1277,12 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         // tests at kAuditEdgeReach and the baseline on either side of it: a glyph
         // that moves by less than that can never look lost or added.
         std::vector<char>& touched = t_redactScratch.auditTouched;
-        markTouchedByRects(tp, count, auditRects, 2 * kAuditEdgeReach, touched);
-        const std::u32string mustSurvive = survivingFingerprint(tp, count, wtext, idxMap, touched);
-        markTouchedByRects(tp, count, auditRects, 0.0f, touched);
-        const std::u32string maySurvive = survivingFingerprint(tp, count, wtext, idxMap, touched);
+        markTouchedByRects(tp.get(), count, auditRects, 2 * kAuditEdgeReach, touched);
+        const std::u32string mustSurvive =
+            survivingFingerprint(tp.get(), count, wtext, idxMap, touched);
+        markTouchedByRects(tp.get(), count, auditRects, 0.0f, touched);
+        const std::u32string maySurvive =
+            survivingFingerprint(tp.get(), count, wtext, idxMap, touched);
 
         std::vector<TextMatch>& sortedMatches = t_redactScratch.sortedMatches;
         sortedMatches = matches;
@@ -1303,7 +1295,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
                   });
 
         const CoverAnchors anchors =
-            snapshotCoverAnchors(pw->doc, pw->page, tp, pw->pageIndex, pw->core.get());
+            snapshotCoverAnchors(pw->doc, pw->page, tp.get(), pw->pageIndex, pw->core.get());
         std::vector<FS_RECTF>& appliedRects = t_redactScratch.appliedRects;
         appliedRects.reserve(sortedMatches.size());
         bool epdfOk = true;
@@ -1311,7 +1303,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             case BatchApply::Applied:
                 break;
             case BatchApply::Partial:
-                FPDFText_ClosePage(tp);
+                tp.reset();
                 markRedactionIncomplete(pw, sortedMatches);
                 return JPDFIUM_ERR_REDACT_INCOMPLETE;
             case BatchApply::NothingApplied:
@@ -1341,7 +1333,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         // stand in for the unapplied boxes either: it re-matches whole patterns, and
         // a match split across lines no longer matches once one piece is gone.
         if (!epdfOk && !appliedRects.empty()) {
-            FPDFText_ClosePage(tp);
+            tp.reset();
             // The applied boxes already removed content while the surviving half
             // of the match is still extractable: a full save would ship a
             // half-redacted document, so keep the redacted-save guards (no
@@ -1351,8 +1343,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             return JPDFIUM_ERR_REDACT_INCOMPLETE;
         }
         if (epdfOk) {
-            FPDFText_ClosePage(tp);
-            tp = nullptr;
+            tp.reset();
 
             for (const TextMatch& m : sortedMatches)
                 paintCover(pw->page, areaOf(m), argb, anchors, pw->core.get());
@@ -1365,10 +1356,9 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
                 }
             }
         } else {
-            int32_t rc =
-                objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, pw->pageIndex);
-            FPDFText_ClosePage(tp);
-            tp = nullptr;
+            int32_t rc = objectFissionRedact(pw->doc, pw->page, tp.get(), matches, argb, pw->core,
+                                             pw->pageIndex);
+            tp.reset();
             if (rc != JPDFIUM_OK) {
                 // Same contract as jpdfium_redact_pattern: the engine already
                 // mutated the page, so a half-finished redaction is not savable.
@@ -1377,12 +1367,12 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             }
         }
 
-        FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+        UniqueTextPage audit(FPDFText_LoadPage(pw->page));
         if (!audit) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
         std::vector<int>& idxMap2 = t_redactScratch.auditIdxMap;
-        int n2 = FPDFText_CountChars(audit);
+        int n2 = FPDFText_CountChars(audit.get());
         std::u32string& wtext2 = t_redactScratch.auditWtext;
-        buildNormalizedText(audit, n2, idxMap2, wtext2);
+        buildNormalizedText(audit.get(), n2, idxMap2, wtext2);
         // Survivor audit. Two orthogonal checks, each exactly as strong as it
         // can be without false alarms:
         //   1. (below) no redaction pattern still matches the extracted text -
@@ -1391,10 +1381,10 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         //   2. text outside every redaction box is unchanged - catches fission
         //      damage to surviving fragments, which is silent data loss.
         std::vector<char>& touched2 = t_redactScratch.auditTouched2;
-        markTouchedByRects(audit, n2, auditRects, kAuditEdgeReach, touched2);
-        const std::u32string survivors = survivingFingerprint(audit, n2, wtext2, idxMap2, touched2);
+        markTouchedByRects(audit.get(), n2, auditRects, kAuditEdgeReach, touched2);
+        const std::u32string survivors =
+            survivingFingerprint(audit.get(), n2, wtext2, idxMap2, touched2);
         if (!survivorsIntact(mustSurvive, maySurvive, survivors)) {
-            FPDFText_ClosePage(audit);
             // Survivors after a mutation: fail every save until a commit resolves
             // this page (same contract as jpdfium_redact_pattern).
             if (epdfOk) {
@@ -1408,9 +1398,8 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         std::vector<TextMatch>& remaining = t_redactScratch.auditRemaining;
         for (const auto& pc : compiledPatterns) {
             remaining.clear();
-            collectPcre2Matches(audit, wtext2, idxMap2, pc, 0.0f, remaining);
+            collectPcre2Matches(audit.get(), wtext2, idxMap2, pc, 0.0f, remaining);
             if (!remaining.empty()) {
-                FPDFText_ClosePage(audit);
                 if (epdfOk) {
                     markRedactionIncomplete(pw, sortedMatches);
                 } else {
@@ -1420,7 +1409,6 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             }
         }
 #endif
-        FPDFText_ClosePage(audit);
         return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;  // never let exceptions cross the FFI boundary
@@ -1583,20 +1571,20 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
     try {
         ScratchGuard scratchGuard;
         ScopedCoverPage coverPage(pw->page);
-        FPDF_TEXTPAGE tp = FPDFText_LoadPage(pw->page);
+        UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_NATIVE;
 
-        int count = FPDFText_CountChars(tp);
+        int count = FPDFText_CountChars(tp.get());
 
         t_redactScratch.clear();
         std::vector<int>& idxMap = t_redactScratch.idxMap;
         std::u32string& wtext = t_redactScratch.wtext;
-        buildNormalizedText(tp, count, idxMap, wtext);
+        buildNormalizedText(tp.get(), count, idxMap, wtext);
 
         std::vector<uint32_t>& unicodeSeq = t_redactScratch.unicodeSeq;
         unicodeSeq.reserve(static_cast<size_t>(count));
         for (int i = 0; i < count; ++i) {
-            unicodeSeq.push_back(FPDFText_GetUnicode(tp, i));
+            unicodeSeq.push_back(FPDFText_GetUnicode(tp.get(), i));
         }
 
         std::vector<TextMatch>& matches = t_redactScratch.matches;
@@ -1606,18 +1594,18 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
 #ifdef JPDFIUM_HAS_PCRE2
         int rejectedPatterns = 0;
         int compiledCount = 0;
-        scanPagePatterns(pw->core.get(), tp, wtext, idxMap, words, wordCount, wholeWord != 0,
+        scanPagePatterns(pw->core.get(), tp.get(), wtext, idxMap, words, wordCount, wholeWord != 0,
                          caseSensitive != 0, useRegex != 0, padding, matches, nullptr,
                          rejectedPatterns, compiledCount);
 #endif
-        alignMatchesToGraphemes(tp, unicodeSeq, matches);
+        alignMatchesToGraphemes(tp.get(), unicodeSeq, matches);
 #ifdef JPDFIUM_HAS_HARFBUZZ
         // Snap every span to shaped-cluster boundaries (ligature safety):
         // a cut inside a shaped cluster would leave the survivor
         // unrenderable, so the span grows to the whole cluster.
-        alignMatchesToShapedClusters(tp, matches);
+        alignMatchesToShapedClusters(tp.get(), matches);
 #endif
-        orientMatchQuads(tp, matches);
+        orientMatchQuads(tp.get(), matches);
 
         // Create REDACT annotations from matches (zero content mutation)
         unsigned int r = (argb >> 16) & 0xFF;
@@ -1641,7 +1629,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
             createdCount++;
         }
 
-        FPDFText_ClosePage(tp);
+        tp.reset();
 
         // The documented contract of this entry point is the number of REDACT
         // annotations created, and a match wrapped across lines or columns creates
@@ -1727,10 +1715,12 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         }
 
         CoverAnchors anchors;
-        if (FPDF_TEXTPAGE before = FPDFText_LoadPage(pw->page)) {
-            anchors =
-                snapshotCoverAnchors(pw->doc, pw->page, before, pw->pageIndex, pw->core.get());
-            FPDFText_ClosePage(before);
+        {
+            UniqueTextPage before(FPDFText_LoadPage(pw->page));
+            if (before) {
+                anchors = snapshotCoverAnchors(pw->doc, pw->page, before.get(), pw->pageIndex,
+                                               pw->core.get());
+            }
         }
         bool epdfOk = true;
         std::vector<FPDF_ANNOTATION> marks;
@@ -1763,13 +1753,12 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
                                     static_cast<int32_t>(redactRects.size()));
             }
 
-            FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+            UniqueTextPage audit(FPDFText_LoadPage(pw->page));
             if (!audit) {
                 markRedactionIncomplete(pw, redactAreas);
                 return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
             }
-            bool survivors = textLeftIn(audit, redactAreas);
-            FPDFText_ClosePage(audit);
+            bool survivors = textLeftIn(audit.get(), redactAreas);
             if (survivors) {
                 markRedactionIncomplete(pw, redactAreas);
                 return JPDFIUM_ERR_REDACT_INCOMPLETE;
@@ -1786,33 +1775,35 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         }
 
         // Fallback: Object Fission engine if EPDFPage_ApplyRedactions is unavailable
-        FPDF_TEXTPAGE tp = FPDFText_LoadPage(pw->page);
+        UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
 
-        int charCount = FPDFText_CountChars(tp);
+        int charCount = FPDFText_CountChars(tp.get());
         std::vector<TextMatch> matches;
-        for (auto& ar : redactRects) {
+        matches.reserve(redactRects.size());
+        for (const auto& ar : redactRects) {
             TextMatch tm;
             tm.bboxL = ar.left;
             tm.bboxB = ar.bottom;
             tm.bboxR = ar.right;
             tm.bboxT = ar.top;
-
-            for (int ci = 0; ci < charCount; ++ci) {
-                double l, r, b, t;
-                if (!FPDFText_GetCharBox(tp, ci, &l, &r, &b, &t)) continue;
+            matches.push_back(std::move(tm));
+        }
+        for (int ci = 0; ci < charCount; ++ci) {
+            double l, r, b, t;
+            if (!FPDFText_GetCharBox(tp.get(), ci, &l, &r, &b, &t)) continue;
+            for (size_t ri = 0; ri < redactRects.size(); ++ri) {
+                const FS_RECTF& ar = redactRects[ri];
                 if (charInRect(l, b, r, t, ar.left, ar.bottom, ar.right, ar.top)) {
-                    tm.charIndices.push_back(ci);
+                    matches[ri].charIndices.push_back(ci);
                 }
             }
-
-            matches.push_back(std::move(tm));
         }
 
         std::vector<FPDF_PAGEOBJECT> paintedCovers;
-        int32_t rc = objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core,
+        int32_t rc = objectFissionRedact(pw->doc, pw->page, tp.get(), matches, argb, pw->core,
                                          pw->pageIndex, &paintedCovers);
-        FPDFText_ClosePage(tp);
+        tp.reset();
 
         if (rc != JPDFIUM_OK) {
             // The commit removed content before auditing: a half-finished commit
@@ -1821,26 +1812,38 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
             return rc;
         }
 
-        FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+        UniqueTextPage audit(FPDFText_LoadPage(pw->page));
         if (!audit) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
-        int n = FPDFText_CountChars(audit);
-        for (auto& ar : redactRects) {
-            for (int ci = 0; ci < n; ++ci) {
-                double l, r, b, t;
-                if (!FPDFText_GetCharBox(audit, ci, &l, &r, &b, &t)) continue;
+        int n = FPDFText_CountChars(audit.get());
+        int failedRect = -1;
+        int failedCi = -1;
+        double failedL = 0, failedR = 0;
+        for (int ci = 0; ci < n; ++ci) {
+            double l, r, b, t;
+            if (!FPDFText_GetCharBox(audit.get(), ci, &l, &r, &b, &t)) continue;
+            for (int ri = 0; ri < static_cast<int>(redactRects.size()); ++ri) {
+                const FS_RECTF& ar = redactRects[static_cast<size_t>(ri)];
                 if (charInRect(l, b, r, t, ar.left, ar.bottom, ar.right, ar.top)) {
-                    fprintf(stderr,
-                            "FALLBACK AUDIT FAILED on char ci=%d cx=%.3f in rect [%.3f, %.3f, "
-                            "%.3f, %.3f]\n",
-                            ci, (l + r) / 2.0, ar.left, ar.bottom, ar.right, ar.top);
-                    fflush(stderr);
-                    FPDFText_ClosePage(audit);
-                    markRedactionIncomplete(pw, redactRects);
-                    return JPDFIUM_ERR_REDACT_INCOMPLETE;
+                    if (failedRect < 0 || ri < failedRect) {
+                        failedRect = ri;
+                        failedCi = ci;
+                        failedL = l;
+                        failedR = r;
+                    }
+                    break;
                 }
             }
         }
-        FPDFText_ClosePage(audit);
+        if (failedRect >= 0) {
+            const FS_RECTF& ar = redactRects[static_cast<size_t>(failedRect)];
+            fprintf(stderr,
+                    "FALLBACK AUDIT FAILED on char ci=%d cx=%.3f in rect [%.3f, %.3f, "
+                    "%.3f, %.3f]\n",
+                    failedCi, (failedL + failedR) / 2.0, ar.left, ar.bottom, ar.right, ar.top);
+            fflush(stderr);
+            markRedactionIncomplete(pw, redactRects);
+            return JPDFIUM_ERR_REDACT_INCOMPLETE;
+        }
 
         if (!auditNoSurvivorsInRegion(pw->page, redactRects, paintedCovers)) {
             markRedactionIncomplete(pw, redactRects);

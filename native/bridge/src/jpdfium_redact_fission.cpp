@@ -39,9 +39,13 @@
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 
+std::shared_ptr<const std::vector<uint8_t>> loadFontDataWithFallbackShared(FPDF_FONT font);
+
 #ifdef JPDFIUM_HAS_FREETYPE
 #include <ft2build.h>
 #include FT_FREETYPE_H
+
+FT_Library jpdfiumThreadFreeTypeLibrary();
 #endif
 
 // A single contiguous run of surviving (non-redacted) characters within a text
@@ -540,9 +544,18 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
 
     // FreeType font cache: avoid re-loading font data for every fragment.
 #ifdef JPDFIUM_HAS_FREETYPE
+    struct FtFaceDeleter {
+        void operator()(FT_Face face) const noexcept {
+            if (face) FT_Done_Face(face);
+        }
+    };
+    using UniqueFtFace = std::unique_ptr<std::remove_pointer_t<FT_Face>, FtFaceDeleter>;
+
     struct FtFontCache {
-        FT_Face face = nullptr;         // owned; freed after the plans are built
-        std::vector<uint8_t> fontData;  // backing store for |face|, must outlive it
+        // Backing store for |face|, declared before it so the face is destroyed
+        // before the font bytes it borrows.
+        std::shared_ptr<const std::vector<uint8_t>> fontData;
+        UniqueFtFace face;  // owned; freed after the plans are built
         std::unordered_map<uint32_t, uint32_t> unicodeToGid;
         // glyph id -> advance (font units, FT_LOAD_NO_SCALE), loaded on first use.
         std::unordered_map<uint32_t, int> advances;
@@ -558,12 +571,14 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         if (it != ftCache.end()) return it->second;
 
         FtFontCache& cache = ftCache[key];
-        if (loadFontDataWithFallback(font, cache.fontData) && !cache.fontData.empty()) {
-            ensureFreeTypeInit();
-            FT_Face face;
-            if (FT_New_Memory_Face(g_ft_lib, cache.fontData.data(),
-                                   static_cast<FT_Long>(cache.fontData.size()), 0, &face) == 0) {
-                cache.face = face;
+        cache.fontData = loadFontDataWithFallbackShared(font);
+        if (cache.fontData && !cache.fontData->empty()) {
+            FT_Library ftLib = jpdfiumThreadFreeTypeLibrary();
+            FT_Face face = nullptr;
+            if (ftLib &&
+                FT_New_Memory_Face(ftLib, cache.fontData->data(),
+                                   static_cast<FT_Long>(cache.fontData->size()), 0, &face) == 0) {
+                cache.face.reset(face);
                 cache.isCidKeyed = FT_IS_CID_KEYED(face) != 0;
                 // Select a Unicode cmap if available
                 for (int cm = 0; cm < face->num_charmaps; cm++) {
@@ -692,7 +707,8 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                         // Lazy advance load: only glyphs that appear in a survivor
                         // run are loaded (a full-cmap sweep costs thousands of
                         // FT_Load_Glyph calls per crop).
-                        if (!ft.face || FT_Load_Glyph(ft.face, git->second, FT_LOAD_NO_SCALE) != 0)
+                        if (!ft.face ||
+                            FT_Load_Glyph(ft.face.get(), git->second, FT_LOAD_NO_SCALE) != 0)
                             continue;
                         ait = ft.advances.emplace(git->second, ft.face->glyph->advance.x).first;
                     }
@@ -803,9 +819,6 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
 
 #ifdef JPDFIUM_HAS_FREETYPE
     // The deviation detector is done with the faces once every plan is built.
-    for (auto& [key, cache] : ftCache) {
-        if (cache.face) FT_Done_Face(cache.face);
-    }
     ftCache.clear();
 #endif
 
@@ -1875,10 +1888,11 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                         fragFont = lf;
                     }
                 } else {
-                    std::vector<uint8_t> fontData;
-                    if (loadFontDataWithFallback(plan.font, fontData) && !fontData.empty()) {
-                        FPDF_FONT lf = FPDFText_LoadFont(doc, fontData.data(),
-                                                         static_cast<uint32_t>(fontData.size()),
+                    std::shared_ptr<const std::vector<uint8_t>> fontData =
+                        loadFontDataWithFallbackShared(plan.font);
+                    if (fontData && !fontData->empty()) {
+                        FPDF_FONT lf = FPDFText_LoadFont(doc, fontData->data(),
+                                                         static_cast<uint32_t>(fontData->size()),
                                                          FPDF_FONT_TRUETYPE, 1);
                         if (lf) {
                             if (core) core->loadedFonts.push_back(lf);

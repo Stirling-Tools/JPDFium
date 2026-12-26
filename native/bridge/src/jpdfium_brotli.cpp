@@ -23,7 +23,10 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t 
         BrotliDecoderState* state = BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
         if (!state) return JPDFIUM_ERR_INVALID;
 
-        size_t outCapacity = static_cast<size_t>(compressedLen) * 4;
+        constexpr size_t kMaxBrotliOutputBytes = 64u * 1024u * 1024u;
+        const size_t compressedSize = static_cast<size_t>(compressedLen);
+        size_t outCapacity = compressedSize > kMaxBrotliOutputBytes / 4 ? kMaxBrotliOutputBytes
+                                                                        : compressedSize * 4u;
         if (outCapacity < 4096) outCapacity = 4096;
         uint8_t* outBuf = static_cast<uint8_t*>(malloc(outCapacity));
         if (!outBuf) {
@@ -44,15 +47,18 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t 
                                                    &nextOut, &totalOut);
 
             if (result == BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT) {
-                if (outCapacity > SIZE_MAX / 2) {
-                    // Refuse to grow past half the address space (unreachable in
-                    // practice; guards 32-bit size_t and pathological inputs).
+                if (outCapacity >= kMaxBrotliOutputBytes) {
+                    // Refuse to decompress past the explicit output ceiling.
                     BrotliDecoderDestroyInstance(state);
                     free(outBuf);
+                    *output = nullptr;
+                    *outputLen = 0;
                     return JPDFIUM_ERR_INVALID;
                 }
-                outCapacity *= 2;
-                uint8_t* grown = static_cast<uint8_t*>(realloc(outBuf, outCapacity));
+                const size_t nextCapacity = outCapacity > kMaxBrotliOutputBytes / 2
+                                                ? kMaxBrotliOutputBytes
+                                                : outCapacity * 2;
+                uint8_t* grown = static_cast<uint8_t*>(realloc(outBuf, nextCapacity));
                 if (!grown) {
                     // realloc leaves the original block intact; free it.
                     BrotliDecoderDestroyInstance(state);
@@ -60,6 +66,7 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t 
                     return JPDFIUM_ERR_NATIVE;
                 }
                 outBuf = grown;
+                outCapacity = nextCapacity;
             }
         } while (result == BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT);
 
@@ -92,6 +99,13 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_to_flate(const uint8_t* compressed, int64_
         int64_t rawLen = 0;
         int rc = jpdfium_brotli_decode(compressed, compressedLen, &raw, &rawLen);
         if (rc != JPDFIUM_OK || !raw || rawLen <= 0) return JPDFIUM_ERR_INVALID;
+        constexpr int64_t kMaxBrotliOutputBytes = 64LL * 1024 * 1024;
+        if (rawLen > kMaxBrotliOutputBytes) {
+            free(raw);
+            *flateOutput = nullptr;
+            *flateLen = 0;
+            return JPDFIUM_ERR_INVALID;
+        }
 
         // Step 2: Flate (zlib) recompress
         uLongf destLen = compressBound(static_cast<uLong>(rawLen));

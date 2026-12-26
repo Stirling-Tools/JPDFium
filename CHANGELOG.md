@@ -217,6 +217,20 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Fixed
 
+- Bounded native caches and fixed resource leaks and thread-safety issues
+  across the C++ bridge: `jpdfium_redact_fonts.cpp` replaces the unbounded
+  font byte cache with a 512-entry name-to-path cache and a 16-file, 64 MiB
+  shared LRU cache read outside the mutex, `jpdfium_redact_fonts.cpp` and
+  `jpdfium_advanced.cpp` use per-thread RAII `FT_Library` handles,
+  `jpdfium_redact_fission.cpp` gives `FT_Face` RAII ownership with backing
+  data outliving the face, `jpdfium_color.cpp` wraps `PendingImage::jpeg` in
+  `std::unique_ptr`, `jpdfium_redact.cpp` converts `FPDF_TEXTPAGE` handles to
+  `UniqueTextPage` and inverts `O(R * N)` commit loops while keeping
+  diagnostic order, `jpdfium_redact_image.cpp` avoids eager zero-fill and
+  releases encoded bytes before bitmap creation, `jpdfium_brotli.cpp` enforces
+  a 64 MiB output ceiling, and `jpdfium_redact_pattern.cpp` caches raw
+  character boxes and Unicode values in `CharBoxCache`.
+
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
   ended, the rounding error from rewriting the text could make the audit count
