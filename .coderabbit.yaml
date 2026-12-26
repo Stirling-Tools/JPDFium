@@ -2,13 +2,47 @@
 
 language: en-US
 tone_instructions: >-
-  Be direct, concise, and evidence-based. Prioritize correctness and performance.
-  Group repeated style issues; avoid praise, generic advice, and speculative
-  rewrites.
+  Be direct, concise, and evidence-based. Prioritize correctness, security,
+  lifecycle, and bounded memory over style. Skip formatter nits CI reports.
+  Separate PR regressions from pre-existing code. No praise or speculation.
 
 reviews:
   profile: assertive
-  request_changes_workflow: false
+  auto_approvals:
+    enabled: true
+    min_blocking_severity: major
+    approve_on_skipped_review: false
+    max_merge_risk: low
+    max_security_risk: low
+    overrides:
+      - paths:
+          - "native/bridge/include/jpdfium.h"
+          - "native/bridge/include/jpdfium_redact_internal.h"
+          - "native/bridge/include/jpdfium_rust.h"
+          - "native/bridge/jpdfium.def"
+          - "native/bridge/jpdfium.exports"
+          - "native/bridge/jpdfium.map"
+          - "native/bridge/src/**"
+          - "jpdfium/src/main/java/**/redact/**"
+          - "jpdfium/src/main/java/**/transform/**"
+          - "jpdfium/src/main/java/**/panama/**"
+          - "jpdfium/src/main/java/**/doc/**"
+          - "jpdfium-vips/**"
+          - "native/rust/**"
+          - "native/ci/**"
+          - "native/**/*.sh"
+          - "native/CMakeLists.txt"
+          - "native/vcpkg*/**"
+          - "native/pdfium.version"
+          - "native/vips-build.env"
+          - "buildSrc/**"
+          - "**/*.gradle.kts"
+          - ".github/workflows/**"
+          - ".github/actions/**"
+          - ".github/scripts/**"
+          - ".github/CODERABBIT_REVIEW.md"
+          - ".coderabbit.yaml"
+        enabled: false
   high_level_summary: true
   high_level_summary_in_walkthrough: true
   review_details: true
@@ -32,32 +66,273 @@ reviews:
     - path: "**/*.java"
       instructions: >-
         Apply the Java 25 and FFM rules from .github/CODERABBIT_REVIEW.md.
-        Trace native lifetime and domain admission. Prefer imports over needless
-        package-qualified names. Generated bindings need ABI review, not manual
-        style cleanup. Focus performance feedback on concrete hot paths.
+        Focus on correctness, resource lifetime, exception preservation (never
+        mask primary failures in finally), explicit owner-only temp/output file
+        permissions, path-traversal validation, negative limit rejection (never
+        treat < 0 as unlimited), and NumberFormatException handling. Check
+        state-tracking flags: any mutation (redact, crop, flatten) must mark
+        content modified/redacted and invalidate stale caches or epoch=0
+        reusable-source shortcuts; partial multi-item failures must close
+        already-accumulated documents. Flag lock scope held across non-PDFium
+        Java/allocation/copy work, unguarded debug string concatenation on hot
+        paths, blocking platform threads on I/O, and ThreadLocal off-heap
+        retention. Batch needless package-qualified type names into at most one
+        Trivial comment per file. Skip trivial style nits covered by CI.
+        Generated bindings need ABI review only, not style cleanup.
+
+    - path: "jpdfium/src/main/java/**/panama/**"
+      instructions: >-
+        Audit FFM descriptors against real C declarations on LP64 and LLP64:
+        int64_t/uint64_t vs C long/C_ULONG carrier width (avoid
+        WrongMethodTypeException on Windows x64), non-void return types (do not
+        bind FPDF_BOOL as ofVoid), alignment, and padding. Verify every new
+        required/optional native symbol is also exported in
+        native/bridge/jpdfium.def for Windows DLL builds. Check that
+        isSupported() probes every optional binding a caller invokes (not just
+        one), capability flags stay honest when Skia/AGG/optional backends
+        switch defaults, and native buffers are freed when bounds checks throw
+        before try/finally. Audit multi-call native sessions for lock gaps,
+        OwnerTransport shutdown/discard deadlocks, quiesce/continuation rules,
+        fallback exception narrowing (UnsatisfiedLinkError /
+        NativeLoadException), OutputTransaction cross-FS symlink non-atomic
+        fallbacks, and errno capture timing.
+
+    - path: "jpdfium/src/main/java/**/doc/**"
+      instructions: >-
+        Check PDF and font preservation contracts: AcroForm /DR and /DA fonts,
+        password propagation during signed checks, partial-failure state sync,
+        output-order/tie-breaking preservation, and rendering-affecting image
+        properties (/Decode, /ColorSpace, /SMask, filters) in hashing/dedup.
+        Verify early returns before expensive scans (e.g. font directory walks
+        when missing set is empty), byte-budgeted caches (not entry counts
+        only), descriptor-vs-path TOCTOU gaps on reload, whole-document byte[]
+        buffers on file-backed routes, and duplicate saveBytes()/open() cycles.
+        Flag mutable Semaphore/pool-cap swaps that release permits to a new
+        instance or report availablePermits() instead of configured capacity.
+
+    - path: "jpdfium/src/main/java/**/util/**"
+      instructions: >-
+        Check hand-rolled parsers and serializers (e.g. NativeJsonParser) for
+        escaped quotes and backslashes (\" and \\), truncated values, missing
+        key/object bounds, integer overflow, and malformed input handling
+        without swallowing fatal errors.
+
+    - path: "{jpdfium/src/main/java/**/redact/**,jpdfium/src/main/java/**/transform/**}"
+      instructions: >-
+        Enforce security and geometry invariants: content must be removed, not
+        covered by an overlay; regex patterns and validators must accept
+        identical character classes and separators (including tab/CR/LF);
+        preflight refusals before mutation must not poison incomplete-redaction
+        state, while post-mutation audit failures and annotation-only crops
+        must set contentRedacted and block incremental/unsafe saves. Verify
+        optional form-cleanup helpers fail loudly rather than reporting success
+        with surviving /V values, and check cross-call field/widget state when
+        pages are cropped sequentially.
+
+    - path: "jpdfium-vips/**"
+      instructions: >-
+        Check libvips multi-frame semantics: pass explicit page=0 for multi-page
+        inputs (HEIF primary image may not be frame 0). Enforce finite default
+        decompression-bomb limits (aggregate pixel and frame caps) before
+        allocating per-frame RGBA arrays; never default caps to unbounded.
+        Account for BufferedImage.getSubimage raster translation on fast pixel
+        copies. Audit Semaphore/concurrency-cap swaps so permits return to the
+        acquired instance and getters return the configured cap. Ensure lazy
+        graphs retain borrowed pixels/files through evaluation and tests prove
+        the libvips backend ran rather than JDK ImageIO fallback.
+
+    - path: "jpdfium-spring/**"
+      instructions: >-
+        Target Spring Boot 4.x APIs (e.g.
+        org.springframework.boot.health.contributor.HealthIndicator), JSpecify
+        @NullMarked, and safe defaults (shutdownOnClose=false). Health checks
+        and MeterBinder gauges must not trigger lazy native library loading
+        (guard behind NativeLoader.isLoaded()). Verify auto-configuration
+        ordering after metrics/registry configs (afterName), property
+        validation bounds, GraalVM reachability metadata, and guarded debug
+        logging.
+
     - path: "native/**/*.{c,cc,cpp,cxx,h,hh,hpp,hxx}"
       instructions: >-
-        Apply the native ownership, C ABI, C++23, engine integration, memory, and
-        SIMD rules from .github/CODERABBIT_REVIEW.md. Review cleanup ordering,
-        writer finalization, arithmetic, and failure paths across callers.
-        Distinguish maintained source from vendored code.
-    - path: "**/src/test/**"
+        Apply the native ownership, C++23, and C ABI rules from
+        .github/CODERABBIT_REVIEW.md. Distinguish maintained source from
+        vendored code. Verify immediate RAII ownership across throwing C++
+        operations (string assignment, vector resize, fopen before writer
+        handoff), nonthrowing destructors, catch (...) at extern "C"
+        boundaries so exceptions never cross into the JVM, and full
+        destroy/reinitialize flag resets (e.g. g_libraryInitialized). Check
+        integer overflow, narrowing, implicit widening of multiplications,
+        MSVC /W4 /WX shadowing (C4456), Windows DLL export parity with
+        native/bridge/jpdfium.def, and POSIX/Windows atomic replace safety
+        (never delete destination before fallback rename succeeds). Check
+        non-quadratic string search on untrusted lengths, bounds enforced
+        before reading streams (watch pipelines that stop buffering yet still
+        drain an entire lying stream from disk), cumulative byte budgets for
+        retained replacements, and cycle/recursion depth limits on PDF/XMP
+        traversals. Mutate dictionaries/descriptors only after replacement
+        programs build successfully; keep writer fallbacks (e.g. zlib) accurate
+        without silently re-encoding already-optimized streams or losing
+        requested recompression on skipped streams. When SIMD intrinsics or
+        vector loops are added or changed, require a scalar reference test
+        (header-only CTest is fine; no new C ABI export needed) covering tails,
+        unaligned buffers, padded strides, and rounding boundaries.
+
+    - path: "native/bridge/src/jpdfium_redact*.cpp"
       instructions: >-
-        Enforce meaningful assertions, deterministic concurrency, failure-path
-        cleanup, and explicit native/stub requirements. Reject silently passing
-        tests when required inputs or tools are absent. Global lifecycle and
-        counters must be isolated across participating test classes.
+        Also trace form-nested geometry and z-order carefully: never rely on
+        top-level form bounds for erase margins or anythingToRemove gates;
+        compare ordinals only within the same coordinate/promotion level; do
+        not reorder surviving text relative to opaque covering rectangles;
+        report lost survivors outside crop mode too. Distinguish preflight
+        refusals from post-mutation failures and audit errors; guard
+        ParentTree/MCID collisions and fail closed on unverifiable structure
+        rewrites; batch repeated PDFium annotation mutations; and release
+        temporary FPDF_TEXTPAGE or scratch buffers immediately after copying
+        snapshots.
+
+    - path: "native/bridge/jpdfium.def"
+      instructions: >-
+        Verify every required and optional exported C/Rust symbol declared in
+        jpdfium/src/main/java/**/panama/** or native/bridge/include/jpdfium.h
+        (and newly added Rust extern "C" entry points) is listed here for
+        Windows DLL builds and in native/bridge/jpdfium.exports (macOS) and
+        native/bridge/jpdfium.map (Linux), with no stale or misspelled symbol
+        names.
+
+    - path: "native/rust/**"
+      instructions: >-
+        Audit every unsafe block (including Windows-only cfg branches) and
+        extern "C" boundary: contain panics with catch_unwind before returning
+        to C, check allocator symmetry (never free Rust Vec via libc::free
+        unless unix System-allocator assumptions and alignment are explicitly
+        guaranteed), reject zero/interior-NUL C strings, verify new extern "C"
+        symbols are exported in native/bridge/jpdfium.def, and avoid leaking
+        on partial dual-buffer outputs. Enforce dimension/decoded-byte limits
+        before allocating for SVG, JBIG2, CCITT, and Flate inputs. Never leave
+        /Filter /FlateDecode attached to decoded bytes when recompression is
+        declined. Check signed-PDF guards against escaped PDF dictionary keys
+        (e.g. /ByteRange), font-subsetting invariants (zero-glyph rejection,
+        collection face index, DSIG removal), CCITT polarity, locale/cache
+        consistency, and bounded retained scratch.
+
+    - path: "native/**/*.sh"
+      instructions: >-
+        Check strict error handling (never swallow checkout, install, curl, or
+        tool failures; watch inherited pipefail in version-detection pipelines;
+        preserve distinct fallback exit codes). Verify cross-target safety:
+        derive prefixes from target PREFIX rather than host brew, reject host
+        ELF/Mach-O files in cross-sysroot bundles, match CLI platform/directory
+        contracts with calling workflows (e.g. root vs bin/ layout, provenance
+        markers), match ICU major versions before swapping data files, and
+        verify keep-lists retain every data table referenced by native C++
+        (confirm against actual icupkg -l output before flagging a missing
+        entry, since tables such as NFC may live inside pool.res). Fail loudly when inspection tools (dumpbin,
+        lipo, icupkg) are absent, and check GPL-free guards against static
+        linking (not just separate .dll/.so filenames). Avoid relative-PATH
+        command execution where tampering is possible. When patching PDFium
+        C++, check PDFium key conventions (no leading '/'), bounds (<= 255),
+        and codec-specific transparency paths.
+
+    - path: "{native/vcpkg*/**,native/vips-build.env}"
+      instructions: >-
+        Verify dependency versions are explicitly pinned (avoid moving runner
+        vcpkg checkouts), match build-env documentation, and preserve GPL-free
+        codec constraints across static and dynamic links.
+
     - path: "**/CMakeLists.txt"
       instructions: >-
-        Check target-scoped flags, exported ABI, reproducibility, sanitizer
-        instrumentation, dependency compatibility, and portable CPU targets. Do
-        not trade semantic correctness for blanket optimization flags.
+        Check target-scoped flags, portable CPU baselines (no march=native in
+        shipped artifacts), sanitizer instrumentation, and MSVC /W4 /WX
+        compatibility. On cross-builds (especially Apple Silicon targeting
+        x86_64), validate static archive architectures (e.g. lipo -archs) before
+        enabling optional deps and avoid silent fallback hiding build errors.
+        Append to CTest ENVIRONMENT properties rather than overwriting existing
+        library search paths. Keep fuzz targets working for both real-bridge
+        and stub-linked builds.
+
     - path: "native/bridge/fuzz/**"
       instructions: >-
-        Enforce bounded inputs, real-bridge coverage, deterministic framing,
-        output ownership/freeing, ASan/UBSan compatibility, and a seed corpus.
-        Every new feature that accepts PDF bytes or mutates documents must add
-        or extend a target here.
+        Verify bounded inputs, output/raster allocation caps before decoding,
+        deterministic mode framing (never derive modes from PDF header bytes),
+        freeing every returned native handle/buffer, reopen or state-model
+        oracles on successful mutations, and ASan/UBSan/stub-build
+        compatibility with deterministic PDF seeds. Demand new or extended fuzz
+        coverage on production PRs only when adding a new public/native entry
+        point, parser, codec, or untrusted-byte mutation path; do not demand
+        new targets for small internal refactors or micro-optimizations
+        already exercised by an existing harness.
+
+    - path: "jpdfium-fuzz/**"
+      instructions: >-
+        Check Jazzer target bounds (input size, page count, render/decode caps),
+        deterministic mutation selection, explicit corpus deduplication
+        (DuplicatesStrategy.EXCLUDE when flattening sources), and alignment
+        with the wired fuzz workflows and ClusterFuzzLite binary loops.
+
+    - path: "**/src/test/**"
+      instructions: >-
+        Verify CI execution mode compatibility: :jpdfium:test runs against the
+        STUB native library on Linux CI (build-stub.sh), so any test needing
+        real PDFium symbols or text/font/image extraction must be gated with
+        @EnabledIfSystemProperty(named = "jpdfium.integration", matches = "true")
+        rather than unguarded NativeRuntime.isFull() before native load. Focus
+        on defects that make tests lie or flake: silently passing on missing
+        fixtures/tools/unsupported APIs (use assertTrue in mandatory CI gates),
+        tautological assertions (>= 0, non-Luhn-valid length checks, missing
+        content/catalog checks, wrong-reason assertThrows), unexercised named
+        code paths or fallbacks, PDFBox 3.0.8 quirks (getTrimBox clipping,
+        indirect field/dict entries), unpinned host/Homebrew font paths,
+        sleep-based races or unbounded waits, unclosed native handles/temp
+        dirs, and unisolated global counters or runtime lifecycle state. Do not
+        flag minor test helper naming or duplicate formatter nits.
+
+    - path: "native/bridge/tests/**"
+      instructions: >-
+        Enforce the same meaningful-assertion rules for C++ tests: reject
+        vacuous platform returns (e.g. returning 0 without running checks on
+        Windows), assert preserved destination contents rather than only
+        rc != OK, distinguish unavailable-backend stubs and optional feature
+        macros from real refusals, check strict compiler warnings (including
+        bugprone-implicit-widening-of-multiplication-result), and clean up
+        temp files on every exit path.
+
+    - path: ".github/workflows/**"
+      instructions: >-
+        Audit CI security and cross-file contracts: persist-credentials: false
+        on checkout, clean up temporary auth tokens, verify SHA-256 checksums
+        on downloaded archives/tools, avoid workflow expression injection, and
+        keep least-privilege permissions. Cross-check every invoked script's
+        platform argument names, archive directory layouts, provenance markers,
+        and release-verifier matrix (never disable a platform leg without
+        updating verify-central.sh). Check JDK vendor/arch availability (e.g.
+        windows-arm64), path filters covering all relevant sources/probes,
+        matching artifact globs, Clang compiler for clang-tidy compile DBs,
+        fatal handling of signal exits (>= 128), and valid libFuzzer flags
+        (-fork=1 with -ignore_timeouts=1).
+
+    - path: ".github/scripts/**"
+      instructions: >-
+        Verify release/staging verifier URLs (actual Maven repository root vs
+        API endpoint), required deployment IDs, platform/vips artifact matrices
+        matching release.yml, nonempty library payload checks, strict exit
+        codes, and safe quoting/relative-PATH handling.
+
+    - path: "{buildSrc/**,**/*.gradle.kts,reachability-metadata/**,jpdfium/src/main/resources/META-INF/native-image/**}"
+      instructions: >-
+        Verify Gradle forwards required test system properties to test JVMs,
+        uses explicit DuplicatesStrategy when merging resources/corpora, and
+        keeps dependency versions pinned and aligned across modules. Verify
+        every method signature and FFM descriptor in GraalVM
+        reachability-metadata and reflect-config actually exists (no stale
+        0-arg overloads) and matches platform carriers (e.g. C_ULONG on LLP64).
+
+    - path: "{CHANGELOG.md,docs/**/*.md}"
+      instructions: >-
+        Check factual accuracy against the diff: reject overclaims (e.g.
+        "leaves streams untouched" after decompress, "lossless-equivalent",
+        "allocation-free", or conflating pattern redaction with /Info key
+        stripping). Flag stale backend/architecture claims and formatting
+        violations of repo changelog rules only once per file.
 
 knowledge_base:
   code_guidelines:

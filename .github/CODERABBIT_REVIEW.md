@@ -18,6 +18,7 @@ These rules apply to maintained source. Generated bindings and vendored code req
 - Trace Java-to-C++ behavior and dependent resources across the boundary.
 - Review complete changed ownership transitions, not only changed lines.
 - Prioritize changed-code issues and existing issues directly exposed by the change. Avoid unrelated cleanup sweeps.
+- Distinguish net-PR changes from hunks inherited from stacked bases or `main`; do not ask to revert already-merged base behavior inside an unrelated PR.
 - Group repeated style violations into one representative comment.
 - Do not infer authorship from code style. Flag observable quality problems, not alleged AI provenance.
 - Do not recommend speculative abstractions, fallback chains, pools, lock-free queues, or language features without a concrete need.
@@ -25,7 +26,7 @@ These rules apply to maintained source. Generated bindings and vendored code req
 
 ## Java 25 style
 
-- Use imports rather than package-qualified type names in method bodies and signatures. Qualification is acceptable for genuine name collisions, generated code, and intentionally explicit disambiguation.
+- Use imports rather than package-qualified type names in method bodies and signatures. Qualification is acceptable for genuine name collisions, generated code, and intentionally explicit disambiguation. Group needless package-qualified names into at most one Trivial comment per file.
 - Remove unused imports, raw types, dead branches, redundant casts, unnecessary wrappers, and duplicated helpers.
 - Use descriptive domain names. Avoid vague utility classes, object-typed ownership tokens, and boolean option matrices.
 - Prefer immutable operation parameters. Use records where they genuinely model immutable data; do not introduce records merely to appear modern.
@@ -136,10 +137,10 @@ For each substantive issue, state:
 4. Minimal maintainable correction.
 5. Focused test or measurement needed.
 
-For style-only issues, give a short actionable comment, group repetitions, and do not inflate severity. Do not duplicate formatter diagnostics or demand broad rewrites. If evidence is insufficient, request the specific missing verification rather than inventing certainty.
+For style-only issues, give a short actionable comment, group repetitions, and do not inflate severity. Do not post inline comments for formatter diagnostics (`clang-format`, `spotless`, `checkstyle`) already reported by CI, and do not demand broad rewrites. If evidence is insufficient, request the specific missing verification rather than inventing certainty.
 
 ## Fuzzing coverage
 
-- Every new PDF feature, native entry point, parser, document mutation, redaction path, or codec must add or extend a libFuzzer target under `native/bridge/fuzz/` and wire it into `native/CMakeLists.txt`, `.github/workflows/fuzz.yml`, and the ClusterFuzzLite build.
-- A feature that accepts untrusted bytes or performs structural mutation is not sufficiently covered by unit tests alone; flag the missing fuzz target as an actionable finding.
+- When adding a new public/native entry point, parser, codec, document mutation, or redaction path that accepts untrusted bytes, add or extend a libFuzzer target under `native/bridge/fuzz/` and wire it into `native/CMakeLists.txt`, `.github/workflows/fuzz.yml`, and the ClusterFuzzLite build. Do not demand new targets for small internal hardening edits or micro-optimizations already reached by an existing harness.
+- A new feature that accepts untrusted bytes or performs structural mutation is not sufficiently covered by unit tests alone; flag the missing fuzz target as an actionable finding.
 - New targets must exercise the real bridge, bound input size and output allocation, free every native buffer/report, and include a deterministic seed corpus where the input is a complete document.
