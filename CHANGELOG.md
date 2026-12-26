@@ -130,6 +130,18 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- Rust codec and helper crates now compile at `opt-level = 3` in release
+  builds (`jpdfium-impl`, `mozjpeg-rs`, `jpeg-encoder`, `jbig2enc-rust`,
+  `tiny-skia`, `flate2`, `miniz_oxide`, `fdeflate`, `fax`, `zune-jpeg`).
+  On Unix, Rust FFI output buffers transfer `Vec<u8>` ownership directly to
+  `jpdfium_rust_free` instead of copying through `malloc`, pixel unpacking
+  and 1-bit packing loops avoid per-pixel bounds and invert branches,
+  `jpdfium_rust_resize_pixels` borrows the source slice via `ImageRef::new`
+  after checking dimensions and rejecting 2-component inputs,
+  `compress_pdf_impl` borrows uncompressed streams instead of cloning them
+  and pre-sizes output buffers, and `shaping_language` caches locale lookups
+  with `OnceLock`.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
