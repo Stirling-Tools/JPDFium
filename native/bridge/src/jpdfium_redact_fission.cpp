@@ -148,26 +148,40 @@ static bool readImageData(FPDF_PAGEOBJECT image, std::vector<uint8_t>& out) {
     return FPDFImageObj_GetImageDataRaw(image, out.data(), len) == len;
 }
 
+static uint64_t hashImageData(const uint8_t* data, size_t size) {
+    // 64-bit FNV-1a over 8-byte chunks, then tail bytes.
+    uint64_t h = 14695981039346656037ULL;
+    constexpr uint64_t kPrime = 1099511628211ULL;
+    while (size >= 8) {
+        uint64_t chunk = 0;
+        std::memcpy(&chunk, data, sizeof(chunk));
+        h = (h ^ chunk) * kPrime;
+        data += 8;
+        size -= 8;
+    }
+    while (size > 0) {
+        h = (h ^ *data++) * kPrime;
+        --size;
+    }
+    return h;
+}
+
 static ImageDataKey imageDataKey(FPDF_PAGEOBJECT image, std::vector<uint8_t>& scratch) {
     ImageDataKey key;
     if (!FPDFImageObj_GetImagePixelSize(image, &key.width, &key.height)) return key;
     if (!readImageData(image, scratch)) return key;
-    uint64_t h = 1469598103934665603ULL;  // FNV-1a 64
-    for (uint8_t byte : scratch) {
-        h = (h ^ byte) * 1099511628211ULL;
-    }
     key.length = scratch.size();
-    key.hash = h;
+    key.hash = hashImageData(scratch.data(), scratch.size());
     return key;
 }
 
 static bool sameImageData(FPDF_PAGEOBJECT a, const ImageDataKey& aKey, FPDF_PAGEOBJECT b,
-                          const ImageDataKey& bKey) {
+                          const ImageDataKey& bKey, std::vector<uint8_t>& aData,
+                          std::vector<uint8_t>& bData) {
     if (aKey.length == 0 || aKey.length != bKey.length || aKey.hash != bKey.hash ||
         aKey.width != bKey.width || aKey.height != bKey.height) {
         return false;
     }
-    std::vector<uint8_t> aData, bData;
     return readImageData(a, aData) && readImageData(b, bData) && aData == bData;
 }
 
@@ -1272,29 +1286,56 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         // Erasing a bitmap another surviving placement shares would blank that
         // placement where no match covers it.
         if (!pixelErased.empty() && survivingImages.size() > 1) {
+            // Pixel dimensions are cheap metadata; only placements that share
+            // dimensions with an erased placement can possibly be the same
+            // bitmap, so skip reading/hashing the rest.
+            std::vector<std::pair<unsigned int, unsigned int>> erasedDims;
+            erasedDims.reserve(pixelErased.size());
+            for (FPDF_PAGEOBJECT erased : pixelErased) {
+                unsigned int w = 0, h = 0;
+                if (FPDFImageObj_GetImagePixelSize(erased, &w, &h)) erasedDims.emplace_back(w, h);
+            }
+            auto sharesErasedDims = [&](unsigned int w, unsigned int h) {
+                for (const auto& d : erasedDims)
+                    if (d.first == w && d.second == h) return true;
+                return false;
+            };
             std::unordered_map<FPDF_PAGEOBJECT, ImageDataKey> keys;
             {
                 // Scoped so its capacity is freed before sameImageData reads
                 // two more image-sized buffers.
                 std::vector<uint8_t> scratch;
                 for (FPDF_PAGEOBJECT image : survivingImages) {
+                    unsigned int w = 0, h = 0;
+                    if (!FPDFImageObj_GetImagePixelSize(image, &w, &h) || !sharesErasedDims(w, h)) {
+                        continue;
+                    }
                     keys.emplace(image, imageDataKey(image, scratch));
                 }
             }
-            for (FPDF_PAGEOBJECT erased : pixelErased) {
-                for (FPDF_PAGEOBJECT other : survivingImages) {
-                    if (other == erased ||
-                        !sameImageData(erased, keys.at(erased), other, keys.at(other))) {
-                        continue;
+            {
+                // Reused scratch buffers avoid allocating two fresh vectors
+                // per candidate comparison; freed at end of the block.
+                std::vector<uint8_t> aData, bData;
+                for (FPDF_PAGEOBJECT erased : pixelErased) {
+                    auto aIt = keys.find(erased);
+                    if (aIt == keys.end()) continue;
+                    for (FPDF_PAGEOBJECT other : survivingImages) {
+                        if (other == erased) continue;
+                        auto bIt = keys.find(other);
+                        if (bIt == keys.end()) continue;
+                        if (!sameImageData(erased, aIt->second, other, bIt->second, aData, bData)) {
+                            continue;
+                        }
+                        if (cropRect) {
+                            // Erasing this placement would also erase the shared
+                            // bitmap under the other one. Keep both whole.
+                            cropKeepWhole.insert(erased);
+                            break;
+                        }
+                        if (refusedUnmodified) *refusedUnmodified = true;
+                        return JPDFIUM_ERR_REDACT_INCOMPLETE;
                     }
-                    if (cropRect) {
-                        // Erasing this placement would also erase the shared
-                        // bitmap under the other one. Keep both whole.
-                        cropKeepWhole.insert(erased);
-                        break;
-                    }
-                    if (refusedUnmodified) *refusedUnmodified = true;
-                    return JPDFIUM_ERR_REDACT_INCOMPLETE;
                 }
             }
         }
