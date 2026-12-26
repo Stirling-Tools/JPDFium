@@ -324,10 +324,10 @@ ColourSpaceInfo Converter::ClassifyIndexed(const QPDFObjectHandle& cs, int depth
             in[1] = base.range[0] + in[1] * (base.range[1] - base.range[0]);
             in[2] = base.range[2] + in[2] * (base.range[3] - base.range[2]);
         }
-        double out[4];
-        const int n = ConvertComponents3(base, in, false, out) ? 4 : 3;
+        double dst[4];
+        const int n = ConvertComponents3(base, in, false, dst) ? 4 : 3;
         for (int c = 0; c < n; ++c)
-            converted.push_back(static_cast<char>(std::lround(Clamp01(out[c]) * 255.0)));
+            converted.push_back(static_cast<char>(std::lround(Clamp01(dst[c]) * 255.0)));
     }
     out.appendItem(QPDFObjectHandle::newString(converted));
     info.replacement = std::move(out);
@@ -430,8 +430,7 @@ std::vector<double> Converter::ConvertComponents(const ColourSpaceInfo& cs,
                                                  const std::vector<double>& in, bool vector) {
     if (in.size() == 3) {
         double out[4];
-        if (ConvertComponents3(cs, in.data(), vector, out))
-            return {out[0], out[1], out[2], out[3]};
+        if (ConvertComponents3(cs, in.data(), vector, out)) return {out[0], out[1], out[2], out[3]};
         return in;
     }
     return in;
@@ -548,13 +547,11 @@ bool Converter::ConvertFunction(const QPDFObjectHandle& fn, int inputs, Kind kin
             cs.kind = kind;
             for (QPDFObjectHandle* endpoint : {&c0, &c1}) {
                 double in[3];
-                for (int i = 0; i < 3; ++i)
-                    in[i] = endpoint->getArrayItem(i).getNumericValue();
+                for (int i = 0; i < 3; ++i) in[i] = endpoint->getArrayItem(i).getNumericValue();
                 double cmyk[4];
                 const int n = ConvertComponents3(cs, in, false, cmyk) ? 4 : 3;
                 QPDFObjectHandle arr = QPDFObjectHandle::newArray();
-                for (int i = 0; i < n; ++i)
-                    arr.appendItem(QPDFObjectHandle::newReal(cmyk[i], 4));
+                for (int i = 0; i < n; ++i) arr.appendItem(QPDFObjectHandle::newReal(cmyk[i], 4));
                 dict.replaceKey(endpoint == &c0 ? "/C0" : "/C1", arr);
             }
             if (dict.hasKey("/Range")) dict.removeKey("/Range");

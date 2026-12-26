@@ -392,9 +392,8 @@ static int32_t repair_pipeline(const uint8_t* input, int64_t inputLen, uint8_t**
                     patched.insert(patched.end(), newOffsetStr.begin(), newOffsetStr.end());
                     patched.insert(patched.end(), input + static_cast<std::ptrdiff_t>(span.numEnd),
                                    input + inputLen);
-                    result = try_qpdf_repair(patched.data(),
-                                             static_cast<int64_t>(patched.size()), output,
-                                             outputLen, flags, errorMsg);
+                    result = try_qpdf_repair(patched.data(), static_cast<int64_t>(patched.size()),
+                                             output, outputLen, flags, errorMsg);
                     if (result != JPDFIUM_REPAIR_FAILED) return result;
                 }
             }

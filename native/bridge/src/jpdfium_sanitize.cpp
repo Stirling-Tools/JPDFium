@@ -116,8 +116,7 @@ std::set<int> usedCodesFor(const std::vector<std::string>& strs, int codeBytes) 
 void scanContentStream(const std::string& data, ContentScan& out) {
     QPDFTokenizer tok;
     // Borrow |data| instead of copying it into the input source.
-    Buffer borrowed(reinterpret_cast<unsigned char*>(const_cast<char*>(data.data())),
-                    data.size());
+    Buffer borrowed(reinterpret_cast<unsigned char*>(const_cast<char*>(data.data())), data.size());
     auto is = std::make_shared<BufferInputSource>("content", &borrowed, false);
     // Last non-number token: the font resource name for Tf. qpdf's tokenizer
     // reports NAMES (tt_name, e.g. "/FXF1") separately from tt_word, and the

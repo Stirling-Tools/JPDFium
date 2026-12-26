@@ -1293,8 +1293,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
             erasedDims.reserve(pixelErased.size());
             for (FPDF_PAGEOBJECT erased : pixelErased) {
                 unsigned int w = 0, h = 0;
-                if (FPDFImageObj_GetImagePixelSize(erased, &w, &h))
-                    erasedDims.emplace_back(w, h);
+                if (FPDFImageObj_GetImagePixelSize(erased, &w, &h)) erasedDims.emplace_back(w, h);
             }
             auto sharesErasedDims = [&](unsigned int w, unsigned int h) {
                 for (const auto& d : erasedDims)
@@ -1308,8 +1307,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                 std::vector<uint8_t> scratch;
                 for (FPDF_PAGEOBJECT image : survivingImages) {
                     unsigned int w = 0, h = 0;
-                    if (!FPDFImageObj_GetImagePixelSize(image, &w, &h) ||
-                        !sharesErasedDims(w, h)) {
+                    if (!FPDFImageObj_GetImagePixelSize(image, &w, &h) || !sharesErasedDims(w, h)) {
                         continue;
                     }
                     keys.emplace(image, imageDataKey(image, scratch));
@@ -1326,8 +1324,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
                         if (other == erased) continue;
                         auto bIt = keys.find(other);
                         if (bIt == keys.end()) continue;
-                        if (!sameImageData(erased, aIt->second, other, bIt->second, aData,
-                                           bData)) {
+                        if (!sameImageData(erased, aIt->second, other, bIt->second, aData, bData)) {
                             continue;
                         }
                         if (cropRect) {
