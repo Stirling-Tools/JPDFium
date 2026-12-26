@@ -125,8 +125,8 @@ inline uint32x4_t unpremulScaleVec(uint32_t alphas) {
     return v;
 }
 
-inline uint8x16_t unpremulChannelNeon16(uint8x16_t v, uint8x16_t a, uint32x4_t s0,
-                                        uint32x4_t s1, uint32x4_t s2, uint32x4_t s3) {
+inline uint8x16_t unpremulChannelNeon16(uint8x16_t v, uint8x16_t a, uint32x4_t s0, uint32x4_t s1,
+                                        uint32x4_t s2, uint32x4_t s3) {
     const uint8x16_t clamped = vminq_u8(v, a);
     const uint16x8_t lo16 = vmovl_u8(vget_low_u8(clamped));
     const uint16x8_t hi16 = vmovl_u8(vget_high_u8(clamped));

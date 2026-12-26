@@ -180,8 +180,7 @@ void RgbToCmykLut(const uint8_t* __restrict lut, int32_t last, float scale, size
         const float v0 = v00 + (v10 - v00) * dg;
         const float v1 = v01 + (v11 - v01) * dg;
         const float value = v0 + (v1 - v0) * db;
-        out[c] = static_cast<uint8_t>(
-            std::clamp(static_cast<int32_t>(std::lround(value)), 0, 255));
+        out[c] = static_cast<uint8_t>(std::clamp(static_cast<int32_t>(std::lround(value)), 0, 255));
     }
 #endif
 }
