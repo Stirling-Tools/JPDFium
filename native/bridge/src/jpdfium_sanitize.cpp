@@ -61,19 +61,17 @@ std::string statsToJson(const SanitizeStats& st) {
 }
 
 // Case-insensitive ASCII substring search (metadata/annot text matching).
-std::string asciiLower(const std::string& in) {
-    std::string out = in;
-    for (char& c : out)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return out;
+inline char foldAscii(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 bool containsAsciiIgnoreCase(const std::string& hay, const std::string& needle) {
-    if (needle.empty()) return false;
-    std::string h = asciiLower(hay);
-    std::string n = asciiLower(needle);
-    return h.find(n) != std::string::npos;
+    if (needle.empty() || needle.size() > hay.size()) return false;
+    auto it = std::search(hay.begin(), hay.end(), needle.begin(), needle.end(),
+                          [](char a, char b) { return foldAscii(a) == foldAscii(b); });
+    return it != hay.end();
 }
 bool containsAnyLiteral(const std::string& hay, const std::vector<std::string>& lits) {
+    if (hay.empty() || lits.empty()) return false;
     for (const auto& l : lits)
         if (containsAsciiIgnoreCase(hay, l)) return true;
     return false;
@@ -117,8 +115,10 @@ std::set<int> usedCodesFor(const std::vector<std::string>& strs, int codeBytes) 
 
 void scanContentStream(const std::string& data, ContentScan& out) {
     QPDFTokenizer tok;
-    // (description, contents) overload copies the string.
-    auto is = std::make_shared<BufferInputSource>("content", data);
+    // Borrow |data| instead of copying it into the input source.
+    Buffer borrowed(reinterpret_cast<unsigned char*>(const_cast<char*>(data.data())),
+                    data.size());
+    auto is = std::make_shared<BufferInputSource>("content", &borrowed, false);
     // Last non-number token: the font resource name for Tf. qpdf's tokenizer
     // reports NAMES (tt_name, e.g. "/FXF1") separately from tt_word, and the
     // font SIZE is a number - so the name immediately preceding "Tf" is the
@@ -200,15 +200,17 @@ struct CmapEntry {
 // strings by the PDF spec, which makes this exact.
 bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& out) {
     if (!buf) return false;
-    std::string data(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
+    const unsigned char* data = buf->getBuffer();
+    const size_t dataSize = buf->getSize();
     QPDFTokenizer tok;
-    auto is = std::make_shared<BufferInputSource>("tounicode", data);
+    // Reuse the already-decoded stream buffer rather than copying it.
+    auto is = std::make_shared<BufferInputSource>("tounicode", buf.get(), false);
 
     // Line-number index: bfchar/bfrange entries are one per LINE, so an entry
     // is flushed when the token stream crosses a newline.
     std::vector<size_t> lineStarts;
     lineStarts.push_back(0);
-    for (size_t i = 0; i < data.size(); i++)
+    for (size_t i = 0; i < dataSize; i++)
         if (data[i] == '\n') lineStarts.push_back(i + 1);
     auto lineOf = [&](qpdf_offset_t pos) -> size_t {
         auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), static_cast<size_t>(pos));
@@ -672,7 +674,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                             }
                         }
                     }
-                    if (!drop) {
+                    if (!drop && !lits.empty()) {
                         std::string text;
                         for (const char* key : {"/T", "/Subj"}) {
                             if (a.hasKey(key) && a.getKey(key).isString())
@@ -783,8 +785,12 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                        font.getKey("/Subtype").getName() == "/Type0") {
                 codeBytes = 2;
             }
-            const std::set<int> usedCodes = usedCodesFor(fontStringsByDict[id], codeBytes);
-            if (getenv("JPDFIUM_SANITIZE_DEBUG")) {
+            const bool debugSanitize = getenv("JPDFIUM_SANITIZE_DEBUG") != nullptr;
+            std::set<int> usedCodes;
+            if (font.hasKey("/ToUnicode") || debugSanitize) {
+                usedCodes = usedCodesFor(fontStringsByDict[id], codeBytes);
+            }
+            if (debugSanitize) {
                 fprintf(stderr,
                         "[sanitize] font id=%s base=%s strings=%zu used=%zu cb=%d hasTU=%d\n",
                         id.c_str(), baseFont.c_str(), fontStringsByDict[id].size(),

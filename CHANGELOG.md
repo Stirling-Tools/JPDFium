@@ -130,6 +130,14 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- Removed per-sample `std::vector<double>` heap allocations in PDF/X color
+  conversion via stack-array `ConvertComponents3`, switched `jpdfium_sanitize`
+  literal search to zero-allocation ASCII folding and borrowed `Buffer` input
+  sources while guarding unused `usedCodes` and annotation checks, reused a
+  single buffer across `startxref` repair deltas in `jpdfium_repair`, and
+  chunk-hashed plus dimension-filtered surviving images with reused scratch
+  buffers in `jpdfium_redact_fission`.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
