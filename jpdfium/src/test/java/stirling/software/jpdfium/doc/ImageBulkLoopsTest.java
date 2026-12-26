@@ -2,7 +2,9 @@ package stirling.software.jpdfium.doc;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -210,6 +212,108 @@ class ImageBulkLoopsTest {
             encFile.invoke(null, view, out, ImageFormat.PNG, 90, compactOnly);
             assertArrayEquals(sentinel, Files.readAllBytes(out));
         }
+    }
+
+    @Test
+    void encodeViewFallsBackWhenPaddedViewRetryThrowsIOException(@TempDir Path dir)
+            throws IOException, ReflectiveOperationException {
+        int width = 3;
+        int height = 2;
+        int stride = width * 4 + 4;
+        byte[] pixels = new byte[width * height * 4];
+        for (int i = 0; i < width * height; i++) {
+            pixels[i * 4] = (byte) (0x12 + i * 5);
+            pixels[i * 4 + 1] = (byte) (0x34 + i * 3);
+            pixels[i * 4 + 2] = (byte) (0x56 + i * 7);
+            pixels[i * 4 + 3] = (byte) (i == 0 ? 0x80 : 0xFF);
+        }
+        byte[] padded = new byte[stride * height];
+        Arrays.fill(padded, (byte) 0x7F);
+        for (int y = 0; y < height; y++) {
+            System.arraycopy(pixels, y * width * 4, padded, y * stride, width * 4);
+        }
+        ImageCodec ioFailingCodec =
+                new ImageCodec() {
+                    @Override
+                    public String name() {
+                        return "io-failing";
+                    }
+
+                    @Override
+                    public boolean canEncode(ImageFormat format) {
+                        return true;
+                    }
+
+                    @Override
+                    public List<byte[]> decodeFrames(Path path) {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    @Override
+                    public byte[] decodeFrame(byte[] data) {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    @Override
+                    public byte[] encodeFrame(byte[] frame, ImageFormat format, int quality)
+                            throws IOException {
+                        throw new IOException("codec encodeFrame failed");
+                    }
+
+                    @Override
+                    public byte[] encodeView(RenderedPageView view, ImageFormat format, int quality) {
+                        throw new IllegalArgumentException("non-tight view rejected");
+                    }
+
+                    @Override
+                    public void encodeViewToFile(
+                            RenderedPageView view, Path output, ImageFormat format, int quality) {
+                        throw new IllegalArgumentException("non-tight view rejected");
+                    }
+                };
+        try (RenderedPageView view = view(width, height, stride, padded)) {
+            Method encView = ImageCodecs.class.getDeclaredMethod(
+                    "encodeView",
+                    RenderedPageView.class,
+                    ImageFormat.class,
+                    int.class,
+                    ImageCodec.class);
+            encView.setAccessible(true);
+            byte[] encoded = (byte[]) encView.invoke(null, view, ImageFormat.PNG, 90, ioFailingCodec);
+            BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(encoded));
+            assertNotNull(decoded);
+            assertPixels(decoded, pixels, width, height);
+
+            Path out = dir.resolve("io-fallback.png");
+            Method encFile = ImageCodecs.class.getDeclaredMethod(
+                    "encodeViewToFile",
+                    RenderedPageView.class,
+                    Path.class,
+                    ImageFormat.class,
+                    int.class,
+                    ImageCodec.class);
+            encFile.setAccessible(true);
+            encFile.invoke(null, view, out, ImageFormat.PNG, 90, ioFailingCodec);
+            BufferedImage fileDecoded = ImageIO.read(out.toFile());
+            assertNotNull(fileDecoded);
+            assertPixels(fileDecoded, pixels, width, height);
+        }
+    }
+
+    @Test
+    void thumbnailAndLongImageStrideGuardsRejectInvalidStrides() {
+        assertFalse(PdfThumbnails.isValidStride(10, 0, 4));
+        assertFalse(PdfThumbnails.isValidStride(10, -4, 4));
+        assertFalse(PdfThumbnails.isValidStride(10, 39, 4));
+        assertTrue(PdfThumbnails.isValidStride(10, 40, 4));
+        assertFalse(PdfThumbnails.isValidStride(1_000_000_000, 1_000_000_000, 4));
+        assertTrue(PdfThumbnails.pixelOffset(1, 1_000_000, 3_000, 4) > Integer.MAX_VALUE);
+
+        assertFalse(PdfLongImage.isValidBitmapStride(10, 0));
+        assertFalse(PdfLongImage.isValidBitmapStride(10, -4));
+        assertFalse(PdfLongImage.isValidBitmapStride(10, 39));
+        assertTrue(PdfLongImage.isValidBitmapStride(10, 40));
+        assertFalse(PdfLongImage.isValidBitmapStride(1_000_000_000, 1_000_000_000));
     }
 
     @Test

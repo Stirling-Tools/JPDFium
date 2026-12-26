@@ -1,11 +1,13 @@
 package stirling.software.jpdfium.vips;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.IndexColorModel;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -14,10 +16,15 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.ImageTypeSpecifier;
 import javax.imageio.stream.ImageInputStream;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfImageIO;
 import stirling.software.jpdfium.internal.ImageCodecs;
 import stirling.software.jpdfium.internal.PixelFormat;
 import stirling.software.jpdfium.internal.RenderedPageView;
+import stirling.software.jpdfium.panama.PdfiumRuntime;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -296,6 +303,38 @@ class VipsImageConverterTest {
         byte[] encoded = PdfImageIO.writeMultiPageTiffToBytes(List.of(fourBit, fourBit));
         assertEquals(2, PdfImageIO.readAllFrames(encoded).size(),
                 "sub-byte binary images must fall back to ImageIO instead of being thresholded");
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "jpdfium.integration", matches = "true")
+    void thumbnailClosesPageHandlesAndHonorsMaxDimPx() throws Exception {
+        VipsAvailability.State state = VipsAvailability.probe();
+        assumeTrue(state.available(), "libvips unavailable: " + VipsAvailability.installMessage(state));
+        assumeTrue(VipsAvailability.isFormatAvailable(VipsFormat.PNG), "pngsave unavailable");
+
+        byte[] letterPdf;
+        try (var doc = new PDDocument();
+                var out = new ByteArrayOutputStream()) {
+            doc.addPage(new PDPage(new PDRectangle(612f, 792f)));
+            doc.save(out);
+            letterPdf = out.toByteArray();
+        }
+        try (PdfDocument doc = PdfDocument.open(letterPdf)) {
+            long pagesBefore = PdfiumRuntime.liveResources().pages();
+            byte[] png = VipsImageConverter.thumbnail(doc, 0, 200, VipsFormat.PNG);
+            assertEquals(pagesBefore, PdfiumRuntime.liveResources().pages(),
+                    "thumbnail must not leak its size-lookup page handle");
+            BufferedImage img = ImageIO.read(new ByteArrayInputStream(png));
+            assertNotNull(img);
+            int longEdge = Math.max(img.getWidth(), img.getHeight());
+            assertTrue(longEdge >= 180 && longEdge <= 215,
+                    "expected ~200 px long edge for letter thumbnail, got " + longEdge);
+
+            assertThrows(RuntimeException.class,
+                    () -> VipsImageConverter.thumbnail(doc, 99, 200, VipsFormat.PNG));
+            assertEquals(pagesBefore, PdfiumRuntime.liveResources().pages(),
+                    "failed thumbnail must leave live page count unchanged");
+        }
     }
 
     private static void assertTiffType(byte[] tiff, int bands, int pixelBits) throws Exception {

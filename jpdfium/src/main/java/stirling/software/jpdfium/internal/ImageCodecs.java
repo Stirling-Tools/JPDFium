@@ -454,7 +454,7 @@ public final class ImageCodecs {
         byte[] frame = normalizeViewToRgbaFrame(view);
         try {
             return codec.encodeFrame(frame, format, quality);
-        } catch (RuntimeException _) {
+        } catch (IOException | RuntimeException _) {
             return null;
         }
     }

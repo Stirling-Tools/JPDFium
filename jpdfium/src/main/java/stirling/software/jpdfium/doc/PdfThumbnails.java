@@ -92,22 +92,23 @@ public final class PdfThumbnails {
 
             if (w <= 0 || h <= 0 || buf.equals(MemorySegment.NULL)) return Optional.empty();
 
-            MemorySegment pixels = buf.reinterpret((long) stride * h);
-            long limit = pixels.byteSize();
-            var pixelLayout = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-
             int bpp = switch (fmt) {
                 case FMT_GRAY -> 1;
                 case FMT_BGR  -> 3;
                 default       -> 4; // BGRx or BGRA
             };
+            if (!isValidStride(w, stride, bpp)) return Optional.empty();
+
+            MemorySegment pixels = buf.reinterpret((long) stride * h);
+            long limit = pixels.byteSize();
+            var pixelLayout = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
             BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
             int[] dst = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
-                    int off = y * stride + x * bpp;
-                    if ((long) off + bpp - 1 >= limit) continue;
+                    long off = pixelOffset(x, y, stride, bpp);
+                    if (off < 0 || off + bpp - 1 >= limit) continue;
                     int argb;
                     if (fmt == FMT_GRAY) {
                         int gray = pixels.get(ValueLayout.JAVA_BYTE, off) & 0xFF;
@@ -131,6 +132,14 @@ public final class PdfThumbnails {
             try { PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap); }
             catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
+    }
+
+    static boolean isValidStride(int width, int stride, int bpp) {
+        return stride > 0 && stride >= (long) width * bpp;
+    }
+
+    static long pixelOffset(int x, int y, int stride, int bpp) {
+        return (long) y * stride + (long) x * bpp;
     }
 
     private static Optional<byte[]> getThumbnailData(MemorySegment page,

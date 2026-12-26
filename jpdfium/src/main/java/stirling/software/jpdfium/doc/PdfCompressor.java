@@ -1071,11 +1071,13 @@ public final class PdfCompressor {
                 || sampleModel.getScanlineStride() != width
                 || img.getRaster().getMinX() != 0
                 || img.getRaster().getMinY() != 0
+                || img.getRaster().getSampleModelTranslateX() != 0
+                || img.getRaster().getSampleModelTranslateY() != 0
                 || buffer.getOffset() != 0) {
             return null;
         }
         int[] data = buffer.getData();
-        return data.length >= width * height ? data : null;
+        return data.length >= (long) width * height ? data : null;
     }
 
     // Reopens the candidate and checks it still parses with the expected page count.

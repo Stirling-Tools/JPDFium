@@ -112,6 +112,10 @@ public final class PdfLongImage {
                             stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
                         } catch (Throwable t) { throw new JPDFiumException(t); }
 
+                        if (!isValidBitmapStride(w, stride)) {
+                            throw new JPDFiumException(
+                                    "Invalid bitmap stride " + stride + " for " + w + "x" + h);
+                        }
                         MemorySegment pixels = buf.reinterpret((long) stride * h);
 
                         // Center horizontally if narrower than max
@@ -144,6 +148,10 @@ public final class PdfLongImage {
             g.dispose();
         }
         return result;
+    }
+
+    static boolean isValidBitmapStride(int width, int stride) {
+        return stride > 0 && stride >= (long) width * 4;
     }
 
     /** Render with default 150 DPI and page separators. */

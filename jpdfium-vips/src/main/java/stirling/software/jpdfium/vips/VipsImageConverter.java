@@ -234,12 +234,13 @@ public final class VipsImageConverter {
      * resize allocation is needed.
      */
     public static byte[] thumbnail(PdfDocument doc, int pageIndex, int maxDimPx, VipsFormat format) {
-        PageSize size = doc.page(pageIndex).size();
-        int longer = (int) Math.max(size.width(), size.height());
-        int dpi = (int) Math.max(72.0, (double) Math.round(72.0 * maxDimPx / longer));
-        try (PdfPage page = doc.page(pageIndex);
-             RenderedPageView view = JpdfiumLib.renderPageView(page.nativeHandle(), dpi)) {
-            return VipsEncoder.encodeToBytes(view, VipsEncodeOptions.defaults(format));
+        try (PdfPage page = doc.page(pageIndex)) {
+            PageSize size = page.size();
+            int longer = (int) Math.max(size.width(), size.height());
+            int dpi = (int) Math.max(1.0, (double) Math.round(72.0 * maxDimPx / longer));
+            try (RenderedPageView view = JpdfiumLib.renderPageView(page.nativeHandle(), dpi)) {
+                return VipsEncoder.encodeToBytes(view, VipsEncodeOptions.defaults(format));
+            }
         }
     }
 
