@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import org.apache.pdfbox.Loader;
@@ -37,6 +38,9 @@ import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import stirling.software.jpdfium.doc.ActionType;
+import stirling.software.jpdfium.doc.Bookmark;
+import stirling.software.jpdfium.doc.PdfBookmarkEditor;
 import stirling.software.jpdfium.model.StorageOptions;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.QpdfLib;
@@ -206,6 +210,38 @@ class PdfMergeSplitPreservationTest {
                     "a part with no field pages has no form");
             assertArrayEquals(new String[] {"2"},
                     doc.getDocumentCatalog().getPageLabels().getLabelsByPageIndices());
+        }
+    }
+
+    @Test
+    void manyRangesKeepRemappedBookmarks(@TempDir Path tmp) throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        assumeTrue(QpdfLib.isExtractRangesFilesSupported(), "needs the multi-range qpdf extract symbol");
+        Path plain = tmp.resolve("plain.pdf");
+        Files.write(plain, SyntheticPdfFactory.createDiverse(6));
+        Path source = tmp.resolve("bookmarked.pdf");
+        try (PdfDocument doc = PdfDocument.open(plain)) {
+            PdfBookmarkEditor.setBookmarks(doc, List.of(
+                    new Bookmark("First", 0, List.of(), ActionType.GOTO,
+                            Optional.empty(), Optional.empty()),
+                    new Bookmark("Fourth", 3, List.of(), ActionType.GOTO,
+                            Optional.empty(), Optional.empty())), source);
+        }
+        List<int[]> ranges = List.of(new int[] {0, 1}, new int[] {2, 3});
+        List<Path> outputs = List.of(tmp.resolve("part0.pdf"), tmp.resolve("part1.pdf"));
+
+        PdfSplit.extractPageRangesToFiles(source, ranges, outputs, StorageOptions.defaults());
+
+        try (PdfDocument part0 = PdfDocument.open(outputs.get(0));
+             PdfDocument part1 = PdfDocument.open(outputs.get(1))) {
+            assertEquals(2, part0.pageCount());
+            assertEquals(2, part1.pageCount());
+            Bookmark first = part0.bookmarks().getFirst();
+            assertEquals("First", first.title());
+            assertEquals(0, first.pageIndex(), "bookmark must stay on the first page of its part");
+            Bookmark fourth = part1.bookmarks().getFirst();
+            assertEquals("Fourth", fourth.title());
+            assertEquals(1, fourth.pageIndex(), "bookmark must be remapped into its part");
         }
     }
 

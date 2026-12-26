@@ -3,6 +3,7 @@ package stirling.software.jpdfium;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.foreign.MemorySegment;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -190,7 +191,15 @@ public final class PdfMerge {
                         expectedPages += doc.pageCount();
                     } catch (Exception _) {
                         allOpenable = false;
-                        probeFoundUnopenable = true;
+                        // Native open only sees a pathname, so it cannot reach
+                        // files on non-default filesystems (e.g. ZIP filesystems)
+                        // even when Files.readAllBytes can. Only a failure on an
+                        // existing default-filesystem regular file proves the
+                        // bytes-based fallback would fail too.
+                        if (p.getFileSystem().equals(FileSystems.getDefault())
+                                && Files.isRegularFile(p)) {
+                            probeFoundUnopenable = true;
+                        }
                         break;
                     }
                 }
@@ -225,8 +234,9 @@ public final class PdfMerge {
             throw new JPDFiumException("file-backed merge unavailable or failed");
         }
 
-        // The qpdf probe already proved an input cannot be opened by PDFium; the
-        // bytes-based qpdf fallback would read and reject the same broken path again.
+        // The qpdf probe already proved a default-filesystem input cannot be
+        // opened by PDFium; the bytes-based qpdf fallback would read and reject
+        // the same broken path again. Non-default-filesystem inputs stay eligible.
         if (!probeFoundUnopenable && PdfMerger.isSupported()) {
             try {
                 List<byte[]> inputBytes = new ArrayList<>(paths.size());

@@ -17,6 +17,7 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -105,6 +106,26 @@ class PdfSplitFallbackTest {
                         "middle part");
             }
         }
+    }
+
+    @Test
+    void autoFallbackStagesThroughDiskAfterNativeFileExtractFailure(@TempDir Path tmp)
+            throws Exception {
+        assumeProtectedSplit();
+        Path plain = tmp.resolve("plain.pdf");
+        Files.write(plain, SyntheticPdfFactory.createDiverse(6));
+        Path enc = protect(plain, tmp);
+        Path customTmp = tmp.resolve("auto-fallback-tmp");
+        StorageOptions auto = StorageOptions.builder().tempDir(customTmp).build();
+        Method helper = PdfSplit.class.getDeclaredMethod("extractPageRange",
+                PdfDocument.class, int.class, int.class, StorageOptions.class, boolean.class);
+        helper.setAccessible(true);
+        try (PdfDocument doc = PdfDocument.open(enc, PASSWORD);
+             PdfDocument part = (PdfDocument) helper.invoke(null, doc, 1, 4, auto, false)) {
+            assertEquals(4, part.pageCount());
+        }
+        assertTrue(Files.isDirectory(customTmp),
+                "AUTO fallback must stage intermediates on disk instead of forcing MEMORY");
     }
 
     @Test
