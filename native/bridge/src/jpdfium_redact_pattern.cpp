@@ -581,7 +581,8 @@ class CharBoxCache {
    public:
     struct Box {
         double l = 0, r = 0, b = 0, t = 0;
-        bool ok = false;  // has a box with height
+        bool present = false;  // FPDFText_GetCharBox succeeded
+        bool ok = false;       // has a box with height
     };
 
     explicit CharBoxCache(FPDF_TEXTPAGE textPage) : textPage_(textPage) {}
@@ -597,16 +598,40 @@ class CharBoxCache {
         boxes_.resize(n > 0 ? static_cast<size_t>(n) : 0);
         for (int i = 0; i < n; ++i) {
             Box& box = boxes_[static_cast<size_t>(i)];
-            box.ok =
-                FPDFText_GetCharBox(textPage_, i, &box.l, &box.r, &box.b, &box.t) && box.t > box.b;
+            box.present = FPDFText_GetCharBox(textPage_, i, &box.l, &box.r, &box.b, &box.t);
+            box.ok = box.present && box.t > box.b;
         }
         return boxes_;
+    }
+
+    // Raw box read, preserving FPDFText_GetCharBox's own success flag (a box
+    // with zero/negative height still counts). nullptr when the read failed.
+    const Box* boxAt(int index) {
+        const auto& all = boxes();
+        if (index < 0 || index >= static_cast<int>(all.size())) return nullptr;
+        const Box& box = all[static_cast<size_t>(index)];
+        return box.present ? &box : nullptr;
+    }
+
+    uint32_t unicodeAt(int index) {
+        if (!unicodeLoaded_) {
+            unicodeLoaded_ = true;
+            int n = FPDFText_CountChars(textPage_);
+            unicode_.resize(n > 0 ? static_cast<size_t>(n) : 0);
+            for (int i = 0; i < n; ++i) {
+                unicode_[static_cast<size_t>(i)] = FPDFText_GetUnicode(textPage_, i);
+            }
+        }
+        if (index < 0 || index >= static_cast<int>(unicode_.size())) return 0;
+        return unicode_[static_cast<size_t>(index)];
     }
 
    private:
     FPDF_TEXTPAGE textPage_;
     bool loaded_ = false;
     std::vector<Box> boxes_;
+    bool unicodeLoaded_ = false;
+    std::vector<uint32_t> unicode_;
 };
 }  // namespace
 
@@ -1242,15 +1267,16 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
 
             // Never expand backwards across whitespace or kerning gaps
             for (int p = fp - 1; p >= cs; p--) {
-                uint32_t u = FPDFText_GetUnicode(tp, run.chars[p]);
+                uint32_t u = chars.unicodeAt(run.chars[p]);
                 if (u <= 0x20 || u == 0xA0) {
                     cs = p + 1;
                     break;
                 }
-                double l1 = 0, r1 = 0, b1 = 0, t1 = 0;
-                double l2 = 0, r2 = 0, b2 = 0, t2 = 0;
-                if (FPDFText_GetCharBox(tp, run.chars[p], &l1, &r1, &b1, &t1) &&
-                    FPDFText_GetCharBox(tp, run.chars[p + 1], &l2, &r2, &b2, &t2)) {
+                const CharBoxCache::Box* box1 = chars.boxAt(run.chars[p]);
+                const CharBoxCache::Box* box2 = chars.boxAt(run.chars[p + 1]);
+                if (box1 && box2) {
+                    double l1 = box1->l, r1 = box1->r, b1 = box1->b, t1 = box1->t;
+                    double l2 = box2->l, b2 = box2->b, t2 = box2->t;
                     double w1 = std::abs(r1 - l1);
                     double h1 = std::abs(t1 - b1);
                     if (w1 >= h1) {
@@ -1270,15 +1296,16 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
             }
             // Never expand forwards across whitespace or kerning gaps
             for (int p = lp + 1; p <= ce; p++) {
-                uint32_t u = FPDFText_GetUnicode(tp, run.chars[p]);
+                uint32_t u = chars.unicodeAt(run.chars[p]);
                 if (u <= 0x20 || u == 0xA0) {
                     ce = p - 1;
                     break;
                 }
-                double l1 = 0, r1 = 0, b1 = 0, t1 = 0;
-                double l2 = 0, r2 = 0, b2 = 0, t2 = 0;
-                if (FPDFText_GetCharBox(tp, run.chars[p - 1], &l1, &r1, &b1, &t1) &&
-                    FPDFText_GetCharBox(tp, run.chars[p], &l2, &r2, &b2, &t2)) {
+                const CharBoxCache::Box* box1 = chars.boxAt(run.chars[p - 1]);
+                const CharBoxCache::Box* box2 = chars.boxAt(run.chars[p]);
+                if (box1 && box2) {
+                    double l1 = box1->l, r1 = box1->r, b1 = box1->b, t1 = box1->t;
+                    double l2 = box2->l, b2 = box2->b, t2 = box2->t;
                     double w1 = std::abs(r1 - l1);
                     double h1 = std::abs(t1 - b1);
                     if (w1 >= h1) {
