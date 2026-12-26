@@ -130,6 +130,14 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- `IccCmykTransform` caches up to 4 validated 33x33x33 RGB-to-CMYK lookup
+  tables by profile SHA-256 and byte equality (about 576 KB maximum), keeping
+  LUT generation local and thread-safe. `PdfFontEmbedder.embedMissing` and
+  `embedMissingTo` return early when no substitutable unembedded fonts remain,
+  skip `indexFor` directory scans on empty work, match font extensions without
+  regex overhead, and pass file metadata from directory traversal.
+  `PdfXConverter.checkMetadata` scans all PDF/X markers in one file pass.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,

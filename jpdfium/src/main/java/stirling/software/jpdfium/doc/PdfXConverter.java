@@ -247,14 +247,19 @@ public final class PdfXConverter {
             throw new JPDFiumException("PDF/X metadata check requires the output intent profile");
         }
         validateCmykProfile(options.outputIntentProfile());
-        if (!containsAll(pdf, new byte[][] {ascii("/OutputIntents")})) {
+        boolean[] found = findMarkers(pdf, new byte[][] {
+                ascii("/OutputIntents"),
+                ascii("/GTS_PDFX"),
+                ascii("GTS_PDFXVersion"),
+                ascii(options.standard().gtsVersion())
+        });
+        if (!found[0]) {
             throw new JPDFiumException("PDF/X metadata check: missing /OutputIntents");
         }
-        if (!containsAll(pdf, new byte[][] {ascii("/GTS_PDFX")})) {
+        if (!found[1]) {
             throw new JPDFiumException("PDF/X metadata check: missing GTS_PDFX metadata");
         }
-        if (!containsAll(pdf, new byte[][] {
-                ascii("GTS_PDFXVersion"), ascii(options.standard().gtsVersion())})) {
+        if (!found[2] || !found[3]) {
             throw new JPDFiumException("PDF/X metadata check: mismatched GTS_PDFXVersion");
         }
     }
@@ -263,7 +268,7 @@ public final class PdfXConverter {
         return value.getBytes(StandardCharsets.US_ASCII);
     }
 
-    private static boolean containsAll(Path pdf, byte[][] markers) throws IOException {
+    private static boolean[] findMarkers(Path pdf, byte[][] markers) throws IOException {
         int overlap = 0;
         for (byte[] marker : markers) {
             overlap = Math.max(overlap, marker.length - 1);
@@ -280,13 +285,13 @@ public final class PdfXConverter {
                 for (int i = 0; i < markers.length; i++) {
                     if (!found[i]) found[i] = contains(chunk, markers[i]);
                 }
-                if (allFound(found)) return true;
+                if (allFound(found)) return found;
                 int keep = Math.min(overlap, chunk.length);
                 carry = new byte[keep];
                 System.arraycopy(chunk, chunk.length - keep, carry, 0, keep);
             }
         }
-        return allFound(found);
+        return found;
     }
 
     private static boolean contains(byte[] haystack, byte[] needle) {
