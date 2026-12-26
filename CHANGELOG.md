@@ -236,6 +236,14 @@ publishing workflows, not library releases, so they are not listed here.
   `FPDFPageObjMark_GetName` binding with the platform `unsigned long` width for
   both buffer length and output length, then decoded as UTF-16LE, instead of
   invoking a three-argument handle and decoding a fixed buffer as UTF-8.
+
+- `PdfResourceDedup.analyze` now fingerprints image dimensions, raw stream
+  length, and raw encoded stream bytes via SHA-256 instead of hashing only
+  dimensions, avoiding false duplicate groups across same-sized images. It also
+  opens pages read-only, reuses one `Arena` per page and one `MessageDigest`
+  per document, removes the duplicate pixel-size lookup and unused bounds call,
+  and formats hex with `HexFormat`.
+
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
   ended, the rounding error from rewriting the text could make the audit count
