@@ -155,7 +155,7 @@ public final class PdfRepair {
             }
         }
 
-        RepairResult coreResult = RepairLib.repair(current, flags);
+        RepairResult coreResult = RepairLib.repair(current, flags, writeDiagnostics);
 
         if (usePdfioFallback && !coreResult.isUsable()) {
             RepairResult pdfioResult = RepairLib.pdfioRepair(current);

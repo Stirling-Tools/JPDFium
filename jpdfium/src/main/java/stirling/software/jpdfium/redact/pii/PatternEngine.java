@@ -125,7 +125,38 @@ public final class PatternEngine implements AutoCloseable {
      * @return true if the number passes Luhn validation
      */
     public static boolean validateCreditCard(String number) {
-        return Pcre2Lib.luhnValidate(number);
+        if (number == null) {
+            return false;
+        }
+        int[] digits = new int[19];
+        int n = 0;
+        for (int i = 0; i < number.length(); i++) {
+            char c = number.charAt(i);
+            if (c >= '0' && c <= '9') {
+                if (n == 19) {
+                    return false;
+                }
+                digits[n++] = c - '0';
+            } else if (c != ' ' && c != '-' && c != '\t' && c != '\n' && c != '\r') {
+                return false;
+            }
+        }
+        // Credit cards: 13-19 digits (Visa 13/16/19, MC/Amex/Discover 15-16).
+        if (n < 13) {
+            return false;
+        }
+        int sum = 0;
+        for (int i = n - 1, alt = 0; i >= 0; i--, alt ^= 1) {
+            int d = digits[i];
+            if (alt != 0) {
+                d *= 2;
+                if (d > 9) {
+                    d -= 9;
+                }
+            }
+            sum += d;
+        }
+        return sum % 10 == 0;
     }
 
     public int patternCount() {

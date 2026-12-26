@@ -51,17 +51,17 @@ public final class FontLib {
 
     // Subsetting copies only the output; the source font is read during the call.
     private static final MethodHandle jpdfium_font_subset =
-            Symbols.downcallOptional("jpdfium_font_subset",
+            Symbols.downcallOptionalUnguarded("jpdfium_font_subset",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT,
                             JAVA_INT, ADDRESS, ADDRESS));
 
     // Shaping only reads the font program during the call (see above).
     private static final MethodHandle jpdfium_text_shape =
-            Symbols.downcallOptional("jpdfium_text_shape",
+            Symbols.downcallOptionalUnguarded("jpdfium_text_shape",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS));
 
     private static final MethodHandle jpdfium_text_shape_packed =
-            Symbols.downcallOptional("jpdfium_text_shape_packed",
+            Symbols.downcallOptionalUnguarded("jpdfium_text_shape_packed",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS, ADDRESS));
 
     // jpdfium_shaped_glyph: six int32 fields per glyph.
@@ -122,78 +122,76 @@ public final class FontLib {
         if (!Float.isFinite(fontSize) || fontSize <= 0 || fontSize > Integer.MAX_VALUE / 64.0) {
             throw new IllegalArgumentException("fontSize must be finite and fit a 26.6 fixed-point scale");
         }
-        return PdfiumRuntime.execute(() -> {
-            try {
-                if (jpdfium_text_shape_packed != null) {
-                    try (Arena a = Arena.ofConfined()) {
-                        // One allocation for both out-params: pointer at 0,
-                        // glyph count at ADDRESS.byteSize().
-                        // ADDRESS layout requests pointer alignment: the native
-                        // shaper writes a pointer at offset 0, so the block
-                        // must not come back byte-aligned only.
-                        MemorySegment outSeg = a.allocate(ADDRESS, 2);
-                        MemorySegment countSeg = outSeg.asSlice(
-                                ADDRESS.byteSize(), JAVA_INT.byteSize());
-                        JpdfiumLib.check((int) jpdfium_text_shape_packed.invokeExact(
-                                a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
-                                a.allocateFrom(text), fontSize, outSeg, countSeg), "textShape");
-                        int count = countSeg.get(JAVA_INT, 0);
-                        if (count <= 0) {
-                            return List.of();
-                        }
-                        MemorySegment packedPtr = outSeg.get(ADDRESS, 0);
-                        try {
-                            int[] v = packedPtr.reinterpret((long) count * SHAPED_GLYPH_BYTES)
-                                    .toArray(JAVA_INT);
-                            List<ShapedGlyph> out = new ArrayList<>(count);
-                            for (int i = 0; i < count; i++) {
-                                // Packed order: glyph, cluster, ax, ay, dx, dy.
-                                int o = i * SHAPED_GLYPH_INTS;
-                                out.add(new ShapedGlyph(
-                                        v[o],
-                                        v[o + 2] / 64f,
-                                        v[o + 3] / 64f,
-                                        v[o + 4] / 64f,
-                                        v[o + 5] / 64f,
-                                        v[o + 1]));
-                            }
-                            return out;
-                        } finally {
-                            JpdfiumH.jpdfium_free_buffer(packedPtr);
-                        }
-                    }
-                }
+        try {
+            if (jpdfium_text_shape_packed != null) {
                 try (Arena a = Arena.ofConfined()) {
-                    MemorySegment ptrSeg = a.allocate(ADDRESS);
-                    JpdfiumLib.check((int) jpdfium_text_shape.invokeExact(
+                    // One allocation for both out-params: pointer at 0,
+                    // glyph count at ADDRESS.byteSize().
+                    // ADDRESS layout requests pointer alignment: the native
+                    // shaper writes a pointer at offset 0, so the block
+                    // must not come back byte-aligned only.
+                    MemorySegment outSeg = a.allocate(ADDRESS, 2);
+                    MemorySegment countSeg = outSeg.asSlice(
+                            ADDRESS.byteSize(), JAVA_INT.byteSize());
+                    JpdfiumLib.check((int) jpdfium_text_shape_packed.invokeExact(
                             a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
-                            a.allocateFrom(text), fontSize, ptrSeg), "textShape");
-                    MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
-                    String json;
+                            a.allocateFrom(text), fontSize, outSeg, countSeg), "textShape");
+                    int count = countSeg.get(JAVA_INT, 0);
+                    if (count <= 0) {
+                        return List.of();
+                    }
+                    MemorySegment packedPtr = outSeg.get(ADDRESS, 0);
                     try {
-                        json = FfmHelper.readNativeString(strPtr);
+                        int[] v = packedPtr.reinterpret((long) count * SHAPED_GLYPH_BYTES)
+                                .toArray(JAVA_INT);
+                        List<ShapedGlyph> out = new ArrayList<>(count);
+                        for (int i = 0; i < count; i++) {
+                            // Packed order: glyph, cluster, ax, ay, dx, dy.
+                            int o = i * SHAPED_GLYPH_INTS;
+                            out.add(new ShapedGlyph(
+                                    v[o],
+                                    v[o + 2] / 64f,
+                                    v[o + 3] / 64f,
+                                    v[o + 4] / 64f,
+                                    v[o + 5] / 64f,
+                                    v[o + 1]));
+                        }
+                        return out;
                     } finally {
-                        JpdfiumH.jpdfium_free_string(strPtr);
+                        JpdfiumH.jpdfium_free_buffer(packedPtr);
                     }
-                    List<Map<String, String>> rows = NativeJsonParser.parseArray(json);
-                    List<ShapedGlyph> out = new ArrayList<>(rows.size());
-                    for (Map<String, String> row : rows) {
-                        out.add(new ShapedGlyph(
-                                Integer.parseInt(row.get("g")),
-                                Integer.parseInt(row.get("ax")) / 64f,
-                                Integer.parseInt(row.get("ay")) / 64f,
-                                Integer.parseInt(row.get("dx")) / 64f,
-                                Integer.parseInt(row.get("dy")) / 64f,
-                                Integer.parseInt(row.get("cluster"))));
-                    }
-                    return out;
                 }
-            } catch (JPDFiumException e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
             }
-        });
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment ptrSeg = a.allocate(ADDRESS);
+                JpdfiumLib.check((int) jpdfium_text_shape.invokeExact(
+                        a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
+                        a.allocateFrom(text), fontSize, ptrSeg), "textShape");
+                MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
+                String json;
+                try {
+                    json = FfmHelper.readNativeString(strPtr);
+                } finally {
+                    JpdfiumH.jpdfium_free_string(strPtr);
+                }
+                List<Map<String, String>> rows = NativeJsonParser.parseArray(json);
+                List<ShapedGlyph> out = new ArrayList<>(rows.size());
+                for (Map<String, String> row : rows) {
+                    out.add(new ShapedGlyph(
+                            Integer.parseInt(row.get("g")),
+                            Integer.parseInt(row.get("ax")) / 64f,
+                            Integer.parseInt(row.get("ay")) / 64f,
+                            Integer.parseInt(row.get("dx")) / 64f,
+                            Integer.parseInt(row.get("dy")) / 64f,
+                            Integer.parseInt(row.get("cluster"))));
+                }
+                return out;
+            }
+        } catch (JPDFiumException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
     }
 
     public static byte[] getData(long page, int fontIndex) {
@@ -292,30 +290,28 @@ public final class FontLib {
     }
 
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
-        return PdfiumRuntime.execute(() -> {
-            try (Arena a = Arena.ofConfined()) {
-                if (jpdfium_font_subset == null) {
-                    throw new JPDFiumException("jpdfium_font_subset not in this native build");
-                }
-                MemorySegment ptrSeg = a.allocate(ADDRESS);
-                MemorySegment lenSeg = a.allocate(JAVA_LONG);
-                JpdfiumLib.check((int) jpdfium_font_subset.invokeExact(
-                        a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
-                        a.allocateFrom(JAVA_INT, codepoints), codepoints.length,
-                        retainGids ? 1 : 0,
-                        ptrSeg, lenSeg), "fontSubset");
-                MemorySegment nativePtr = ptrSeg.get(ADDRESS, 0);
-                long len = lenSeg.get(JAVA_LONG, 0);
-                byte[] result = nativePtr.reinterpret(len).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(nativePtr);
-                return result;
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
-                if (t instanceof JPDFiumException jpdfiumException) {
-                    throw jpdfiumException;
-                }
-                throw new JPDFiumException("fontSubset failed", t);
+        try (Arena a = Arena.ofConfined()) {
+            if (jpdfium_font_subset == null) {
+                throw new JPDFiumException("jpdfium_font_subset not in this native build");
             }
-        });
+            MemorySegment ptrSeg = a.allocate(ADDRESS);
+            MemorySegment lenSeg = a.allocate(JAVA_LONG);
+            JpdfiumLib.check((int) jpdfium_font_subset.invokeExact(
+                    a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
+                    a.allocateFrom(JAVA_INT, codepoints), codepoints.length,
+                    retainGids ? 1 : 0,
+                    ptrSeg, lenSeg), "fontSubset");
+            MemorySegment nativePtr = ptrSeg.get(ADDRESS, 0);
+            long len = lenSeg.get(JAVA_LONG, 0);
+            byte[] result = nativePtr.reinterpret(len).toArray(JAVA_BYTE);
+            JpdfiumH.jpdfium_free_buffer(nativePtr);
+            return result;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            if (t instanceof JPDFiumException jpdfiumException) {
+                throw jpdfiumException;
+            }
+            throw new JPDFiumException("fontSubset failed", t);
+        }
     }
 }

@@ -1065,18 +1065,20 @@ public final class JpdfiumLib {
     public static SvgRaster svgToNative(byte[] svg, int width, int height) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment cSvg = arena.allocateFrom(JAVA_BYTE, svg);
-            return PdfiumRuntime.execute(() -> {
-                check(JpdfiumH.jpdfium_rust_svg_to_rgba(cSvg, svg.length, width, height,
-                        ADDR_SCRATCH, LONG_SCRATCH, INT_SCRATCH, INT2_SCRATCH), "svgToNative");
-                MemorySegment ptr = ADDR_SCRATCH.get(ADDRESS, 0);
-                long len = checkNativeBuffer(ptr, LONG_SCRATCH.get(JAVA_LONG, 0), "svgToNative", false);
-                int w = INT_SCRATCH.get(JAVA_INT, 0);
-                int h = INT2_SCRATCH.get(JAVA_INT, 0);
-                if (ptr == null) {
-                    throw new JPDFiumException("svgToNative returned no buffer");
-                }
-                return new SvgRaster(ptr.reinterpret(len), w, h);
-            });
+            MemorySegment ptrSeg = arena.allocate(ADDRESS);
+            MemorySegment lenSeg = arena.allocate(JAVA_LONG);
+            MemorySegment wSeg = arena.allocate(JAVA_INT);
+            MemorySegment hSeg = arena.allocate(JAVA_INT);
+            check(JpdfiumH.jpdfium_rust_svg_to_rgba(cSvg, svg.length, width, height,
+                    ptrSeg, lenSeg, wSeg, hSeg), "svgToNative");
+            MemorySegment ptr = ptrSeg.get(ADDRESS, 0);
+            long len = checkNativeBuffer(ptr, lenSeg.get(JAVA_LONG, 0), "svgToNative", false);
+            int w = wSeg.get(JAVA_INT, 0);
+            int h = hSeg.get(JAVA_INT, 0);
+            if (ptr == null) {
+                throw new JPDFiumException("svgToNative returned no buffer");
+            }
+            return new SvgRaster(ptr.reinterpret(len), w, h);
         }
     }
 
