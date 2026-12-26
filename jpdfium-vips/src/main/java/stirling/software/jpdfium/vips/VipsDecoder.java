@@ -120,32 +120,44 @@ public final class VipsDecoder {
             throw new VipsUnavailableException(VipsAvailability.installMessage(state));
         }
         List<byte[]> frames = new ArrayList<>();
+        String p = path.toAbsolutePath().toString();
+        int[] pageCount = {1};
         Vips.run((Arena arena) -> {
-            String p = path.toAbsolutePath().toString();
             VImage probe = VImage.newFromFile(arena, p,
                     VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
             Integer nPages = probe.getInt("n-pages");
-            if (nPages == null || nPages <= 1) {
-                checkDimensions(probe);
-                Integer interlaced = probe.getInt("interlaced");
+            pageCount[0] = nPages == null || nPages <= 1 ? 1 : nPages;
+        });
+        int nPages = pageCount[0];
+        if (nPages == 1) {
+            Vips.run((Arena arena) -> {
+                VImage pageImg = VImage.newFromFile(arena, p,
+                        VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
+                checkDimensions(pageImg);
+                Integer interlaced = pageImg.getInt("interlaced");
                 if (interlaced != null && interlaced != 0) {
-                    probe = probe.copyMemory();
+                    pageImg = pageImg.copyMemory();
                 }
-                frames.add(toRgbaFrame(probe));
-            } else {
-                if (MAX_FRAMES > 0 && nPages > MAX_FRAMES) {
-                    throw new IllegalArgumentException("Frame count " + nPages
-                            + " exceeds jpdfium.image.max_frames=" + MAX_FRAMES);
-                }
-                long totalPixels = 0;
-                for (int i = 0; i < nPages; i++) {
+                frames.add(toRgbaFrame(pageImg));
+            });
+        } else {
+            if (MAX_FRAMES > 0 && nPages > MAX_FRAMES) {
+                throw new IllegalArgumentException("Frame count " + nPages
+                        + " exceeds jpdfium.image.max_frames=" + MAX_FRAMES);
+            }
+            long[] totalPixels = {0};
+            for (int i = 0; i < nPages; i++) {
+                final int pageIndex = i;
+                // One arena per page so the decoded native image and its pixel
+                // buffer are released before the next page is decoded.
+                Vips.run((Arena arena) -> {
                     VImage pageImg = VImage.newFromFile(arena, p,
-                            VipsOption.Int("page", i),
+                            VipsOption.Int("page", pageIndex),
                             VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
                     checkDimensions(pageImg);
-                    totalPixels += (long) pageImg.getWidth() * pageImg.getHeight();
-                    if (MAX_AGGREGATE_PIXELS > 0 && totalPixels > MAX_AGGREGATE_PIXELS) {
-                        throw new IllegalArgumentException("Aggregate pixel count " + totalPixels
+                    totalPixels[0] += (long) pageImg.getWidth() * pageImg.getHeight();
+                    if (MAX_AGGREGATE_PIXELS > 0 && totalPixels[0] > MAX_AGGREGATE_PIXELS) {
+                        throw new IllegalArgumentException("Aggregate pixel count " + totalPixels[0]
                                 + " exceeds jpdfium.image.max_aggregate_pixels="
                                 + MAX_AGGREGATE_PIXELS);
                     }
@@ -154,9 +166,9 @@ public final class VipsDecoder {
                         pageImg = pageImg.copyMemory();
                     }
                     frames.add(toRgbaFrame(pageImg));
-                }
+                });
             }
-        });
+        }
         return frames;
     }
 
@@ -172,31 +184,43 @@ public final class VipsDecoder {
             throw new VipsUnavailableException(VipsAvailability.installMessage(state));
         }
         List<byte[]> frames = new ArrayList<>();
+        int[] pageCount = {1};
         Vips.run((Arena arena) -> {
             VImage probe = VImage.newFromBytes(arena, imageBytes,
                     VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
             Integer nPages = probe.getInt("n-pages");
-            if (nPages == null || nPages <= 1) {
-                checkDimensions(probe);
-                Integer interlaced = probe.getInt("interlaced");
+            pageCount[0] = nPages == null || nPages <= 1 ? 1 : nPages;
+        });
+        int nPages = pageCount[0];
+        if (nPages == 1) {
+            Vips.run((Arena arena) -> {
+                VImage pageImg = VImage.newFromBytes(arena, imageBytes,
+                        VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
+                checkDimensions(pageImg);
+                Integer interlaced = pageImg.getInt("interlaced");
                 if (interlaced != null && interlaced != 0) {
-                    probe = probe.copyMemory();
+                    pageImg = pageImg.copyMemory();
                 }
-                frames.add(toRgbaFrame(probe));
-            } else {
-                if (MAX_FRAMES > 0 && nPages > MAX_FRAMES) {
-                    throw new IllegalArgumentException("Frame count " + nPages
-                            + " exceeds jpdfium.image.max_frames=" + MAX_FRAMES);
-                }
-                long totalPixels = 0;
-                for (int i = 0; i < nPages; i++) {
+                frames.add(toRgbaFrame(pageImg));
+            });
+        } else {
+            if (MAX_FRAMES > 0 && nPages > MAX_FRAMES) {
+                throw new IllegalArgumentException("Frame count " + nPages
+                        + " exceeds jpdfium.image.max_frames=" + MAX_FRAMES);
+            }
+            long[] totalPixels = {0};
+            for (int i = 0; i < nPages; i++) {
+                final int pageIndex = i;
+                // One arena per page so the decoded native image and its pixel
+                // buffer are released before the next page is decoded.
+                Vips.run((Arena arena) -> {
                     VImage pageImg = VImage.newFromBytes(arena, imageBytes,
-                            VipsOption.Int("page", i),
+                            VipsOption.Int("page", pageIndex),
                             VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
                     checkDimensions(pageImg);
-                    totalPixels += (long) pageImg.getWidth() * pageImg.getHeight();
-                    if (MAX_AGGREGATE_PIXELS > 0 && totalPixels > MAX_AGGREGATE_PIXELS) {
-                        throw new IllegalArgumentException("Aggregate pixel count " + totalPixels
+                    totalPixels[0] += (long) pageImg.getWidth() * pageImg.getHeight();
+                    if (MAX_AGGREGATE_PIXELS > 0 && totalPixels[0] > MAX_AGGREGATE_PIXELS) {
+                        throw new IllegalArgumentException("Aggregate pixel count " + totalPixels[0]
                                 + " exceeds jpdfium.image.max_aggregate_pixels="
                                 + MAX_AGGREGATE_PIXELS);
                     }
@@ -205,9 +229,9 @@ public final class VipsDecoder {
                         pageImg = pageImg.copyMemory();
                     }
                     frames.add(toRgbaFrame(pageImg));
-                }
+                });
             }
-        });
+        }
         return frames;
     }
 

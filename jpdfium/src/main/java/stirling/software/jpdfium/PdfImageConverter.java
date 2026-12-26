@@ -315,7 +315,7 @@ public final class PdfImageConverter {
         for (Path path : imagePaths) {
             frames.addAll(ImageCodecs.decodeFrames(path));
         }
-        return embedRgbaImages(frames, options);
+        return embedRgbaImages(frames, options, true);
     }
 
     /**
@@ -335,7 +335,7 @@ public final class PdfImageConverter {
         for (byte[] data : imageBytes) {
             frames.addAll(ImageCodecs.decodeFrames(data));
         }
-        return embedRgbaImages(frames, options);
+        return embedRgbaImages(frames, options, true);
     }
 
     /**
@@ -355,7 +355,7 @@ public final class PdfImageConverter {
         for (InputStream in : streams) {  // NOPMD - caller owns the input streams
             frames.addAll(ImageCodecs.decodeFrames(in));
         }
-        return embedRgbaImages(frames, options);
+        return embedRgbaImages(frames, options, true);
     }
 
     /**
@@ -380,7 +380,7 @@ public final class PdfImageConverter {
         for (BufferedImage image : images) {
             frames.add(ImageCodecs.frameFromImage(image));
         }
-        return embedRgbaImages(frames, options);
+        return embedRgbaImages(frames, options, true);
     }
 
     /**
@@ -393,11 +393,16 @@ public final class PdfImageConverter {
      * logic lives in one place.
      */
     public static PdfDocument embedRgbaImages(List<byte[]> rgbaFrames, ImageToPdfOptions options) {
+        return embedRgbaImages(rgbaFrames, options, false);
+    }
+
+    private static PdfDocument embedRgbaImages(List<byte[]> rgbaFrames, ImageToPdfOptions options,
+                                               boolean allowMutate) {
         if (rgbaFrames.isEmpty()) {
             throw new IllegalArgumentException("At least one image is required");
         }
+        long docHandle = 0;
         try {
-            long docHandle = 0;
             boolean first = true;
 
             for (byte[] rgba : rgbaFrames) {
@@ -428,7 +433,9 @@ public final class PdfImageConverter {
                 }
 
                 if (options.colorType() == ColorType.GRAY || options.colorType() == ColorType.BINARY) {
-                    rgba = rgba.clone();
+                    if (!allowMutate) {
+                        rgba = rgba.clone();
+                    }
                     applyColorType(rgba, w, h, options.colorType());
                 }
 
@@ -448,8 +455,18 @@ public final class PdfImageConverter {
             }
 
             return new PdfDocument(docHandle);
-        } catch (Exception e) {
-            throw new UncheckedIOException("Failed to create PDF from images", new IOException(e));
+        } catch (Throwable t) {
+            if (docHandle != 0) {
+                try {
+                    JpdfiumLib.docClose(docHandle);
+                } catch (Throwable closeError) {
+                    t.addSuppressed(closeError);
+                }
+            }
+            if (t instanceof Error err) {
+                throw err;
+            }
+            throw new UncheckedIOException("Failed to create PDF from images", new IOException(t));
         }
     }
 

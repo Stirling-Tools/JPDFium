@@ -1353,9 +1353,11 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_doc_sanitize_report(doc, ADDR_SCRATCH), "docSanitizeReport");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
-            return result;
+            try {
+                return FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
+            } finally {
+                JpdfiumH.jpdfium_free_string(strPtr);
+            }
         });
     }
 
@@ -1402,9 +1404,11 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_text_get_chars(page, ADDR_SCRATCH), "textGetChars");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
-            return result;
+            try {
+                return FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
+            } finally {
+                JpdfiumH.jpdfium_free_string(strPtr);
+            }
         });
     }
 
@@ -1414,9 +1418,11 @@ public final class JpdfiumLib {
             return PdfiumRuntime.execute(() -> {
                 check(JpdfiumH.jpdfium_text_find(page, cQuery, ADDR_SCRATCH), "textFind");
                 MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-                JpdfiumH.jpdfium_free_string(strPtr);
-                return result;
+                try {
+                    return FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
+                } finally {
+                    JpdfiumH.jpdfium_free_string(strPtr);
+                }
             });
         }
     }
@@ -1642,9 +1648,11 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_text_get_char_positions(page, ADDR_SCRATCH), "textGetCharPositions");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
-            return result;
+            try {
+                return FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
+            } finally {
+                JpdfiumH.jpdfium_free_string(strPtr);
+            }
         });
     }
 
@@ -1804,9 +1812,11 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_annot_get_redacts_json(page, ADDR_SCRATCH), "annotGetRedactsJson");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
-            return result;
+            try {
+                return FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
+            } finally {
+                JpdfiumH.jpdfium_free_string(strPtr);
+            }
         });
     }
 
@@ -1959,9 +1969,11 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_signature_info(doc, index, ADDR_SCRATCH), "signatureInfo");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
-            return result;
+            try {
+                return FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
+            } finally {
+                JpdfiumH.jpdfium_free_string(strPtr);
+            }
         });
     }
 
@@ -1971,12 +1983,14 @@ public final class JpdfiumLib {
             check(JpdfiumH.jpdfium_signature_digest(doc, index, algorithm, ADDR_SCRATCH, LONG_SCRATCH),
                     "signatureDigest");
             MemorySegment nativePtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            long len = checkNativeBuffer(nativePtr, LONG_SCRATCH.get(JAVA_LONG, 0), "signatureDigest", false);
-            byte[] result = nativePtr == null ? new byte[0] : nativePtr.reinterpret(len).toArray(JAVA_BYTE);
-            if (nativePtr != null) {
-                JpdfiumH.jpdfium_free_buffer(nativePtr);
+            try {
+                long len = checkNativeBuffer(nativePtr, LONG_SCRATCH.get(JAVA_LONG, 0), "signatureDigest", false);
+                return nativePtr == null ? new byte[0] : nativePtr.reinterpret(len).toArray(JAVA_BYTE);
+            } finally {
+                if (nativePtr != null) {
+                    JpdfiumH.jpdfium_free_buffer(nativePtr);
+                }
             }
-            return result;
         });
     }
 }

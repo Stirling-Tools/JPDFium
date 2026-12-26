@@ -237,11 +237,20 @@ public final class PdfPipeline {
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to create pipeline flush temp file", e);
         }
-        doc.saveTo(tempPipelineFile, SaveOptions.ephemeral());
-        doc.close();
-        // Owned temp: close() deletes the file, so periodic flushes cannot
-        // accumulate on disk in long-running processes.
-        return PdfDocument.openTemp(tempPipelineFile);
+        try {
+            doc.saveTo(tempPipelineFile, SaveOptions.ephemeral());
+            doc.close();
+            // Owned temp: close() deletes the file, so periodic flushes cannot
+            // accumulate on disk in long-running processes.
+            return PdfDocument.openTemp(tempPipelineFile);
+        } catch (Throwable t) {
+            try {
+                Files.deleteIfExists(tempPipelineFile);
+            } catch (IOException cleanupError) {
+                t.addSuppressed(cleanupError);
+            }
+            throw t;
+        }
     }
 
     /**
@@ -704,9 +713,9 @@ public final class PdfPipeline {
 
     private static Path createPipelineTemp(String infix) {
         try {
-            Path tmp = Files.createTempFile("jpdfium-pipeline-" + infix, ".pdf");
-            tmp.toFile().deleteOnExit();
-            return tmp;
+            // Callers own and delete these files in their finally blocks; avoiding
+            // deleteOnExit keeps the JVM-global hook from retaining every path.
+            return Files.createTempFile("jpdfium-pipeline-" + infix, ".pdf");
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to create pipeline temp file", e);
         }
@@ -717,7 +726,7 @@ public final class PdfPipeline {
             try {
                 Files.deleteIfExists(p);
             } catch (IOException _) {
-                // Best-effort: deleteOnExit is the backstop.
+                // Best-effort: cleanup must not mask the pipeline result.
             }
         }
     }

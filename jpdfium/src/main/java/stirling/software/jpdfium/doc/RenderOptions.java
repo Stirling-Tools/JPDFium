@@ -133,17 +133,20 @@ public final class RenderOptions {
                                 }
                             });
                 }
-                byte[] tight = buffer.reinterpret((long) stride * h).toArray(ValueLayout.JAVA_BYTE);
-                byte[] packed = new byte[w * h * 4];
-                for (int row = 0; row < h; row++) {
-                    System.arraycopy(tight, row * stride, packed, row * w * 4, w * 4);
-                }
-                bitmapDestroyed = true;
-                PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
                 // Shared arena owned by the view: deterministic close, single copy.
                 Arena owned = Arena.ofShared();
                 try {
-                    MemorySegment packedView = owned.allocateFrom(ValueLayout.JAVA_BYTE, packed);
+                    long packedBytes = (long) w * h * 4L;
+                    MemorySegment packedView = owned.allocate(packedBytes);
+                    MemorySegment padded = buffer.reinterpret((long) stride * h);
+                    long rowBytes = (long) w * 4L;
+                    for (int row = 0; row < h; row++) {
+                        MemorySegment.copy(padded, ValueLayout.JAVA_BYTE,
+                                (long) row * stride, packedView, ValueLayout.JAVA_BYTE,
+                                (long) row * rowBytes, rowBytes);
+                    }
+                    bitmapDestroyed = true;
+                    PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
                     return new RenderedPageView(w, h, w * 4, 4, PixelFormat.RGBA_STRAIGHT,
                             packedView, owned::close);
                 } catch (Throwable t) {
