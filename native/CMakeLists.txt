@@ -1020,6 +1020,28 @@ if(JPDFIUM_BUILD_TESTS)
         target_compile_options(staging_publish PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME staging_publish COMMAND staging_publish)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(JPDFIUM_TEST_OPENJPEG QUIET "libopenjp2>=2.5.0")
+        if(JPDFIUM_TEST_OPENJPEG_FOUND)
+            add_executable(openjpeg_bounds
+                bridge/tests/openjpeg_bounds.cpp
+                bridge/src/jpdfium_openjpeg.cpp)
+            target_include_directories(openjpeg_bounds PRIVATE
+                bridge/include
+                ${JPDFIUM_TEST_OPENJPEG_INCLUDE_DIRS})
+            target_compile_definitions(openjpeg_bounds PRIVATE JPDFIUM_HAS_OPENJPEG=1)
+            target_link_directories(openjpeg_bounds PRIVATE
+                ${JPDFIUM_TEST_OPENJPEG_LIBRARY_DIRS})
+            target_link_libraries(openjpeg_bounds PRIVATE ${JPDFIUM_TEST_OPENJPEG_LIBRARIES})
+            if(NOT MSVC)
+                target_compile_options(openjpeg_bounds PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            else()
+                target_compile_definitions(openjpeg_bounds PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+            endif()
+            add_test(NAME openjpeg_bounds COMMAND openjpeg_bounds)
+        endif()
+    endif()
     # Test environment. ENVIRONMENT is a whole-property value, so every
     # contributor has to append here: setting it twice silently drops the first
     # assignment, which previously cost the component-build library path as soon
