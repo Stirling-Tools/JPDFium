@@ -675,7 +675,53 @@ if(JPDFIUM_USE_PDFIUM)
     set(CMAKE_FIND_LIBRARY_SUFFIXES ${_jpdfium_saved_find_library_suffixes})
     unset(_jpdfium_saved_find_library_suffixes)
     unset(_jpdfium_libdeflate_static_names)
+    # On Apple platforms a Homebrew archive may be built only for the host
+    # architecture (e.g. arm64) while the target requests x86_64. Inspect the
+    # archive and fall back to zlib instead of failing at link time.
+    set(_jpdfium_libdeflate_arch_ok TRUE)
+    if(APPLE AND EXISTS "${JPDFIUM_LIBDEFLATE_STATIC}")
+        set(_jpdfium_libdeflate_required_arches "")
+        if(CMAKE_OSX_ARCHITECTURES)
+            set(_jpdfium_libdeflate_required_arches ${CMAKE_OSX_ARCHITECTURES})
+        elseif(CMAKE_SYSTEM_PROCESSOR)
+            set(_jpdfium_libdeflate_required_arches "${CMAKE_SYSTEM_PROCESSOR}")
+        endif()
+        if(_jpdfium_libdeflate_required_arches)
+            execute_process(
+                COMMAND lipo -archs "${JPDFIUM_LIBDEFLATE_STATIC}"
+                OUTPUT_VARIABLE _jpdfium_libdeflate_archive_arches
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET
+                RESULT_VARIABLE _jpdfium_libdeflate_lipo_result)
+            if(NOT _jpdfium_libdeflate_lipo_result EQUAL 0)
+                set(_jpdfium_libdeflate_arch_ok FALSE)
+                message(STATUS
+                    "libdeflate: unable to inspect ${JPDFIUM_LIBDEFLATE_STATIC} architectures; using zlib")
+            else()
+                set(_jpdfium_libdeflate_archive_arch_list "${_jpdfium_libdeflate_archive_arches}")
+                string(REPLACE " " ";" _jpdfium_libdeflate_archive_arch_list
+                    "${_jpdfium_libdeflate_archive_arch_list}")
+                foreach(_jpdfium_arch IN LISTS _jpdfium_libdeflate_required_arches)
+                    list(FIND _jpdfium_libdeflate_archive_arch_list "${_jpdfium_arch}"
+                        _jpdfium_libdeflate_arch_index)
+                    if(_jpdfium_libdeflate_arch_index EQUAL -1)
+                        set(_jpdfium_libdeflate_arch_ok FALSE)
+                        message(STATUS
+                            "libdeflate: ${JPDFIUM_LIBDEFLATE_STATIC} has architectures "
+                            "'${_jpdfium_libdeflate_archive_arches}', missing requested "
+                            "'${_jpdfium_arch}'; using zlib")
+                        break()
+                    endif()
+                endforeach()
+                unset(_jpdfium_libdeflate_archive_arch_list)
+            endif()
+            unset(_jpdfium_libdeflate_archive_arches)
+            unset(_jpdfium_libdeflate_lipo_result)
+        endif()
+        unset(_jpdfium_libdeflate_required_arches)
+    endif()
     if(JPDFIUM_LIBDEFLATE_INCLUDE_DIR AND JPDFIUM_LIBDEFLATE_STATIC
+       AND _jpdfium_libdeflate_arch_ok
        AND EXISTS "${JPDFIUM_LIBDEFLATE_INCLUDE_DIR}/libdeflate.h"
        AND EXISTS "${JPDFIUM_LIBDEFLATE_STATIC}"
        AND JPDFIUM_LIBDEFLATE_STATIC MATCHES "\\.(a|lib)$")
@@ -683,9 +729,12 @@ if(JPDFIUM_USE_PDFIUM)
         target_link_libraries(jpdfium PRIVATE "${JPDFIUM_LIBDEFLATE_STATIC}")
         target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_LIBDEFLATE=1)
         message(STATUS "libdeflate: enabled (static: ${JPDFIUM_LIBDEFLATE_STATIC})")
+    elseif(NOT _jpdfium_libdeflate_arch_ok)
+        # Architecture mismatch was already reported above; keep zlib.
     else()
         message(STATUS "libdeflate: not found; using zlib")
     endif()
+    unset(_jpdfium_libdeflate_arch_ok)
 
     # Pl_DCT's jpeg_set_quality callback needs libjpeg symbols directly.
     find_package(JPEG REQUIRED)
