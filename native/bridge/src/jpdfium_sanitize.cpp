@@ -64,14 +64,34 @@ std::string statsToJson(const SanitizeStats& st) {
 inline char foldAscii(char c) {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
+std::string asciiLower(const std::string& in) {
+    std::string out = in;
+    for (char& c : out) c = foldAscii(c);
+    return out;
+}
 bool containsAsciiIgnoreCase(const std::string& hay, const std::string& needle) {
     if (needle.empty() || needle.size() > hay.size()) return false;
-    auto it = std::search(hay.begin(), hay.end(), needle.begin(), needle.end(),
-                          [](char a, char b) { return foldAscii(a) == foldAscii(b); });
-    return it != hay.end();
+    // Small literals avoid heap allocation; larger needles reuse std::string::find's
+    // optimized substring search so repeated prefixes cannot go quadratic.
+    if (needle.size() <= 32 && hay.size() <= 1024) {
+        auto it = std::search(hay.begin(), hay.end(), needle.begin(), needle.end(),
+                              [](char a, char b) { return foldAscii(a) == foldAscii(b); });
+        return it != hay.end();
+    }
+    return asciiLower(hay).find(asciiLower(needle)) != std::string::npos;
 }
 bool containsAnyLiteral(const std::string& hay, const std::vector<std::string>& lits) {
     if (hay.empty() || lits.empty()) return false;
+    if (lits.size() > 1 && hay.size() > 128) {
+        const std::string loweredHay = asciiLower(hay);
+        for (const auto& l : lits) {
+            if (!l.empty() && l.size() <= loweredHay.size() &&
+                loweredHay.find(asciiLower(l)) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
     for (const auto& l : lits)
         if (containsAsciiIgnoreCase(hay, l)) return true;
     return false;
