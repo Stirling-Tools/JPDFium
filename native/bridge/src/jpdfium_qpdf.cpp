@@ -603,10 +603,8 @@ bool recompressFlateStreamsLibdeflate(QPDF& pdf, int32_t level) {
     if (pdf.isEncrypted()) return false;
     const int32_t clamped = level <= 0 ? 6 : (level > 9 ? 9 : level);
     const int deflateLevel = static_cast<int>(clamped);
-    using CompressorPtr =
-        std::unique_ptr<libdeflate_compressor, LibdeflateCompressorDeleter>;
-    using DecompressorPtr =
-        std::unique_ptr<libdeflate_decompressor, LibdeflateDecompressorDeleter>;
+    using CompressorPtr = std::unique_ptr<libdeflate_compressor, LibdeflateCompressorDeleter>;
+    using DecompressorPtr = std::unique_ptr<libdeflate_decompressor, LibdeflateDecompressorDeleter>;
     CompressorPtr compressor(libdeflate_alloc_compressor(deflateLevel));
     DecompressorPtr decompressor(libdeflate_alloc_decompressor());
     if (!compressor || !decompressor) return false;
@@ -623,15 +621,14 @@ bool recompressFlateStreamsLibdeflate(QPDF& pdf, int32_t level) {
         const size_t rawSize = raw->getSize();
         if (rawSize == 0 || rawSize > kLibdeflateMaxRawStreamBytes) continue;
 
-        const size_t decodedCap =
-            std::min(rawSize * 4 + 1024, kLibdeflateMaxDecodedBytes);
+        const size_t decodedCap = std::min(rawSize * 4 + 1024, kLibdeflateMaxDecodedBytes);
         if (decoded.size() < decodedCap) decoded.resize(decodedCap);
         bool decodedOk = false;
         size_t actualOut = 0;
         for (;;) {
-            const auto result = libdeflate_zlib_decompress(
-                decompressor.get(), raw->getBuffer(), rawSize, decoded.data(),
-                decoded.size(), &actualOut);
+            const auto result =
+                libdeflate_zlib_decompress(decompressor.get(), raw->getBuffer(), rawSize,
+                                           decoded.data(), decoded.size(), &actualOut);
             if (result == LIBDEFLATE_SUCCESS) {
                 decodedOk = true;
                 break;
@@ -640,27 +637,23 @@ bool recompressFlateStreamsLibdeflate(QPDF& pdf, int32_t level) {
                 decoded.size() >= kLibdeflateMaxDecodedBytes) {
                 break;
             }
-            const size_t nextCap =
-                std::min(kLibdeflateMaxDecodedBytes, decoded.size() * 2);
+            const size_t nextCap = std::min(kLibdeflateMaxDecodedBytes, decoded.size() * 2);
             if (nextCap <= decoded.size()) break;
             decoded.resize(nextCap);
         }
         if (!decodedOk || actualOut == 0) continue;
 
-        const size_t bound =
-            libdeflate_zlib_compress_bound(compressor.get(), actualOut);
+        const size_t bound = libdeflate_zlib_compress_bound(compressor.get(), actualOut);
         if (compressed.size() < bound) compressed.resize(bound);
         const size_t compressedLen = libdeflate_zlib_compress(
-            compressor.get(), decoded.data(), actualOut, compressed.data(),
-            compressed.size());
+            compressor.get(), decoded.data(), actualOut, compressed.data(), compressed.size());
         if (compressedLen == 0 || compressedLen >= rawSize) continue;
 
         QPDFObjectHandle decodeParms = dict.getKey("/DecodeParms");
         std::string compressedBytes(reinterpret_cast<const char*>(compressed.data()),
                                     compressedLen);
         stream.replaceStreamData(std::move(compressedBytes),
-                                 QPDFObjectHandle::newName("/FlateDecode"),
-                                 decodeParms);
+                                 QPDFObjectHandle::newName("/FlateDecode"), decodeParms);
     }
     return true;
 }
@@ -672,8 +665,7 @@ bool recompressFlateWithLibdeflate(QPDF& pdf, const OptimizeOptions& options) {
     if (options.flags & JPDFIUM_QPDF_QDF) return false;
     const int32_t uncompressMode = static_cast<int32_t>(qpdf_s_uncompress);
     const int32_t preserveMode = static_cast<int32_t>(qpdf_s_preserve);
-    if (options.streamDataMode == uncompressMode ||
-        options.streamDataMode == preserveMode) {
+    if (options.streamDataMode == uncompressMode || options.streamDataMode == preserveMode) {
         return false;
     }
     return recompressFlateStreamsLibdeflate(pdf, options.compressionLevel);
