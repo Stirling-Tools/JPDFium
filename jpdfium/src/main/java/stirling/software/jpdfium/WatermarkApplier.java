@@ -35,8 +35,13 @@ public final class WatermarkApplier {
      * @param watermark watermark configuration
      */
     public static void apply(PdfDocument doc, Watermark watermark) {
-        BufferedImage prepared = prepareImage(watermark);
+        BufferedImage prepared = null;
+        boolean imagePrepared = false;
         for (int i = 0; i < doc.pageCount(); i++) {
+            if (!imagePrepared) {
+                prepared = prepareImage(watermark);
+                imagePrepared = true;
+            }
             applyToPage(doc, i, watermark, prepared);
         }
     }
@@ -49,10 +54,15 @@ public final class WatermarkApplier {
      * @param pageIndices zero-based page indices
      */
     public static void apply(PdfDocument doc, Watermark watermark, Set<Integer> pageIndices) {
-        BufferedImage prepared = prepareImage(watermark);
+        BufferedImage prepared = null;
+        boolean imagePrepared = false;
         int pageCount = doc.pageCount();
         for (int idx : pageIndices) {
             if (idx >= 0 && idx < pageCount) {
+                if (!imagePrepared) {
+                    prepared = prepareImage(watermark);
+                    imagePrepared = true;
+                }
                 applyToPage(doc, idx, watermark, prepared);
             }
         }

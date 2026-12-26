@@ -36,6 +36,8 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  */
 public final class PdfLinks {
 
+    private static final int SCRATCH_BYTES = 1024;
+
     private PdfLinks() {}
 
     /**
@@ -51,6 +53,8 @@ public final class PdfLinks {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment startPos = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment linkSeg = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
             startPos.set(ValueLayout.JAVA_INT, 0, 0);
 
             while (true) {
@@ -64,7 +68,7 @@ public final class PdfLinks {
                 MemorySegment link = linkSeg.get(ValueLayout.ADDRESS, 0);
                 if (link.equals(MemorySegment.NULL)) break;
 
-                result.add(toLinkRecord(doc, link, arena));
+                result.add(toLinkRecord(doc, link, rectSeg, scratch));
             }
         }
         return Collections.unmodifiableList(result);
@@ -87,12 +91,15 @@ public final class PdfLinks {
 
         if (link.equals(MemorySegment.NULL)) return Optional.empty();
         try (Arena arena = Arena.ofConfined()) {
-            return Optional.of(toLinkRecord(doc, link, arena));
+            MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+            return Optional.of(toLinkRecord(doc, link, rectSeg, scratch));
         }
     }
 
-    private static PdfLink toLinkRecord(MemorySegment doc, MemorySegment link, Arena arena) {
-        Rect rect = getLinkRect(link, arena);
+    private static PdfLink toLinkRecord(MemorySegment doc, MemorySegment link,
+                                        MemorySegment rectSeg, MemorySegment scratch) {
+        Rect rect = getLinkRect(link, rectSeg);
         ActionType actionType = ActionType.UNSUPPORTED;
         int pageIndex = -1;
         Optional<String> uri = Optional.empty();
@@ -122,7 +129,7 @@ public final class PdfLinks {
             actionType = ActionType.fromCode(type);
 
             if (actionType == ActionType.URI) {
-                uri = Optional.ofNullable(getUri(doc, action, arena));
+                uri = Optional.ofNullable(getUri(doc, action, scratch));
             } else if (actionType == ActionType.GOTO && pageIndex < 0) {
                 MemorySegment actionDest;
                 try {
@@ -139,8 +146,7 @@ public final class PdfLinks {
         return new PdfLink(rect, pageIndex, uri, actionType);
     }
 
-    private static Rect getLinkRect(MemorySegment link, Arena arena) {
-        MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+    private static Rect getLinkRect(MemorySegment link, MemorySegment rectSeg) {
         int ok;
         try {
             ok = (int) LinkBindings.FPDFLink_GetAnnotRect.invokeExact(link, rectSeg);
@@ -154,7 +160,7 @@ public final class PdfLinks {
         return new Rect(left, bottom, right - left, top - bottom);
     }
 
-    private static String getUri(MemorySegment doc, MemorySegment action, Arena arena) {
+    private static String getUri(MemorySegment doc, MemorySegment action, MemorySegment scratch) {
         long needed;
         try {
             needed = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(doc, action,
@@ -162,7 +168,16 @@ public final class PdfLinks {
         } catch (Throwable t) { throw new JPDFiumException(t); }
         if (needed <= 1) return null;
 
-        MemorySegment buf = arena.allocate(needed);
+        if (needed <= scratch.byteSize()) {
+            return readUri(doc, action, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readUri(doc, action, tmp.allocate(needed), needed);
+        }
+    }
+
+    private static String readUri(MemorySegment doc, MemorySegment action,
+                                  MemorySegment buf, long needed) {
         long written;
         try {
             written = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(doc, action, buf, needed);

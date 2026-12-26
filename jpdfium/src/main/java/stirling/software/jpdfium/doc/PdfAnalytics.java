@@ -140,7 +140,8 @@ public final class PdfAnalytics {
         // Font list (simplified to just name->char count)
         List<FontUsage> fontList = new ArrayList<>(fontUsage.size());
         fontUsage.forEach((name, count) -> fontList.add(new FontUsage(name, count[0])));
-        fontList.sort(Comparator.comparingInt(FontUsage::charCount).reversed());
+        fontList.sort(Comparator.comparingInt(FontUsage::charCount).reversed()
+                .thenComparing(FontUsage::fontName));
 
         return new DocumentStats(
                 pageCount, totalWords, totalChars, totalLines,

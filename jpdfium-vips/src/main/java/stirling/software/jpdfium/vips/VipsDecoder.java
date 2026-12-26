@@ -139,7 +139,10 @@ public final class VipsDecoder {
                 }
                 long totalPixels = 0;
                 for (int i = 0; i < nPages; i++) {
-                    VImage pageImg = i == 0 ? probe : VImage.newFromFile(arena, p,
+                    // Always pass an explicit page index, including 0: for HEIF an
+                    // unspecified page selects the primary image, which need not be
+                    // frame 0.
+                    VImage pageImg = VImage.newFromFile(arena, p,
                             VipsOption.Int("page", i),
                             VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
                     checkDimensions(pageImg);
@@ -190,7 +193,10 @@ public final class VipsDecoder {
                 }
                 long totalPixels = 0;
                 for (int i = 0; i < nPages; i++) {
-                    VImage pageImg = i == 0 ? probe : VImage.newFromBytes(arena, imageBytes,
+                    // Always pass an explicit page index, including 0: for HEIF an
+                    // unspecified page selects the primary image, which need not be
+                    // frame 0.
+                    VImage pageImg = VImage.newFromBytes(arena, imageBytes,
                             VipsOption.Int("page", i),
                             VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
                     checkDimensions(pageImg);

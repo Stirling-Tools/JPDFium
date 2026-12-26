@@ -34,6 +34,7 @@ import stirling.software.jpdfium.exception.JPDFiumException;
 public final class PdfStructureTree {
 
     private static final int MAX_DEPTH = 100;
+    private static final int SCRATCH_BYTES = 1024;
 
     private PdfStructureTree() {}
 
@@ -55,6 +56,7 @@ public final class PdfStructureTree {
 
         try (Arena arena = Arena.ofConfined()) {
             try {
+                MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
                 int count;
                 try {
                     count = (int) StructureBindings.FPDF_StructTree_CountChildren.invokeExact(tree);
@@ -70,7 +72,7 @@ public final class PdfStructureTree {
                     } catch (Throwable t) { throw new JPDFiumException(t); }
 
                     if (!child.equals(MemorySegment.NULL)) {
-                        result.add(buildElement(child, 0, arena));
+                        result.add(buildElement(child, 0, scratch));
                     }
                 }
                 return Collections.unmodifiableList(result);
@@ -82,12 +84,12 @@ public final class PdfStructureTree {
         }
     }
 
-    private static StructElement buildElement(MemorySegment elem, int depth, Arena arena) {
-        String type = getWideStringProp(elem, StructureBindings.FPDF_StructElement_GetType, arena);
-        Optional<String> title = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetTitle, arena);
-        Optional<String> altText = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetAltText, arena);
-        Optional<String> id = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetID, arena);
-        Optional<String> lang = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetLang, arena);
+    private static StructElement buildElement(MemorySegment elem, int depth, MemorySegment scratch) {
+        String type = getWideStringProp(elem, StructureBindings.FPDF_StructElement_GetType, scratch);
+        Optional<String> title = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetTitle, scratch);
+        Optional<String> altText = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetAltText, scratch);
+        Optional<String> id = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetID, scratch);
+        Optional<String> lang = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetLang, scratch);
 
         List<StructElement> children;
         if (depth >= MAX_DEPTH) {
@@ -108,7 +110,7 @@ public final class PdfStructureTree {
                         child = (MemorySegment) StructureBindings.FPDF_StructElement_GetChildAtIndex.invokeExact(elem, i);
                     } catch (Throwable t) { throw new JPDFiumException(t); }
                     if (!child.equals(MemorySegment.NULL)) {
-                        children.add(buildElement(child, depth + 1, arena));
+                        children.add(buildElement(child, depth + 1, scratch));
                     }
                 }
             }
@@ -117,14 +119,23 @@ public final class PdfStructureTree {
         return new StructElement(type, title, altText, id, lang, children);
     }
 
-    private static String getWideStringProp(MemorySegment elem, MethodHandle getter, Arena arena) {
+    private static String getWideStringProp(MemorySegment elem, MethodHandle getter, MemorySegment scratch) {
         long needed;
         try {
             needed = (long) getter.invokeExact(elem, MemorySegment.NULL, 0L);
         } catch (Throwable t) { throw new JPDFiumException(t); }
         if (needed <= 2) return "";
 
-        MemorySegment buf = arena.allocate(needed);
+        if (needed <= scratch.byteSize()) {
+            return readWideStringProp(elem, getter, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readWideStringProp(elem, getter, tmp.allocate(needed), needed);
+        }
+    }
+
+    private static String readWideStringProp(MemorySegment elem, MethodHandle getter,
+                                              MemorySegment buf, long needed) {
         long written;
         try {
             written = (long) getter.invokeExact(elem, buf, needed);
@@ -133,8 +144,9 @@ public final class PdfStructureTree {
         return FfmHelper.fromWideString(buf, needed);
     }
 
-    private static Optional<String> optWideStringProp(MemorySegment elem, MethodHandle getter, Arena arena) {
-        String val = getWideStringProp(elem, getter, arena);
+    private static Optional<String> optWideStringProp(MemorySegment elem, MethodHandle getter,
+                                                       MemorySegment scratch) {
+        String val = getWideStringProp(elem, getter, scratch);
         return val.isEmpty() ? Optional.empty() : Optional.of(val);
     }
 }
