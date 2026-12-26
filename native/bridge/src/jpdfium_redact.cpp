@@ -1715,10 +1715,12 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         }
 
         CoverAnchors anchors;
-        UniqueTextPage before(FPDFText_LoadPage(pw->page));
-        if (before) {
-            anchors = snapshotCoverAnchors(pw->doc, pw->page, before.get(), pw->pageIndex,
-                                           pw->core.get());
+        {
+            UniqueTextPage before(FPDFText_LoadPage(pw->page));
+            if (before) {
+                anchors = snapshotCoverAnchors(pw->doc, pw->page, before.get(), pw->pageIndex,
+                                               pw->core.get());
+            }
         }
         bool epdfOk = true;
         std::vector<FPDF_ANNOTATION> marks;

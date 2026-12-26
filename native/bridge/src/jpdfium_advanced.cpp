@@ -412,18 +412,17 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
 namespace {
 struct ThreadFreeTypeLibrary {
     FT_Library lib = nullptr;
-    ThreadFreeTypeLibrary() {
-        if (FT_Init_FreeType(&lib) != 0) lib = nullptr;
-    }
     ~ThreadFreeTypeLibrary() {
         if (lib) FT_Done_FreeType(lib);
     }
+    ThreadFreeTypeLibrary() = default;
     ThreadFreeTypeLibrary(const ThreadFreeTypeLibrary&) = delete;
     ThreadFreeTypeLibrary& operator=(const ThreadFreeTypeLibrary&) = delete;
 };
 
 FT_Library ensure_freetype_init() {
     thread_local ThreadFreeTypeLibrary holder;
+    if (!holder.lib && FT_Init_FreeType(&holder.lib) != 0) holder.lib = nullptr;
     return holder.lib;
 }
 }  // namespace
