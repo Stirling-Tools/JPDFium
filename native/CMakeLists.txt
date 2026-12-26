@@ -649,6 +649,44 @@ if(JPDFIUM_USE_PDFIUM)
     target_compile_options(jpdfium PRIVATE ${QPDF_CFLAGS_OTHER})
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_QPDF)
 
+    # Optional libdeflate: static archive only, so the bridge keeps zero new
+    # runtime dylib dependencies. Probe header + archive; skip cleanly when
+    # either is absent (macOS/Linux ship libz via qpdf anyway).
+    pkg_check_modules(LIBDEFLATE QUIET libdeflate)
+    find_path(JPDFIUM_LIBDEFLATE_INCLUDE_DIR
+        NAMES libdeflate.h
+        HINTS ${LIBDEFLATE_INCLUDE_DIRS} ${LIBDEFLATE_INCLUDEDIR}
+              /opt/homebrew/opt/libdeflate/include /opt/homebrew/include
+              /usr/local/include)
+    set(_jpdfium_saved_find_library_suffixes ${CMAKE_FIND_LIBRARY_SUFFIXES})
+    if(WIN32)
+        set(CMAKE_FIND_LIBRARY_SUFFIXES .lib)
+        set(_jpdfium_libdeflate_static_names deflate_static libdeflate_static)
+    else()
+        set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
+        set(_jpdfium_libdeflate_static_names
+            libdeflate.a libdeflate_static.a deflate_static libdeflate_static
+            libdeflate deflate)
+    endif()
+    find_library(JPDFIUM_LIBDEFLATE_STATIC
+        NAMES ${_jpdfium_libdeflate_static_names}
+        HINTS ${LIBDEFLATE_LIBRARY_DIRS} ${LIBDEFLATE_LIBDIR}
+              /opt/homebrew/opt/libdeflate/lib /opt/homebrew/lib /usr/local/lib)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES ${_jpdfium_saved_find_library_suffixes})
+    unset(_jpdfium_saved_find_library_suffixes)
+    unset(_jpdfium_libdeflate_static_names)
+    if(JPDFIUM_LIBDEFLATE_INCLUDE_DIR AND JPDFIUM_LIBDEFLATE_STATIC
+       AND EXISTS "${JPDFIUM_LIBDEFLATE_INCLUDE_DIR}/libdeflate.h"
+       AND EXISTS "${JPDFIUM_LIBDEFLATE_STATIC}"
+       AND JPDFIUM_LIBDEFLATE_STATIC MATCHES "\\.(a|lib)$")
+        target_include_directories(jpdfium PRIVATE "${JPDFIUM_LIBDEFLATE_INCLUDE_DIR}")
+        target_link_libraries(jpdfium PRIVATE "${JPDFIUM_LIBDEFLATE_STATIC}")
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_LIBDEFLATE=1)
+        message(STATUS "libdeflate: enabled (static: ${JPDFIUM_LIBDEFLATE_STATIC})")
+    else()
+        message(STATUS "libdeflate: not found; using zlib")
+    endif()
+
     # Pl_DCT's jpeg_set_quality callback needs libjpeg symbols directly.
     find_package(JPEG REQUIRED)
     if(JPDFIUM_SINGLE_LIBRARY)

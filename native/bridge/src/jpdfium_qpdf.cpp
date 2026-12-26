@@ -58,6 +58,10 @@
 #include <qpdf/QPDFWriter.hh>
 #include <qpdf/QUtil.hh>
 
+#ifdef JPDFIUM_HAS_LIBDEFLATE
+#include <libdeflate.h>
+#endif
+
 #include "jpdfium_qpdf_writer_lock.h"
 #include "jpdfium_rust.h"
 #include FT_FREETYPE_H
@@ -574,6 +578,112 @@ void configureWriter(QPDFWriter& w, const OptimizeOptions& options, int32_t jbig
         w.setDecodeLevel(static_cast<qpdf_stream_decode_level_e>(options.decodeLevel));
 }
 
+#ifdef JPDFIUM_HAS_LIBDEFLATE
+constexpr size_t kLibdeflateMaxRawStreamBytes = 16u * 1024u * 1024u;
+constexpr size_t kLibdeflateMaxDecodedBytes = 64u * 1024u * 1024u;
+
+struct LibdeflateCompressorDeleter {
+    void operator()(libdeflate_compressor* p) const noexcept {
+        libdeflate_free_compressor(p);
+    }
+};
+
+struct LibdeflateDecompressorDeleter {
+    void operator()(libdeflate_decompressor* p) const noexcept {
+        libdeflate_free_decompressor(p);
+    }
+};
+
+// Recompress standalone /FlateDecode streams with statically linked
+// libdeflate. /DecodeParms are preserved exactly and a replacement is only
+// installed when strictly smaller than the original raw stream. The codec
+// state is allocated for this call only (no thread_local retention), so idle
+// memory is unaffected.
+bool recompressFlateStreamsLibdeflate(QPDF& pdf, int32_t level) {
+    if (pdf.isEncrypted()) return false;
+    const int32_t clamped = level <= 0 ? 6 : (level > 9 ? 9 : level);
+    const int deflateLevel = static_cast<int>(clamped);
+    using CompressorPtr =
+        std::unique_ptr<libdeflate_compressor, LibdeflateCompressorDeleter>;
+    using DecompressorPtr =
+        std::unique_ptr<libdeflate_decompressor, LibdeflateDecompressorDeleter>;
+    CompressorPtr compressor(libdeflate_alloc_compressor(deflateLevel));
+    DecompressorPtr decompressor(libdeflate_alloc_decompressor());
+    if (!compressor || !decompressor) return false;
+
+    std::vector<uint8_t> decoded;
+    std::vector<uint8_t> compressed;
+    for (auto& stream : pdf.getAllObjects()) {
+        if (!stream.isStream()) continue;
+        auto dict = stream.getDict();
+        QPDFObjectHandle filter = dict.getKey("/Filter");
+        if (!filter.isName() || filter.getName() != "/FlateDecode") continue;
+        auto raw = stream.getRawStreamData();
+        if (!raw) continue;
+        const size_t rawSize = raw->getSize();
+        if (rawSize == 0 || rawSize > kLibdeflateMaxRawStreamBytes) continue;
+
+        const size_t decodedCap =
+            std::min(rawSize * 4 + 1024, kLibdeflateMaxDecodedBytes);
+        if (decoded.size() < decodedCap) decoded.resize(decodedCap);
+        bool decodedOk = false;
+        size_t actualOut = 0;
+        for (;;) {
+            const auto result = libdeflate_zlib_decompress(
+                decompressor.get(), raw->getBuffer(), rawSize, decoded.data(),
+                decoded.size(), &actualOut);
+            if (result == LIBDEFLATE_SUCCESS) {
+                decodedOk = true;
+                break;
+            }
+            if (result != LIBDEFLATE_INSUFFICIENT_SPACE ||
+                decoded.size() >= kLibdeflateMaxDecodedBytes) {
+                break;
+            }
+            const size_t nextCap =
+                std::min(kLibdeflateMaxDecodedBytes, decoded.size() * 2);
+            if (nextCap <= decoded.size()) break;
+            decoded.resize(nextCap);
+        }
+        if (!decodedOk || actualOut == 0) continue;
+
+        const size_t bound =
+            libdeflate_zlib_compress_bound(compressor.get(), actualOut);
+        if (compressed.size() < bound) compressed.resize(bound);
+        const size_t compressedLen = libdeflate_zlib_compress(
+            compressor.get(), decoded.data(), actualOut, compressed.data(),
+            compressed.size());
+        if (compressedLen == 0 || compressedLen >= rawSize) continue;
+
+        QPDFObjectHandle decodeParms = dict.getKey("/DecodeParms");
+        std::string compressedBytes(reinterpret_cast<const char*>(compressed.data()),
+                                    compressedLen);
+        stream.replaceStreamData(std::move(compressedBytes),
+                                 QPDFObjectHandle::newName("/FlateDecode"),
+                                 decodeParms);
+    }
+    return true;
+}
+#endif
+
+bool recompressFlateWithLibdeflate(QPDF& pdf, const OptimizeOptions& options) {
+#ifdef JPDFIUM_HAS_LIBDEFLATE
+    if (!(options.flags & JPDFIUM_QPDF_RECOMPRESS_FLATE)) return false;
+    if (options.flags & JPDFIUM_QPDF_QDF) return false;
+    const int32_t uncompressMode = static_cast<int32_t>(qpdf_s_uncompress);
+    const int32_t preserveMode = static_cast<int32_t>(qpdf_s_preserve);
+    if (options.streamDataMode == uncompressMode ||
+        options.streamDataMode == preserveMode) {
+        return false;
+    }
+    return recompressFlateStreamsLibdeflate(pdf, options.compressionLevel);
+#else
+    (void)pdf;
+    (void)options;
+    return false;
+#endif
+}
+
 bool validCompressionLevel(int32_t level) {
     // -1 is qpdf's default. 0 is accepted for compatibility with callers that
     // passed it while the parameter was ignored.
@@ -596,6 +706,7 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
     if (!out) return -1;
     bool writerOwnsFile = false;
     try {
+        const bool libdeflateRecompressed = recompressFlateWithLibdeflate(*qpdf, options);
         QPDFWriter w{*qpdf};
         // Encryption is deliberately preserved here: optimize, merge, and
         // extract are round-trip operations, and silently dropping the
@@ -604,6 +715,7 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
         w.setOutputFile("jpdfium-out", out, true);
         writerOwnsFile = true;
         configureWriter(w, options, jbig2Replaced);
+        if (libdeflateRecompressed) w.setRecompressFlate(false);
         WriterLock lock{options.compressionLevel};
         w.write();
         return 0;
@@ -630,10 +742,12 @@ QpdfResult optimize(std::span<const uint8_t> input, const OptimizeOptions& optio
         qpdf->processMemoryFile("jpdfium-input", reinterpret_cast<const char*>(input.data()),
                                 input.size());
         int32_t jbig2Replaced = applyDocumentOptions(*qpdf, options);
+        const bool libdeflateRecompressed = recompressFlateWithLibdeflate(*qpdf, options);
 
         QPDFWriter w{*qpdf};
         w.setOutputMemory();
         configureWriter(w, options, jbig2Replaced);
+        if (libdeflateRecompressed) w.setRecompressFlate(false);
         WriterLock lock{options.compressionLevel};
         w.write();
         return {w.getBufferSharedPointer(), ""};
