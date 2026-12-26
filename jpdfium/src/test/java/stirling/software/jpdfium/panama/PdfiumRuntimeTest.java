@@ -107,6 +107,9 @@ class PdfiumRuntimeTest {
         AtomicBoolean retired = new AtomicBoolean();
         PdfiumRuntime.executeTeardown(() -> retired.set(true));
         assertTrue(retired.get(), "retirement must keep working while quiescing");
+        AtomicBoolean continued = new AtomicBoolean();
+        PdfiumRuntime.executeContinuation(() -> continued.set(true));
+        assertTrue(continued.get(), "continuation of an admitted op must finish while quiescing");
     }
 
     @Test

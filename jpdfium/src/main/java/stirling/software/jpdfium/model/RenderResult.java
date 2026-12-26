@@ -4,8 +4,19 @@ import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.DataBufferInt;
 import java.awt.Graphics2D;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 
 public record RenderResult(int width, int height, byte[] rgba) {
+
+    /**
+     * Reads four RGBA bytes as one big-endian int: {@code 0xRRGGBBAA}. A single
+     * {@link Integer#rotateRight(int, int)} then yields {@code 0xAARRGGBB}.
+     */
+    private static final VarHandle INT_BE =
+            MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
+
 
     /**
      * Converts the RGBA bytes into a {@link BufferedImage} of type {@link BufferedImage#TYPE_INT_ARGB}.
@@ -27,22 +38,18 @@ public record RenderResult(int width, int height, byte[] rgba) {
         BufferedImage img = new BufferedImage(width, height, type);
         int[] pixels = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
         int len = pixels.length;
+        requireRgbaLength(len);
         if (hasAlpha) {
-            for (int i = 0; i < len; i++) {
-                int offset = i * 4;
-                int r = rgba[offset]     & 0xFF;
-                int g = rgba[offset + 1] & 0xFF;
-                int b = rgba[offset + 2] & 0xFF;
-                int a = rgba[offset + 3] & 0xFF;
-                pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
+            for (int i = 0, offset = 0; i < len; i++, offset += 4) {
+                // Big-endian RGBA bytes = 0xRRGGBBAA; rotate right by 8 -> 0xAARRGGBB.
+                int px = (int) INT_BE.get(rgba, offset);
+                pixels[i] = Integer.rotateRight(px, 8);
             }
         } else {
-            for (int i = 0; i < len; i++) {
-                int offset = i * 4;
-                int r = rgba[offset]     & 0xFF;
-                int g = rgba[offset + 1] & 0xFF;
-                int b = rgba[offset + 2] & 0xFF;
-                pixels[i] = (r << 16) | (g << 8) | b;
+            for (int i = 0, offset = 0; i < len; i++, offset += 4) {
+                // Drop alpha (low byte): 0xRRGGBBAA >>> 8 == 0x00RRGGBB.
+                int px = (int) INT_BE.get(rgba, offset);
+                pixels[i] = px >>> 8;
             }
         }
         return img;
@@ -68,11 +75,12 @@ public record RenderResult(int width, int height, byte[] rgba) {
             BufferedImage grayImg = new BufferedImage(width, height, BufferedImage.TYPE_BYTE_GRAY);
             byte[] grayPixels = ((DataBufferByte) grayImg.getRaster().getDataBuffer()).getData();
             int total = width * height;
-            for (int i = 0; i < total; i++) {
-                int off = i * 4;
-                int r = rgba[off] & 0xFF;
-                int g = rgba[off + 1] & 0xFF;
-                int b = rgba[off + 2] & 0xFF;
+            requireRgbaLength(total);
+            for (int i = 0, off = 0; i < total; i++, off += 4) {
+                int px = (int) INT_BE.get(rgba, off);
+                int r = px >>> 24;
+                int g = (px >>> 16) & 0xFF;
+                int b = (px >>> 8) & 0xFF;
                 grayPixels[i] = (byte) ((r * 77 + g * 150 + b * 29) >> 8);
             }
             return grayImg;
@@ -80,15 +88,16 @@ public record RenderResult(int width, int height, byte[] rgba) {
         if (colorType == ColorType.BINARY) {
             BufferedImage binImg = new BufferedImage(width, height, BufferedImage.TYPE_BYTE_BINARY);
             byte[] binData = ((DataBufferByte) binImg.getRaster().getDataBuffer()).getData();
+            requireRgbaLength((long) width * height);
             int lineBytes = (width + 7) / 8;
             for (int y = 0; y < height; y++) {
                 int lineOff = y * lineBytes;
-                int rowOff = y * width * 4;
-                for (int x = 0; x < width; x++) {
-                    int off = rowOff + x * 4;
-                    int r = rgba[off] & 0xFF;
-                    int g = rgba[off + 1] & 0xFF;
-                    int b = rgba[off + 2] & 0xFF;
+                int off = y * width * 4;
+                for (int x = 0; x < width; x++, off += 4) {
+                    int px = (int) INT_BE.get(rgba, off);
+                    int r = px >>> 24;
+                    int g = (px >>> 16) & 0xFF;
+                    int b = (px >>> 8) & 0xFF;
                     int lum = (r * 77 + g * 150 + b * 29) >> 8;
                     if (lum > 128) {
                         binData[lineOff + (x >> 3)] |= (byte) (0x80 >> (x & 7));
@@ -106,6 +115,14 @@ public record RenderResult(int width, int height, byte[] rgba) {
             g.dispose();
         }
         return out;
+    }
+
+    private void requireRgbaLength(long pixels) {
+        long needed = pixels * 4;
+        if (rgba.length < needed) {
+            throw new ArrayIndexOutOfBoundsException(
+                    "rgba length " + rgba.length + " < required " + needed);
+        }
     }
 
     /**

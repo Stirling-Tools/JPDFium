@@ -222,6 +222,23 @@ public final class PdfiumRuntime {
         }
     }
 
+    /** Continuation of an already-admitted operation; allowed in RUNNING and QUIESCING only. */
+    static void executeContinuation(Runnable op) {
+        Objects.requireNonNull(op, "op");
+        if (nested()) {
+            requireOrdinaryContext();
+            op.run();
+            return;
+        }
+        enter(Context.ORDINARY);
+        try {
+            ensureNotDestroyedInside();
+            op.run();
+        } finally {
+            leave();
+        }
+    }
+
     /** One admission for related operations. No blocking or callbacks inside; borrows must not escape. */
     public static void executeBatch(Runnable batch) {
         Objects.requireNonNull(batch, "batch");
