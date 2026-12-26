@@ -36,6 +36,36 @@ opt-level = 3
 [profile.release.package.harfrust]
 opt-level = 3
 
+[profile.release.package.jpdfium-impl]
+opt-level = 3
+
+[profile.release.package.mozjpeg-rs]
+opt-level = 3
+
+[profile.release.package.jpeg-encoder]
+opt-level = 3
+
+[profile.release.package.jbig2enc-rust]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.fax]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
 [profile.release.package.skera]
 opt-level = 2
 
