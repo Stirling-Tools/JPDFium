@@ -646,15 +646,39 @@ bool recompressFlateStreamsLibdeflate(QPDF& pdf, int32_t level) {
     DecompressorPtr decompressor(libdeflate_alloc_decompressor());
     if (!compressor || !decompressor) return false;
 
+    struct StagedReplacement {
+        QPDFObjectHandle stream;
+        std::string data;
+        QPDFObjectHandle decodeParms;
+    };
     std::vector<uint8_t> decoded;
     std::vector<uint8_t> compressed;
+    std::vector<StagedReplacement> staged;
     bool anySkipped = false;
     size_t totalReplacedBytes = 0;
     for (auto& stream : pdf.getAllObjects()) {
         if (!stream.isStream()) continue;
         auto dict = stream.getDict();
         QPDFObjectHandle filter = dict.getKey("/Filter");
-        if (!filter.isName() || filter.getName() != "/FlateDecode") continue;
+        if (filter.isArray()) {
+            for (const auto& item : filter.getArrayAsVector()) {
+                if (item.isName()) {
+                    const std::string& name = item.getName();
+                    if (name == "/FlateDecode" || name == "/Fl") {
+                        anySkipped = true;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if (!filter.isName()) continue;
+        const std::string& filterName = filter.getName();
+        if (filterName == "/Fl") {
+            anySkipped = true;
+            continue;
+        }
+        if (filterName != "/FlateDecode") continue;
 
         // Check the declared /Length before touching the stream data, then
         // still enforce the bound while piping in case /Length is wrong.
@@ -720,18 +744,21 @@ bool recompressFlateStreamsLibdeflate(QPDF& pdf, int32_t level) {
         // is a successful "already optimal" outcome, not a skip.
         if (compressedLen >= rawSize) continue;
         if (compressedLen > kLibdeflateMaxTotalReplacedBytes - totalReplacedBytes) {
-            anySkipped = true;
-            continue;
+            return false;
         }
 
         QPDFObjectHandle decodeParms = dict.getKey("/DecodeParms");
         std::string compressedBytes(reinterpret_cast<const char*>(compressed.data()),
                                     compressedLen);
-        stream.replaceStreamData(std::move(compressedBytes),
-                                 QPDFObjectHandle::newName("/FlateDecode"), decodeParms);
+        staged.push_back(StagedReplacement{stream, std::move(compressedBytes), decodeParms});
         totalReplacedBytes += compressedLen;
     }
-    return !anySkipped;
+    if (anySkipped) return false;
+    for (auto& item : staged) {
+        item.stream.replaceStreamData(std::move(item.data),
+                                      QPDFObjectHandle::newName("/FlateDecode"), item.decodeParms);
+    }
+    return true;
 }
 #endif
 
