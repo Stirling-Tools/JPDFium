@@ -247,7 +247,7 @@ void TestUnpremulFullPairSweep() {
     // Every alpha/color pair (256 * 256) through the SIMD path. A 256-pixel row
     // per alpha covers all colors in both vector chunks and the scalar tail.
     for (uint32_t a = 0; a < 256; ++a) {
-        std::vector<uint8_t> base(256 * 4);
+        std::vector<uint8_t> base(static_cast<size_t>(256) * 4);
         for (uint32_t v = 0; v < 256; ++v) {
             base[v * 4 + 0] = static_cast<uint8_t>(v);
             base[v * 4 + 1] = static_cast<uint8_t>(255u - v);
@@ -273,7 +273,7 @@ void TestUnpremulFullPairSweep() {
     Check(true, "unpremulRow full alpha/color pair sweep");
 
     // Mixed alpha lanes inside one vector chunk.
-    std::vector<uint8_t> base(256 * 4);
+    std::vector<uint8_t> base(static_cast<size_t>(256) * 4);
     for (uint32_t i = 0; i < 256; ++i) {
         base[i * 4 + 0] = static_cast<uint8_t>((i * 73u) & 0xFFu);
         base[i * 4 + 1] = static_cast<uint8_t>((i * 29u + 5u) & 0xFFu);
