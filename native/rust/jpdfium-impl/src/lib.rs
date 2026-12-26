@@ -99,7 +99,7 @@ fn vec_to_c_buf(bytes: Vec<u8>) -> Option<(*mut u8, i64)> {
     }
     #[cfg(windows)]
     {
-        let ptr = malloc_copy(&bytes);
+        let ptr = unsafe { malloc_copy(&bytes) };
         if ptr.is_null() {
             return None;
         }
