@@ -22,6 +22,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -131,7 +132,8 @@ namespace fs = std::filesystem;
  * @param fontName The base font name (e.g. "Arial,Bold", "ABCDEF+LiberationSans").
  * @return std::vector<uint8_t> Raw font bytes if found and successfully read, or empty vector.
  */
-static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) {
+static std::shared_ptr<const std::vector<uint8_t>> loadSystemFontFallback(
+    const std::string& fontName) {
     // Return early if no font name is supplied
     if (fontName.empty()) return {};
 
@@ -181,6 +183,20 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
     if (plusPos != std::string::npos && plusPos + 1 < lowerName.size()) {
         lowerName = lowerName.substr(plusPos + 1);
     }
+
+    // Process-wide font cache state protected by mutex
+    static std::mutex s_font_mutex;
+    static std::unordered_map<std::string, std::shared_ptr<const std::vector<uint8_t>>>
+        s_font_data_cache;
+    static std::vector<std::pair<std::string, std::string>> s_system_fonts;
+    static bool s_indexed = false;
+
+    std::lock_guard<std::mutex> lock(s_font_mutex);
+
+    // Return cached result if this font was previously resolved, before
+    // building the keyword list for a lookup that may not scan anything.
+    auto cit = s_font_data_cache.find(lowerName);
+    if (cit != s_font_data_cache.end()) return cit->second;
 
     // Determine candidate font file stems based on family and font style traits
     std::vector<std::string> searchKeywords;
@@ -248,18 +264,6 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
         searchKeywords = {lowerName};
     }
 
-    // Process-wide font cache state protected by mutex
-    static std::mutex s_font_mutex;
-    static std::unordered_map<std::string, std::vector<uint8_t>> s_font_data_cache;
-    static std::vector<std::pair<std::string, std::string>> s_system_fonts;
-    static bool s_indexed = false;
-
-    std::lock_guard<std::mutex> lock(s_font_mutex);
-
-    // Return cached result if this font was previously resolved
-    auto cit = s_font_data_cache.find(lowerName);
-    if (cit != s_font_data_cache.end()) return cit->second;
-
     // Scan font directories once on first request and index candidate font files
     if (!s_indexed) {
         s_indexed = true;
@@ -316,8 +320,10 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
                 std::vector<uint8_t> data(static_cast<size_t>(size));
                 file.seekg(0, std::ios::beg);
                 if (file.read(reinterpret_cast<char*>(data.data()), size)) {
-                    s_font_data_cache[lowerName] = data;
-                    return data;
+                    std::shared_ptr<const std::vector<uint8_t>> stored =
+                        std::make_shared<const std::vector<uint8_t>>(std::move(data));
+                    s_font_data_cache[lowerName] = stored;
+                    return stored;
                 }
             }
         }
@@ -344,8 +350,10 @@ bool loadFontDataWithFallback(FPDF_FONT font, std::vector<uint8_t>& outData) {
 
     char baseName[256] = {0};
     if (FPDFFont_GetBaseFontName(font, baseName, sizeof(baseName)) > 0 && baseName[0]) {
-        outData = loadSystemFontFallback(baseName);
-        return !outData.empty();
+        std::shared_ptr<const std::vector<uint8_t>> data = loadSystemFontFallback(baseName);
+        if (!data || data->empty()) return false;
+        outData = *data;
+        return true;
     }
     return false;
 }
