@@ -10,6 +10,15 @@ import stirling.software.jpdfium.model.ImageToPdfOptions;
 import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.panama.NativeLoader;
 
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -106,6 +115,26 @@ class VipsDecoderTest {
     }
 
     @Test
+    void decodeAllFramesMultiPageTiffUsesExplicitPageZero(@TempDir Path tempDir) throws IOException {
+        assumeVips();
+        assumeTrue(VipsAvailability.isFormatDecodable(VipsFormat.TIFF), "tiffload unavailable");
+        assumeTrue(ImageIO.getImageWritersByFormatName("tiff").hasNext(), "TIFF writer unavailable");
+
+        byte[] tiff = multiPageTiff();
+        List<byte[]> frames = VipsDecoder.decodeAllFrames(tiff);
+        assertEquals(2, frames.size());
+        assertFrameColour(frames.get(0), 255, 0, 0);
+        assertFrameColour(frames.get(1), 0, 0, 255);
+
+        Path file = tempDir.resolve("multi-page.tiff");
+        Files.write(file, tiff);
+        List<byte[]> pathFrames = VipsDecoder.decodeAllFrames(file);
+        assertEquals(2, pathFrames.size());
+        assertFrameColour(pathFrames.get(0), 255, 0, 0);
+        assertFrameColour(pathFrames.get(1), 0, 0, 255);
+    }
+
+    @Test
     void thumbnailImageShrinkOnLoad(@TempDir Path tempDir) throws IOException {
         assumeVips();
         assumeTrue(VipsAvailability.isFormatAvailable(VipsFormat.PNG), "pngsave unavailable");
@@ -168,6 +197,47 @@ class VipsDecoderTest {
                 w, h, w * 4, 4,
                 PixelFormat.RGBA_STRAIGHT,
                 owned.reinterpret(rgba.length), () -> {});
+    }
+
+    private static byte[] multiPageTiff() throws IOException {
+        BufferedImage red = solidImage(Color.RED);
+        BufferedImage blue = solidImage(Color.BLUE);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageWriter writer = ImageIO.getImageWritersByFormatName("tiff").next();
+        try (ImageOutputStream ios = ImageIO.createImageOutputStream(out)) {
+            writer.setOutput(ios);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            writer.prepareWriteSequence(null);
+            writer.writeToSequence(new IIOImage(red, null, null), param);
+            writer.writeToSequence(new IIOImage(blue, null, null), param);
+            writer.endWriteSequence();
+        } finally {
+            writer.dispose();
+        }
+        return out.toByteArray();
+    }
+
+    private static BufferedImage solidImage(Color color) {
+        BufferedImage img = new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        try {
+            g.setColor(color);
+            g.fillRect(0, 0, 8, 8);
+        } finally {
+            g.dispose();
+        }
+        return img;
+    }
+
+    private static void assertFrameColour(byte[] rgba, int r, int g, int b) {
+        assertNotNull(rgba);
+        assertTrue(rgba.length >= 12, "frame must carry header + pixel");
+        int red = rgba[8] & 0xFF;
+        int green = rgba[9] & 0xFF;
+        int blue = rgba[10] & 0xFF;
+        assertEquals(r, red, "red channel");
+        assertEquals(g, green, "green channel");
+        assertEquals(b, blue, "blue channel");
     }
 
     private static int readLeInt32(byte[] b, int off) {

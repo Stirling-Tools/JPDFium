@@ -35,8 +35,14 @@ public final class WatermarkApplier {
      * @param watermark watermark configuration
      */
     public static void apply(PdfDocument doc, Watermark watermark) {
+        BufferedImage prepared = null;
+        boolean imagePrepared = false;
         for (int i = 0; i < doc.pageCount(); i++) {
-            applyToPage(doc, i, watermark);
+            if (!imagePrepared) {
+                prepared = prepareImage(watermark);
+                imagePrepared = true;
+            }
+            applyToPage(doc, i, watermark, prepared);
         }
     }
 
@@ -48,14 +54,28 @@ public final class WatermarkApplier {
      * @param pageIndices zero-based page indices
      */
     public static void apply(PdfDocument doc, Watermark watermark, Set<Integer> pageIndices) {
+        BufferedImage prepared = null;
+        boolean imagePrepared = false;
+        int pageCount = doc.pageCount();
         for (int idx : pageIndices) {
-            if (idx >= 0 && idx < doc.pageCount()) {
-                applyToPage(doc, idx, watermark);
+            if (idx >= 0 && idx < pageCount) {
+                if (!imagePrepared) {
+                    prepared = prepareImage(watermark);
+                    imagePrepared = true;
+                }
+                applyToPage(doc, idx, watermark, prepared);
             }
         }
     }
 
-    private static void applyToPage(PdfDocument doc, int pageIndex, Watermark watermark) {
+    private static BufferedImage prepareImage(Watermark watermark) {
+        if (watermark.type() != Watermark.Type.IMAGE) return null;
+        BufferedImage image = watermark.image();
+        return image == null ? null : applyOpacity(image, watermark.opacity());
+    }
+
+    private static void applyToPage(PdfDocument doc, int pageIndex, Watermark watermark,
+                                    BufferedImage prepared) {
         try (PdfPage page = doc.page(pageIndex)) {
             MemorySegment rawDoc = doc.rawHandle();
             MemorySegment rawPage = page.rawHandle();
@@ -63,7 +83,7 @@ public final class WatermarkApplier {
 
             switch (watermark.type()) {
                 case TEXT -> applyTextWatermark(rawDoc, rawPage, size, watermark);
-                case IMAGE -> applyImageWatermark(rawDoc, rawPage, size, watermark);
+                case IMAGE -> applyImageWatermark(rawDoc, rawPage, size, watermark, prepared);
             }
             doc.markContentModified();
         }
@@ -115,11 +135,9 @@ public final class WatermarkApplier {
     }
 
     private static void applyImageWatermark(MemorySegment rawDoc, MemorySegment rawPage,
-                                             PageSize pageSize, Watermark watermark) {
-        BufferedImage image = watermark.image();
-        if (image == null) return;
-
-        BufferedImage imageWithAlpha = applyOpacity(image, watermark.opacity());
+                                             PageSize pageSize, Watermark watermark,
+                                             BufferedImage imageWithAlpha) {
+        if (imageWithAlpha == null) return;
 
         int width = imageWithAlpha.getWidth();
         int height = imageWithAlpha.getHeight();

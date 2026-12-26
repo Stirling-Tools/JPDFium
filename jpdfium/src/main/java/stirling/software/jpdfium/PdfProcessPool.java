@@ -15,12 +15,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -46,16 +48,61 @@ public final class PdfProcessPool implements AutoCloseable {
         this.jobTimeoutMillis = b.jobTimeout.toMillis();
         int size = Math.max(1, b.size);
         this.idle = new ArrayBlockingQueue<>(size);
+        ExecutorService starter = Executors.newFixedThreadPool(size);
+        List<Worker> started = new CopyOnWriteArrayList<>();
+        AtomicBoolean aborted = new AtomicBoolean();
+        boolean success = false;
         try {
+            List<Future<?>> futures = new ArrayList<>(size);
             for (int i = 0; i < size; i++) {
-                Worker w = spawner.spawn();
-                workers.add(w);
-                idle.add(w);
+                futures.add(starter.submit(() -> {
+                    Worker worker = spawner.spawn();
+                    if (aborted.get()) {
+                        worker.destroyQuietly();
+                        return null;
+                    }
+                    started.add(worker);
+                    if (aborted.get()) {
+                        worker.destroyQuietly();
+                        started.remove(worker);
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> future : futures) {
+                try {
+                    future.get();
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof RuntimeException re) throw re;
+                    if (cause instanceof Error err) throw err;
+                    throw new JPDFiumException("failed to start worker process", cause);
+                }
+            }
+            for (Worker worker : started) {
+                workers.add(worker);
+                idle.add(worker);
                 liveWorkers.incrementAndGet();
             }
-        } catch (RuntimeException e) {
-            close();
-            throw e;
+            success = true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new JPDFiumException("interrupted while starting worker processes", e);
+        } finally {
+            starter.shutdownNow();
+            if (!success) {
+                aborted.set(true);
+                try {
+                    starter.awaitTermination(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                for (Worker worker : started) {
+                    worker.destroyQuietly();
+                }
+                started.clear();
+                close();
+            }
         }
     }
 

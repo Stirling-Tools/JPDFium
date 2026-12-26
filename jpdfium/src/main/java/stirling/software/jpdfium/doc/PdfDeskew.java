@@ -78,7 +78,7 @@ public final class PdfDeskew {
             int bmpH = (int) (pageHeight * dpi / 72.0f);
             if (bmpW <= 10 || bmpH <= 10) return new DeskewResult(0, 0, false);
 
-            MemorySegment rawPage = page.rawHandle();
+            MemorySegment rawPage = page.rawHandleForRead();
             MemorySegment bitmap;
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(bmpW, bmpH, 0);
@@ -119,15 +119,17 @@ public final class PdfDeskew {
                 MemorySegment buffer = bufferPtr.reinterpret((long) stride * bmpH);
 
                 // Binarize: convert to binary array (1 = foreground/dark, 0 = background/white)
-                boolean[][] binary = new boolean[bmpH][bmpW];
+                boolean[] binary = new boolean[bmpH * bmpW];
                 for (int y = 0; y < bmpH; y++) {
+                    int rowOffset = y * bmpW;
+                    long rowBytes = (long) y * stride;
                     for (int x = 0; x < bmpW; x++) {
-                        long pixOffset = (long) y * stride + (long) x * 4;
+                        long pixOffset = rowBytes + (long) x * 4;
                         int b = Byte.toUnsignedInt(buffer.get(ValueLayout.JAVA_BYTE, pixOffset));
                         int g = Byte.toUnsignedInt(buffer.get(ValueLayout.JAVA_BYTE, pixOffset + 1));
                         int r = Byte.toUnsignedInt(buffer.get(ValueLayout.JAVA_BYTE, pixOffset + 2));
                         int gray = (r * 299 + g * 587 + b * 114) / 1000;
-                        binary[y][x] = gray < 128; // dark = foreground
+                        binary[rowOffset + x] = gray < 128; // dark = foreground
                     }
                 }
 
@@ -187,7 +189,7 @@ public final class PdfDeskew {
      * the variance of the horizontal projection (row sums). The angle with
      * maximum variance is the skew angle.
      */
-    private static DeskewResult findSkewAngle(boolean[][] binary, int width, int height,
+    private static DeskewResult findSkewAngle(boolean[] binary, int width, int height,
                                                 float maxAngle, float accuracy) {
         // Coarse sweep
         float bestAngle = 0;
@@ -229,22 +231,25 @@ public final class PdfDeskew {
     /**
      * Compute variance of horizontal projection profile at a given shear angle.
      */
-    private static double projectionVariance(boolean[][] binary, int width, int height,
+    private static double projectionVariance(boolean[] binary, int width, int height,
                                               float angleDeg) {
         double angleRad = Math.toRadians(angleDeg);
         double tanAngle = Math.tan(angleRad);
 
+        int[] shear = new int[width];
+        for (int x = 0; x < width; x++) {
+            shear[x] = (int) (x * tanAngle);
+        }
         long[] rowSums = new long[height];
         long totalSum = 0;
 
         for (int y = 0; y < height; y++) {
             long sum = 0;
             for (int x = 0; x < width; x++) {
-                // Apply horizontal shear
-                int shiftedY = y + (int) (x * tanAngle);
-                if (shiftedY >= 0 && shiftedY < height && binary[shiftedY][x]) {
-                    sum++;
-                }
+                int shiftedY = y + shear[x];
+                if (shiftedY < 0 || shiftedY >= height) continue;
+                if (!binary[shiftedY * width + x]) continue;
+                sum++;
             }
             rowSums[y] = sum;
             totalSum += sum;

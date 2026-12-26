@@ -35,6 +35,8 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  */
 public final class PdfSignatures {
 
+    private static final int SCRATCH_BYTES = 1024;
+
     private PdfSignatures() {}
 
     /**
@@ -61,11 +63,14 @@ public final class PdfSignatures {
         int signatureCount = count(rawDocSegment);
         if (signatureCount <= 0) return Collections.emptyList();
 
-        List<Signature> result = new ArrayList<>(signatureCount);
-        for (int i = 0; i < signatureCount; i++) {
-            result.add(get(rawDocSegment, i));
+        try (Arena arena = Arena.ofConfined()) {
+            List<Signature> result = new ArrayList<>(signatureCount);
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+            for (int i = 0; i < signatureCount; i++) {
+                result.add(get(rawDocSegment, i, scratch));
+            }
+            return Collections.unmodifiableList(result);
         }
-        return Collections.unmodifiableList(result);
     }
 
     /**
@@ -76,6 +81,13 @@ public final class PdfSignatures {
      * @return the signature
      */
     public static Signature get(MemorySegment rawDocSegment, int index) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+            return get(rawDocSegment, index, scratch);
+        }
+    }
+
+    private static Signature get(MemorySegment rawDocSegment, int index, MemorySegment scratch) {
         MemorySegment signatureSegment;
         try {
             signatureSegment = (MemorySegment) SignatureBindings.FPDF_GetSignatureObject.invokeExact(rawDocSegment, index);
@@ -89,98 +101,137 @@ public final class PdfSignatures {
 
         return new Signature(
                 index,
-                getSubFilter(signatureSegment),
-                getReason(signatureSegment),
-                getTime(signatureSegment),
-                getContents(signatureSegment),
+                getSubFilter(signatureSegment, scratch),
+                getReason(signatureSegment, scratch),
+                getTime(signatureSegment, scratch),
+                getContents(signatureSegment, scratch),
                 getPermission(signatureSegment)
         );
     }
 
-    private static Optional<String> getSubFilter(MemorySegment signatureSegment) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) SignatureBindings.FPDFSignatureObj_GetSubFilter.invokeExact(signatureSegment,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            if (needed <= 1) return Optional.empty();
+    private static Optional<String> getSubFilter(MemorySegment signatureSegment, MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) SignatureBindings.FPDFSignatureObj_GetSubFilter.invokeExact(signatureSegment,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (needed <= 1) return Optional.empty();
 
-            MemorySegment bufferSegment = arena.allocate(needed);
-            try {
-                long _ = (long) SignatureBindings.FPDFSignatureObj_GetSubFilter.invokeExact(signatureSegment, bufferSegment, needed);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            return Optional.of(FfmHelper.fromByteString(bufferSegment, needed));
+        if (needed <= scratch.byteSize()) {
+            return readSubFilter(signatureSegment, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readSubFilter(signatureSegment, tmp.allocate(needed), needed);
         }
     }
 
-    private static Optional<String> getReason(MemorySegment signatureSegment) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) SignatureBindings.FPDFSignatureObj_GetReason.invokeExact(signatureSegment,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            if (needed <= 2) return Optional.empty();
+    private static Optional<String> readSubFilter(MemorySegment signatureSegment,
+                                                   MemorySegment bufferSegment, long needed) {
+        long written;
+        try {
+            written = (long) SignatureBindings.FPDFSignatureObj_GetSubFilter.invokeExact(
+                    signatureSegment, bufferSegment, needed);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (written < 0) throw new JPDFiumException("FPDFSignatureObj_GetSubFilter failed");
+        return Optional.of(FfmHelper.fromByteString(bufferSegment, needed));
+    }
 
-            MemorySegment bufferSegment = arena.allocate(needed);
-            try {
-                long _ = (long) SignatureBindings.FPDFSignatureObj_GetReason.invokeExact(signatureSegment, bufferSegment, needed);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            return Optional.of(FfmHelper.fromWideString(bufferSegment, needed));
+    private static Optional<String> getReason(MemorySegment signatureSegment, MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) SignatureBindings.FPDFSignatureObj_GetReason.invokeExact(signatureSegment,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (needed <= 2) return Optional.empty();
+
+        if (needed <= scratch.byteSize()) {
+            return readReason(signatureSegment, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readReason(signatureSegment, tmp.allocate(needed), needed);
         }
     }
 
-    private static Optional<String> getTime(MemorySegment signatureSegment) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) SignatureBindings.FPDFSignatureObj_GetTime.invokeExact(signatureSegment,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            if (needed <= 1) return Optional.empty();
-
-            MemorySegment bufferSegment = arena.allocate(needed);
-            try {
-                long _ = (long) SignatureBindings.FPDFSignatureObj_GetTime.invokeExact(signatureSegment, bufferSegment, needed);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            return Optional.of(FfmHelper.fromByteString(bufferSegment, needed));
+    private static Optional<String> readReason(MemorySegment signatureSegment,
+                                                MemorySegment bufferSegment, long needed) {
+        long written;
+        try {
+            written = (long) SignatureBindings.FPDFSignatureObj_GetReason.invokeExact(
+                    signatureSegment, bufferSegment, needed);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
         }
+        if (written < 0) throw new JPDFiumException("FPDFSignatureObj_GetReason failed");
+        return Optional.of(FfmHelper.fromWideString(bufferSegment, needed));
+    }
+
+    private static Optional<String> getTime(MemorySegment signatureSegment, MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) SignatureBindings.FPDFSignatureObj_GetTime.invokeExact(signatureSegment,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (needed <= 1) return Optional.empty();
+
+        if (needed <= scratch.byteSize()) {
+            return readTime(signatureSegment, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readTime(signatureSegment, tmp.allocate(needed), needed);
+        }
+    }
+
+    private static Optional<String> readTime(MemorySegment signatureSegment,
+                                              MemorySegment bufferSegment, long needed) {
+        long written;
+        try {
+            written = (long) SignatureBindings.FPDFSignatureObj_GetTime.invokeExact(
+                    signatureSegment, bufferSegment, needed);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (written < 0) throw new JPDFiumException("FPDFSignatureObj_GetTime failed");
+        return Optional.of(FfmHelper.fromByteString(bufferSegment, needed));
     }
 
     private static final byte[] EMPTY_BYTES = new byte[0];
 
-    private static byte[] getContents(MemorySegment signatureSegment) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) SignatureBindings.FPDFSignatureObj_GetContents.invokeExact(signatureSegment,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            if (needed <= 0) return EMPTY_BYTES;
-
-            MemorySegment bufferSegment = arena.allocate(needed);
-            try {
-                long _ = (long) SignatureBindings.FPDFSignatureObj_GetContents.invokeExact(signatureSegment, bufferSegment, needed);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            return bufferSegment.toArray(ValueLayout.JAVA_BYTE);
+    private static byte[] getContents(MemorySegment signatureSegment, MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) SignatureBindings.FPDFSignatureObj_GetContents.invokeExact(signatureSegment,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
         }
+        if (needed <= 0) return EMPTY_BYTES;
+        if (needed <= scratch.byteSize()) {
+            return readContents(signatureSegment, needed, scratch);
+        }
+        try (Arena blobArena = Arena.ofConfined()) {
+            return readContents(signatureSegment, needed, blobArena.allocate(needed));
+        }
+    }
+
+    private static byte[] readContents(MemorySegment signatureSegment, long needed,
+                                        MemorySegment bufferSegment) {
+        long written;
+        try {
+            written = (long) SignatureBindings.FPDFSignatureObj_GetContents.invokeExact(
+                    signatureSegment, bufferSegment, needed);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (written < 0) throw new JPDFiumException("FPDFSignatureObj_GetContents failed");
+        return bufferSegment.toArray(ValueLayout.JAVA_BYTE);
     }
 
     private static int getPermission(MemorySegment signatureSegment) {

@@ -34,6 +34,7 @@ import stirling.software.jpdfium.exception.JPDFiumException;
 public final class PdfStructureTree {
 
     private static final int MAX_DEPTH = 100;
+    private static final int SCRATCH_BYTES = 1024;
 
     private PdfStructureTree() {}
 
@@ -53,39 +54,42 @@ public final class PdfStructureTree {
             return Collections.emptyList();
         }
 
-        try {
-            int count;
+        try (Arena arena = Arena.ofConfined()) {
             try {
-                count = (int) StructureBindings.FPDF_StructTree_CountChildren.invokeExact(tree);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-
-            if (count <= 0) return Collections.emptyList();
-
-            List<StructElement> result = new ArrayList<>(count);
-            for (int i = 0; i < count; i++) {
-                MemorySegment child;
+                MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+                int count;
                 try {
-                    child = (MemorySegment) StructureBindings.FPDF_StructTree_GetChildAtIndex.invokeExact(tree, i);
+                    count = (int) StructureBindings.FPDF_StructTree_CountChildren.invokeExact(tree);
                 } catch (Throwable t) { throw new JPDFiumException(t); }
 
-                if (!child.equals(MemorySegment.NULL)) {
-                    result.add(buildElement(child, 0));
+                if (count <= 0) return Collections.emptyList();
+
+                List<StructElement> result = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    MemorySegment child;
+                    try {
+                        child = (MemorySegment) StructureBindings.FPDF_StructTree_GetChildAtIndex.invokeExact(tree, i);
+                    } catch (Throwable t) { throw new JPDFiumException(t); }
+
+                    if (!child.equals(MemorySegment.NULL)) {
+                        result.add(buildElement(child, 0, scratch));
+                    }
                 }
+                return Collections.unmodifiableList(result);
+            } finally {
+                try {
+                    StructureBindings.FPDF_StructTree_Close.invokeExact(tree);
+                } catch (Throwable t) { /* close is best-effort */ }
             }
-            return Collections.unmodifiableList(result);
-        } finally {
-            try {
-                StructureBindings.FPDF_StructTree_Close.invokeExact(tree);
-            } catch (Throwable t) { /* close is best-effort */ }
         }
     }
 
-    private static StructElement buildElement(MemorySegment elem, int depth) {
-        String type = getWideStringProp(elem, StructureBindings.FPDF_StructElement_GetType);
-        Optional<String> title = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetTitle);
-        Optional<String> altText = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetAltText);
-        Optional<String> id = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetID);
-        Optional<String> lang = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetLang);
+    private static StructElement buildElement(MemorySegment elem, int depth, MemorySegment scratch) {
+        String type = getWideStringProp(elem, StructureBindings.FPDF_StructElement_GetType, scratch);
+        Optional<String> title = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetTitle, scratch);
+        Optional<String> altText = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetAltText, scratch);
+        Optional<String> id = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetID, scratch);
+        Optional<String> lang = optWideStringProp(elem, StructureBindings.FPDF_StructElement_GetLang, scratch);
 
         List<StructElement> children;
         if (depth >= MAX_DEPTH) {
@@ -106,7 +110,7 @@ public final class PdfStructureTree {
                         child = (MemorySegment) StructureBindings.FPDF_StructElement_GetChildAtIndex.invokeExact(elem, i);
                     } catch (Throwable t) { throw new JPDFiumException(t); }
                     if (!child.equals(MemorySegment.NULL)) {
-                        children.add(buildElement(child, depth + 1));
+                        children.add(buildElement(child, depth + 1, scratch));
                     }
                 }
             }
@@ -115,24 +119,34 @@ public final class PdfStructureTree {
         return new StructElement(type, title, altText, id, lang, children);
     }
 
-    private static String getWideStringProp(MemorySegment elem, MethodHandle getter) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) getter.invokeExact(elem, MemorySegment.NULL, 0L);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-            if (needed <= 2) return "";
+    private static String getWideStringProp(MemorySegment elem, MethodHandle getter, MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) getter.invokeExact(elem, MemorySegment.NULL, 0L);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        if (needed <= 2) return "";
 
-            MemorySegment buf = arena.allocate(needed);
-            try {
-                long _ = (long) getter.invokeExact(elem, buf, needed);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-            return FfmHelper.fromWideString(buf, needed);
+        if (needed <= scratch.byteSize()) {
+            return readWideStringProp(elem, getter, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readWideStringProp(elem, getter, tmp.allocate(needed), needed);
         }
     }
 
-    private static Optional<String> optWideStringProp(MemorySegment elem, MethodHandle getter) {
-        String val = getWideStringProp(elem, getter);
+    private static String readWideStringProp(MemorySegment elem, MethodHandle getter,
+                                              MemorySegment buf, long needed) {
+        long written;
+        try {
+            written = (long) getter.invokeExact(elem, buf, needed);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        if (written < 0) throw new JPDFiumException("structure property read failed");
+        return FfmHelper.fromWideString(buf, needed);
+    }
+
+    private static Optional<String> optWideStringProp(MemorySegment elem, MethodHandle getter,
+                                                       MemorySegment scratch) {
+        String val = getWideStringProp(elem, getter, scratch);
         return val.isEmpty() ? Optional.empty() : Optional.of(val);
     }
 }

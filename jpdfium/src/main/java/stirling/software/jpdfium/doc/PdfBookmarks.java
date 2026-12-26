@@ -31,6 +31,7 @@ public final class PdfBookmarks {
 
     /** Maximum tree depth to prevent infinite loops from circular references. */
     private static final int MAX_DEPTH = 100;
+    private static final int SCRATCH_BYTES = 1024;
 
     private PdfBookmarks() {}
 
@@ -41,8 +42,11 @@ public final class PdfBookmarks {
      * @return root-level bookmarks (each may have children)
      */
     public static List<Bookmark> list(MemorySegment rawDocSegment) {
-        Set<Long> visited = new HashSet<>();
-        return collectChildren(rawDocSegment, MemorySegment.NULL, 0, visited);
+        try (Arena arena = Arena.ofConfined()) {
+            Set<Long> visited = new HashSet<>();
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+            return collectChildren(rawDocSegment, MemorySegment.NULL, 0, visited, arena, scratch);
+        }
     }
 
     /**
@@ -64,11 +68,13 @@ public final class PdfBookmarks {
 
             if (bookmarkSegment.equals(MemorySegment.NULL)) return Optional.empty();
             Set<Long> visited = new HashSet<>();
-            return Optional.of(toBookmark(rawDocSegment, bookmarkSegment, 0, visited));
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+            return Optional.of(toBookmark(rawDocSegment, bookmarkSegment, 0, visited, arena, scratch));
         }
     }
 
-    private static List<Bookmark> collectChildren(MemorySegment rawDocSegment, MemorySegment parentBookmark, int depth, Set<Long> visited) {
+    private static List<Bookmark> collectChildren(MemorySegment rawDocSegment, MemorySegment parentBookmark,
+                                                   int depth, Set<Long> visited, Arena arena, MemorySegment scratch) {
         if (depth > MAX_DEPTH || BookmarkBindings.FPDFBookmark_GetFirstChild == null) return Collections.emptyList();
 
         List<Bookmark> result = new ArrayList<>();
@@ -84,7 +90,7 @@ public final class PdfBookmarks {
             if (!visited.add(addr)) {
                 break; // Cycle detected in bookmark chain
             }
-            result.add(toBookmark(rawDocSegment, childBookmark, depth, visited));
+            result.add(toBookmark(rawDocSegment, childBookmark, depth, visited, arena, scratch));
             try {
                 childBookmark = (MemorySegment) BookmarkBindings.FPDFBookmark_GetNextSibling.invokeExact(rawDocSegment, childBookmark);
             } catch (Throwable t) {
@@ -94,8 +100,9 @@ public final class PdfBookmarks {
         return Collections.unmodifiableList(result);
     }
 
-    private static Bookmark toBookmark(MemorySegment rawDocSegment, MemorySegment bookmarkSegment, int depth, Set<Long> visited) {
-        String title = getTitle(bookmarkSegment);
+    private static Bookmark toBookmark(MemorySegment rawDocSegment, MemorySegment bookmarkSegment,
+                                       int depth, Set<Long> visited, Arena arena, MemorySegment scratch) {
+        String title = getTitle(bookmarkSegment, scratch);
         int pageIndex = -1;
         ActionType actionType = ActionType.UNSUPPORTED;
         Optional<String> uri = Optional.empty();
@@ -132,8 +139,8 @@ public final class PdfBookmarks {
                         }
                     }
                 }
-                case URI -> uri = Optional.ofNullable(getActionUri(rawDocSegment, actionSegment));
-                case LAUNCH, REMOTE_GOTO -> filePath = Optional.ofNullable(getActionFilePath(actionSegment));
+                case URI -> uri = Optional.ofNullable(getActionUri(rawDocSegment, actionSegment, scratch));
+                case LAUNCH, REMOTE_GOTO -> filePath = Optional.ofNullable(getActionFilePath(actionSegment, scratch));
                 default -> {}
             }
         } else {
@@ -153,70 +160,98 @@ public final class PdfBookmarks {
             }
         }
 
-        List<Bookmark> children = collectChildren(rawDocSegment, bookmarkSegment, depth + 1, visited);
+        List<Bookmark> children = collectChildren(rawDocSegment, bookmarkSegment, depth + 1, visited, arena, scratch);
         return new Bookmark(title, pageIndex, children, actionType, uri, filePath);
     }
 
-    private static String getTitle(MemorySegment bookmarkSegment) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) BookmarkBindings.FPDFBookmark_GetTitle.invokeExact(bookmarkSegment,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            if (needed <= 2) return "";
+    private static String getTitle(MemorySegment bookmarkSegment, MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) BookmarkBindings.FPDFBookmark_GetTitle.invokeExact(bookmarkSegment,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (needed <= 2) return "";
 
-            MemorySegment bufferSegment = arena.allocate(needed);
-            try {
-                long _ = (long) BookmarkBindings.FPDFBookmark_GetTitle.invokeExact(bookmarkSegment, bufferSegment, needed);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            return FfmHelper.fromWideString(bufferSegment, needed);
+        if (needed <= scratch.byteSize()) {
+            return readTitle(bookmarkSegment, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readTitle(bookmarkSegment, tmp.allocate(needed), needed);
         }
     }
 
-    private static String getActionUri(MemorySegment rawDocSegment, MemorySegment actionSegment) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(rawDocSegment, actionSegment,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            if (needed <= 1) return null;
+    private static String readTitle(MemorySegment bookmarkSegment, MemorySegment bufferSegment, long needed) {
+        long written;
+        try {
+            written = (long) BookmarkBindings.FPDFBookmark_GetTitle.invokeExact(bookmarkSegment, bufferSegment, needed);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (written < 0) throw new JPDFiumException("FPDFBookmark_GetTitle failed");
+        return FfmHelper.fromWideString(bufferSegment, needed);
+    }
 
-            MemorySegment bufferSegment = arena.allocate(needed);
-            try {
-                long _ = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(rawDocSegment, actionSegment, bufferSegment, needed);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            return FfmHelper.fromByteString(bufferSegment, needed);
+    private static String getActionUri(MemorySegment rawDocSegment, MemorySegment actionSegment,
+                                       MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(rawDocSegment, actionSegment,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (needed <= 1) return null;
+
+        if (needed <= scratch.byteSize()) {
+            return readActionUri(rawDocSegment, actionSegment, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readActionUri(rawDocSegment, actionSegment, tmp.allocate(needed), needed);
         }
     }
 
-    private static String getActionFilePath(MemorySegment actionSegment) {
-        try (Arena arena = Arena.ofConfined()) {
-            long needed;
-            try {
-                needed = (long) ActionBindings.FPDFAction_GetFilePath.invokeExact(actionSegment,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            if (needed <= 1) return null;
-
-            MemorySegment bufferSegment = arena.allocate(needed);
-            try {
-                long _ = (long) ActionBindings.FPDFAction_GetFilePath.invokeExact(actionSegment, bufferSegment, needed);
-            } catch (Throwable t) {
-                throw new JPDFiumException(t);
-            }
-            return FfmHelper.fromByteString(bufferSegment, needed);
+    private static String readActionUri(MemorySegment rawDocSegment, MemorySegment actionSegment,
+                                        MemorySegment bufferSegment, long needed) {
+        long written;
+        try {
+            written = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(
+                    rawDocSegment, actionSegment, bufferSegment, needed);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
         }
+        if (written < 0) throw new JPDFiumException("FPDFAction_GetURIPath failed");
+        return FfmHelper.fromByteString(bufferSegment, needed);
+    }
+
+    private static String getActionFilePath(MemorySegment actionSegment, MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) ActionBindings.FPDFAction_GetFilePath.invokeExact(actionSegment,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (needed <= 1) return null;
+
+        if (needed <= scratch.byteSize()) {
+            return readActionFilePath(actionSegment, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readActionFilePath(actionSegment, tmp.allocate(needed), needed);
+        }
+    }
+
+    private static String readActionFilePath(MemorySegment actionSegment,
+                                             MemorySegment bufferSegment, long needed) {
+        long written;
+        try {
+            written = (long) ActionBindings.FPDFAction_GetFilePath.invokeExact(actionSegment, bufferSegment, needed);
+        } catch (Throwable t) {
+            throw new JPDFiumException(t);
+        }
+        if (written < 0) throw new JPDFiumException("FPDFAction_GetFilePath failed");
+        return FfmHelper.fromByteString(bufferSegment, needed);
     }
 }

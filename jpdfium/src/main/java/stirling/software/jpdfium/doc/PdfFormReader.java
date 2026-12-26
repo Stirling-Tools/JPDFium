@@ -24,6 +24,8 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  */
 public final class PdfFormReader {
 
+    private static final int SCRATCH_BYTES = 1024;
+
     private PdfFormReader() {}
 
     /**
@@ -38,7 +40,11 @@ public final class PdfFormReader {
             if (res.formHandle.equals(MemorySegment.NULL)) return Collections.emptyList();
             List<FormField> fields = new ArrayList<>();
             for (int p = 0; p < pages.size(); p++) {
-                fields.addAll(readPageInternal(res.formHandle, pages.get(p), p));
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+                    MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+                    fields.addAll(readPageInternal(res.formHandle, pages.get(p), p, scratch, rectSeg));
+                }
             }
             return Collections.unmodifiableList(fields);
         }
@@ -53,27 +59,33 @@ public final class PdfFormReader {
      * @return form fields on this page
      */
     public static List<FormField> readPage(MemorySegment rawDoc, MemorySegment rawPage, int pageIndex) {
-        try (var res = initFormResource(rawDoc)) {
+        try (var res = initFormResource(rawDoc); Arena arena = Arena.ofConfined()) {
             if (res.formHandle.equals(MemorySegment.NULL)) return Collections.emptyList();
-            return readPageInternal(res.formHandle, rawPage, pageIndex);
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+            MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+            return readPageInternal(res.formHandle, rawPage, pageIndex, scratch, rectSeg);
         }
     }
 
-    private static List<FormField> readPageInternal(MemorySegment formHandle, MemorySegment rawPage, int pageIndex) {
+    private static List<FormField> readPageInternal(MemorySegment formHandle, MemorySegment rawPage,
+                                                    int pageIndex, MemorySegment scratch,
+                                                    MemorySegment rectSeg) {
         // FORM_OnAfterLoadPage is required for export values, IsChecked, and other
         // form-field metadata to become available on the annotations.
         try { FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, formHandle); }
         catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
         try {
-            return readPageAnnotations(formHandle, rawPage, pageIndex);
+            return readPageAnnotations(formHandle, rawPage, pageIndex, scratch, rectSeg);
         } finally {
             try { FormFillBindings.FORM_OnBeforeClosePage.invokeExact(rawPage, formHandle); }
             catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
     }
 
-    private static List<FormField> readPageAnnotations(MemorySegment formHandle, MemorySegment rawPage, int pageIndex) {
+    private static List<FormField> readPageAnnotations(MemorySegment formHandle, MemorySegment rawPage,
+                                                       int pageIndex, MemorySegment scratch,
+                                                       MemorySegment rectSeg) {
         int annotCount;
         try {
             annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
@@ -100,10 +112,10 @@ public final class PdfFormReader {
                 } catch (Throwable t) { continue; }
 
                 FormFieldType fieldType = FormFieldType.fromCode(fieldTypeCode);
-                String name = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldName, formHandle, annot);
-                String value = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
-                String exportValue = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot);
-                String tooltip = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldAlternateName, formHandle, annot);
+                String name = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldName, formHandle, annot, scratch);
+                String value = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot, scratch);
+                String exportValue = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot, scratch);
+                String tooltip = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldAlternateName, formHandle, annot, scratch);
 
                 boolean checked = false;
                 try {
@@ -126,7 +138,7 @@ public final class PdfFormReader {
                 List<String> options = new ArrayList<>();
                 List<Integer> selectedIndices = new ArrayList<>();
                 for (int o = 0; o < optCount; o++) {
-                    String label = getOptionLabel(formHandle, annot, o);
+                    String label = getOptionLabel(formHandle, annot, o, scratch);
                     options.add(label);
                     try {
                         if ((int) AnnotationBindings.FPDFAnnot_IsOptionSelected.invokeExact(formHandle, annot, o) != 0) {
@@ -135,7 +147,7 @@ public final class PdfFormReader {
                     } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
                 }
 
-                Rect rect = getAnnotRect(annot);
+                Rect rect = getAnnotRect(annot, rectSeg);
                 fields.add(new FormField(pageIndex, name, fieldType, value, exportValue,
                         checked, readOnly, required, tooltip, options, selectedIndices, rect));
             } finally {
@@ -147,30 +159,51 @@ public final class PdfFormReader {
     }
 
     private static String getFormFieldString(MethodHandle mh,
-                                              MemorySegment formHandle, MemorySegment annot) {
-        try (Arena arena = Arena.ofConfined()) {
+                                              MemorySegment formHandle, MemorySegment annot,
+                                              MemorySegment scratch) {
+        try {
             long needed = (long) mh.invokeExact(formHandle, annot, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
-            MemorySegment buf = arena.allocate(needed);
-            long written = (long) mh.invokeExact(formHandle, annot, buf, needed);
-            return FfmHelper.fromWideString(buf, written);
+            if (needed <= scratch.byteSize()) {
+                return readFormFieldString(mh, formHandle, annot, scratch, needed);
+            }
+            try (Arena tmp = Arena.ofConfined()) {
+                return readFormFieldString(mh, formHandle, annot, tmp.allocate(needed), needed);
+            }
         } catch (Throwable t) { return ""; }
     }
 
-    private static String getOptionLabel(MemorySegment formHandle, MemorySegment annot, int index) {
-        try (Arena arena = Arena.ofConfined()) {
+    private static String readFormFieldString(MethodHandle mh, MemorySegment formHandle,
+                                              MemorySegment annot, MemorySegment buf,
+                                              long needed) throws Throwable {
+        long written = (long) mh.invokeExact(formHandle, annot, buf, needed);
+        return FfmHelper.fromWideString(buf, written);
+    }
+
+    private static String getOptionLabel(MemorySegment formHandle, MemorySegment annot, int index,
+                                         MemorySegment scratch) {
+        try {
             long needed = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
                     formHandle, annot, index, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
-            MemorySegment buf = arena.allocate(needed);
-            long written = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(formHandle, annot, index, buf, needed);
-            return FfmHelper.fromWideString(buf, written);
+            if (needed <= scratch.byteSize()) {
+                return readOptionLabel(formHandle, annot, index, scratch, needed);
+            }
+            try (Arena tmp = Arena.ofConfined()) {
+                return readOptionLabel(formHandle, annot, index, tmp.allocate(needed), needed);
+            }
         } catch (Throwable t) { return ""; }
     }
 
-    private static Rect getAnnotRect(MemorySegment annot) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+    private static String readOptionLabel(MemorySegment formHandle, MemorySegment annot, int index,
+                                          MemorySegment buf, long needed) throws Throwable {
+        long written = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(
+                formHandle, annot, index, buf, needed);
+        return FfmHelper.fromWideString(buf, written);
+    }
+
+    private static Rect getAnnotRect(MemorySegment annot, MemorySegment rectSeg) {
+        try {
             int ok = (int) AnnotationBindings.FPDFAnnot_GetRect.invokeExact(annot, rectSeg);
             if (ok == 0) return new Rect(0, 0, 0, 0);
             float left = rectSeg.get(ValueLayout.JAVA_FLOAT, 0);

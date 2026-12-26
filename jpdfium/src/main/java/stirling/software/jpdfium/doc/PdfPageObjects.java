@@ -19,6 +19,20 @@ import java.util.List;
  */
 public final class PdfPageObjects {
 
+    private static final int MARK_BUFFER_BYTES = 256;
+
+    private record Scratch(MemorySegment bounds, MemorySegment matrix, MemorySegment color,
+                           MemorySegment stroke, MemorySegment mark) {
+        static Scratch allocate(Arena arena) {
+            return new Scratch(
+                    arena.allocate(4 * ValueLayout.JAVA_FLOAT.byteSize()),
+                    arena.allocate(PageEditBindings.FS_MATRIX_LAYOUT),
+                    arena.allocate(4 * ValueLayout.JAVA_INT.byteSize()),
+                    arena.allocate(ValueLayout.JAVA_FLOAT.byteSize()),
+                    arena.allocate(MARK_BUFFER_BYTES));
+        }
+    }
+
     private PdfPageObjects() {}
 
     /**
@@ -34,14 +48,17 @@ public final class PdfPageObjects {
         }
 
         List<PageObject> result = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            MemorySegment obj;
-            try {
-                obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-            } catch (Throwable t) { continue; }
-            if (obj.equals(MemorySegment.NULL)) continue;
+        try (Arena arena = Arena.ofConfined()) {
+            Scratch scratch = Scratch.allocate(arena);
+            for (int i = 0; i < count; i++) {
+                MemorySegment obj;
+                try {
+                    obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                } catch (Throwable t) { continue; }
+                if (obj.equals(MemorySegment.NULL)) continue;
 
-            result.add(readObject(obj, i));
+                result.add(readObject(obj, i, scratch));
+            }
         }
         return Collections.unmodifiableList(result);
     }
@@ -180,23 +197,23 @@ public final class PdfPageObjects {
         return false;
     }
 
-    private static PageObject readObject(MemorySegment obj, int index) {
+    private static PageObject readObject(MemorySegment obj, int index, Scratch scratch) {
         int typeCode;
         try { typeCode = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
         catch (Throwable t) { typeCode = 0; }
         PageObjectType type = PageObjectType.fromCode(typeCode);
 
-        Rect bounds = getObjBounds(obj);
-        float[] matrix = getObjMatrix(obj);
+        Rect bounds = getObjBounds(obj, scratch.bounds());
+        float[] matrix = getObjMatrix(obj, scratch.matrix());
 
         boolean hasTransparency;
         try { hasTransparency = (int) PageEditBindings.FPDFPageObj_HasTransparency.invokeExact(obj) != 0; }
         catch (Throwable t) { hasTransparency = false; }
 
-        int[] fill = getColor(PageEditBindings.FPDFPageObj_GetFillColor, obj);
-        int[] stroke = getColor(PageEditBindings.FPDFPageObj_GetStrokeColor, obj);
-        float strokeWidth = getStrokeWidth(obj);
-        List<String> marks = getMarks(obj);
+        int[] fill = getColor(PageEditBindings.FPDFPageObj_GetFillColor, obj, scratch.color());
+        int[] stroke = getColor(PageEditBindings.FPDFPageObj_GetStrokeColor, obj, scratch.color());
+        float strokeWidth = getStrokeWidth(obj, scratch.stroke());
+        List<String> marks = getMarks(obj, scratch.mark());
 
         return new PageObject(index, type, bounds, matrix, hasTransparency,
                 fill[0], fill[1], fill[2], fill[3],
@@ -204,12 +221,12 @@ public final class PdfPageObjects {
                 strokeWidth, marks, obj);
     }
 
-    private static Rect getObjBounds(MemorySegment obj) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment l = arena.allocate(ValueLayout.JAVA_FLOAT);
-            MemorySegment b = arena.allocate(ValueLayout.JAVA_FLOAT);
-            MemorySegment r = arena.allocate(ValueLayout.JAVA_FLOAT);
-            MemorySegment t = arena.allocate(ValueLayout.JAVA_FLOAT);
+    private static Rect getObjBounds(MemorySegment obj, MemorySegment boundsBuf) {
+        try {
+            MemorySegment l = boundsBuf.asSlice(0, ValueLayout.JAVA_FLOAT.byteSize());
+            MemorySegment b = boundsBuf.asSlice(ValueLayout.JAVA_FLOAT.byteSize(), ValueLayout.JAVA_FLOAT.byteSize());
+            MemorySegment r = boundsBuf.asSlice(2 * ValueLayout.JAVA_FLOAT.byteSize(), ValueLayout.JAVA_FLOAT.byteSize());
+            MemorySegment t = boundsBuf.asSlice(3 * ValueLayout.JAVA_FLOAT.byteSize(), ValueLayout.JAVA_FLOAT.byteSize());
             int ok = (int) PageEditBindings.FPDFPageObj_GetBounds.invokeExact(obj, l, b, r, t);
             if (ok == 0) return new Rect(0, 0, 0, 0);
             float left = l.get(ValueLayout.JAVA_FLOAT, 0);
@@ -220,9 +237,8 @@ public final class PdfPageObjects {
         } catch (Throwable e) { return new Rect(0, 0, 0, 0); }
     }
 
-    private static float[] getObjMatrix(MemorySegment obj) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment mat = arena.allocate(PageEditBindings.FS_MATRIX_LAYOUT);
+    private static float[] getObjMatrix(MemorySegment obj, MemorySegment mat) {
+        try {
             int ok = (int) PageEditBindings.FPDFPageObj_GetMatrix.invokeExact(obj, mat);
             if (ok == 0) return new float[]{1, 0, 0, 1, 0, 0};
             return new float[]{
@@ -236,12 +252,12 @@ public final class PdfPageObjects {
         } catch (Throwable t) { return new float[]{1, 0, 0, 1, 0, 0}; }
     }
 
-    private static int[] getColor(MethodHandle mh, MemorySegment obj) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment r = arena.allocate(ValueLayout.JAVA_INT);
-            MemorySegment g = arena.allocate(ValueLayout.JAVA_INT);
-            MemorySegment b = arena.allocate(ValueLayout.JAVA_INT);
-            MemorySegment a = arena.allocate(ValueLayout.JAVA_INT);
+    private static int[] getColor(MethodHandle mh, MemorySegment obj, MemorySegment colorBuf) {
+        try {
+            MemorySegment r = colorBuf.asSlice(0, ValueLayout.JAVA_INT.byteSize());
+            MemorySegment g = colorBuf.asSlice(ValueLayout.JAVA_INT.byteSize(), ValueLayout.JAVA_INT.byteSize());
+            MemorySegment b = colorBuf.asSlice(2 * ValueLayout.JAVA_INT.byteSize(), ValueLayout.JAVA_INT.byteSize());
+            MemorySegment a = colorBuf.asSlice(3 * ValueLayout.JAVA_INT.byteSize(), ValueLayout.JAVA_INT.byteSize());
             int ok = (int) mh.invokeExact(obj, r, g, b, a);
             if (ok == 0) return new int[]{0, 0, 0, 0};
             return new int[]{
@@ -253,15 +269,14 @@ public final class PdfPageObjects {
         } catch (Throwable t) { return new int[]{0, 0, 0, 0}; }
     }
 
-    private static float getStrokeWidth(MemorySegment obj) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment w = arena.allocate(ValueLayout.JAVA_FLOAT);
-            int ok = (int) PageEditBindings.FPDFPageObj_GetStrokeWidth.invokeExact(obj, w);
-            return ok == 0 ? 0f : w.get(ValueLayout.JAVA_FLOAT, 0);
+    private static float getStrokeWidth(MemorySegment obj, MemorySegment strokeBuf) {
+        try {
+            int ok = (int) PageEditBindings.FPDFPageObj_GetStrokeWidth.invokeExact(obj, strokeBuf);
+            return ok == 0 ? 0f : strokeBuf.get(ValueLayout.JAVA_FLOAT, 0);
         } catch (Throwable t) { return 0f; }
     }
 
-    private static List<String> getMarks(MemorySegment obj) {
+    private static List<String> getMarks(MemorySegment obj, MemorySegment markBuf) {
         int markCount;
         try { markCount = (int) PageEditBindings.FPDFPageObj_CountMarks.invokeExact(obj); }
         catch (Throwable t) {
@@ -271,13 +286,13 @@ public final class PdfPageObjects {
 
         List<String> marks = new ArrayList<>(markCount);
         for (int i = 0; i < markCount; i++) {
-            try (Arena arena = Arena.ofConfined()) {
+            try {
                 MemorySegment mark = (MemorySegment) PageEditBindings.FPDFPageObj_GetMark.invokeExact(obj, i);
                 if (mark.equals(MemorySegment.NULL)) continue;
-                MemorySegment buf = arena.allocate(256);
-                int ok = (int) PageEditBindings.FPDFPageObjMark_GetName.invokeExact(mark, buf, 256L);
+                int ok = (int) PageEditBindings.FPDFPageObjMark_GetName.invokeExact(
+                        mark, markBuf, MARK_BUFFER_BYTES);
                 if (ok != 0) {
-                    marks.add(FfmHelper.fromByteString(buf, 256));
+                    marks.add(FfmHelper.fromByteString(markBuf, MARK_BUFFER_BYTES));
                 }
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }

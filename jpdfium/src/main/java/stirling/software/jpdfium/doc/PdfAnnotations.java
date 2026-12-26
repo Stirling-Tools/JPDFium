@@ -33,6 +33,7 @@ import stirling.software.jpdfium.exception.JPDFiumException;
 public final class PdfAnnotations {
 
     private static final int[] EMPTY_OBJECT_NUMBERS = new int[0];
+    private static final int SCRATCH_BYTES = 1024;
 
     private PdfAnnotations() {}
 
@@ -59,17 +60,22 @@ public final class PdfAnnotations {
         if (n <= 0) return Collections.emptyList();
 
         List<Annotation> result = new ArrayList<>(n);
-        for (int i = 0; i < n; i++) {
-            MemorySegment annot;
-            try {
-                annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(page, i);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+            MemorySegment keySeg = arena.allocateFrom(AnnotationKeys.CONTENTS);
+            for (int i = 0; i < n; i++) {
+                MemorySegment annot;
+                try {
+                    annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(page, i);
+                } catch (Throwable t) { throw new JPDFiumException(t); }
 
-            if (annot.equals(MemorySegment.NULL)) continue;
-            try {
-                result.add(readAnnotation(annot, i));
-            } finally {
-                closeAnnot(annot);
+                if (annot.equals(MemorySegment.NULL)) continue;
+                try {
+                    result.add(readAnnotation(annot, i, rectSeg, scratch, keySeg));
+                } finally {
+                    closeAnnot(annot);
+                }
             }
         }
         return Collections.unmodifiableList(result);
@@ -89,10 +95,15 @@ public final class PdfAnnotations {
         } catch (Throwable t) { throw new JPDFiumException(t); }
 
         if (annot.equals(MemorySegment.NULL)) return Optional.empty();
-        try {
-            return Optional.of(readAnnotation(annot, index));
-        } finally {
-            closeAnnot(annot);
+        try (Arena arena = Arena.ofConfined()) {
+            try {
+                MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+                MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+                MemorySegment keySeg = arena.allocateFrom(AnnotationKeys.CONTENTS);
+                return Optional.of(readAnnotation(annot, index, rectSeg, scratch, keySeg));
+            } finally {
+                closeAnnot(annot);
+            }
         }
     }
 
@@ -291,37 +302,36 @@ public final class PdfAnnotations {
         } catch (Throwable t) { throw new JPDFiumException(t); }
     }
 
-    private static Annotation readAnnotation(MemorySegment annot, int index) {
+    private static Annotation readAnnotation(MemorySegment annot, int index,
+                                               MemorySegment rectSeg, MemorySegment scratch,
+                                               MemorySegment keySeg) {
         int subtypeCode;
         try {
             subtypeCode = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
         } catch (Throwable t) { throw new JPDFiumException(t); }
 
-        Rect rect = getAnnotRect(annot);
+        Rect rect = getAnnotRect(annot, rectSeg);
         int flags;
         try {
             flags = (int) AnnotationBindings.FPDFAnnot_GetFlags.invokeExact(annot);
         } catch (Throwable t) { throw new JPDFiumException(t); }
 
-        Optional<String> contents = getAnnotStringValue(annot, AnnotationKeys.CONTENTS);
+        Optional<String> contents = getAnnotStringValue(annot, keySeg, scratch);
 
         return new Annotation(index, AnnotationType.fromCode(subtypeCode), rect, flags, contents);
     }
 
-    private static Rect getAnnotRect(MemorySegment annot) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
-            try {
-                int ok = (int) AnnotationBindings.FPDFAnnot_GetRect.invokeExact(annot, rectSeg);
-                if (ok == 0) return new Rect(0, 0, 0, 0);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
+    private static Rect getAnnotRect(MemorySegment annot, MemorySegment rectSeg) {
+        try {
+            int ok = (int) AnnotationBindings.FPDFAnnot_GetRect.invokeExact(annot, rectSeg);
+            if (ok == 0) return new Rect(0, 0, 0, 0);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
 
-            float left = rectSeg.get(ValueLayout.JAVA_FLOAT, 0);
-            float top = rectSeg.get(ValueLayout.JAVA_FLOAT, 4);
-            float right = rectSeg.get(ValueLayout.JAVA_FLOAT, 8);
-            float bottom = rectSeg.get(ValueLayout.JAVA_FLOAT, 12);
-            return new Rect(left, bottom, right - left, top - bottom);
-        }
+        float left = rectSeg.get(ValueLayout.JAVA_FLOAT, 0);
+        float top = rectSeg.get(ValueLayout.JAVA_FLOAT, 4);
+        float right = rectSeg.get(ValueLayout.JAVA_FLOAT, 8);
+        float bottom = rectSeg.get(ValueLayout.JAVA_FLOAT, 12);
+        return new Rect(left, bottom, right - left, top - bottom);
     }
 
     private static void setAnnotRect(MemorySegment annot, Rect rect) {
@@ -341,20 +351,35 @@ public final class PdfAnnotations {
     static Optional<String> getAnnotStringValue(MemorySegment annot, String key) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment keySeg = arena.allocateFrom(key);
-            long needed;
-            try {
-                needed = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(annot, keySeg,
-                        MemorySegment.NULL, 0L);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-            if (needed <= 2) return Optional.empty();
-
-            MemorySegment buf = arena.allocate(needed);
-            try {
-                AnnotationBindings.FPDFAnnot_GetStringValue.invoke(annot, keySeg, buf, needed);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-            String value = FfmHelper.fromWideString(buf, needed);
-            return value.isEmpty() ? Optional.empty() : Optional.of(value);
+            MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+            return getAnnotStringValue(annot, keySeg, scratch);
         }
+    }
+
+    private static Optional<String> getAnnotStringValue(MemorySegment annot, MemorySegment keySeg,
+                                                         MemorySegment scratch) {
+        long needed;
+        try {
+            needed = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(annot, keySeg,
+                    MemorySegment.NULL, 0L);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        if (needed <= 2) return Optional.empty();
+
+        if (needed <= scratch.byteSize()) {
+            return readStringValue(annot, keySeg, scratch, needed);
+        }
+        try (Arena tmp = Arena.ofConfined()) {
+            return readStringValue(annot, keySeg, tmp.allocate(needed), needed);
+        }
+    }
+
+    private static Optional<String> readStringValue(MemorySegment annot, MemorySegment keySeg,
+                                                     MemorySegment buf, long needed) {
+        try {
+            AnnotationBindings.FPDFAnnot_GetStringValue.invoke(annot, keySeg, buf, needed);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        String value = FfmHelper.fromWideString(buf, needed);
+        return value.isEmpty() ? Optional.empty() : Optional.of(value);
     }
 
     private static MemorySegment openAnnot(MemorySegment page, int index) {

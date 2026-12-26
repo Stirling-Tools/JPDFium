@@ -25,6 +25,9 @@ import java.util.function.UnaryOperator;
  */
 public final class PdfWebLinks {
 
+    private static final int SCRATCH_BYTES = 1024;
+    private static final long DOUBLE_BYTES = ValueLayout.JAVA_DOUBLE.byteSize();
+
     private PdfWebLinks() {
     }
 
@@ -64,11 +67,16 @@ public final class PdfWebLinks {
                 }
 
                 List<WebLink> result = new ArrayList<>(count);
-                for (int i = 0; i < count; i++) {
-                    String url = getUrl(webLinks, i);
-                    int[] charRange = getTextRange(webLinks, i);
-                    List<Rect> rects = getRects(webLinks, i);
-                    result.add(new WebLink(pageIndex, url, charRange[0], charRange[1], rects));
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment scratch = arena.allocate(SCRATCH_BYTES);
+                    MemorySegment rangeBuf = arena.allocate(2 * ValueLayout.JAVA_INT.byteSize());
+                    MemorySegment rectBuf = arena.allocate(4 * DOUBLE_BYTES);
+                    for (int i = 0; i < count; i++) {
+                        String url = getUrl(webLinks, i, scratch);
+                        int[] charRange = getTextRange(webLinks, i, rangeBuf);
+                        List<Rect> rects = getRects(webLinks, i, rectBuf);
+                        result.add(new WebLink(pageIndex, url, charRange[0], charRange[1], rects));
+                    }
                 }
                 return Collections.unmodifiableList(result);
             } finally {
@@ -217,24 +225,35 @@ public final class PdfWebLinks {
         return linkCount;
     }
 
-    private static String getUrl(MemorySegment webLinks, int index) {
-        try (Arena arena = Arena.ofConfined()) {
+    private static String getUrl(MemorySegment webLinks, int index, MemorySegment scratch) {
+        try {
             int charCount = (int) WebLinkBindings.FPDFLink_GetURL.invokeExact(
                     webLinks, index, MemorySegment.NULL, 0);
             if (charCount <= 0)
                 return "";
-            MemorySegment buf = arena.allocate((long) charCount * 2);
-            int written = (int) WebLinkBindings.FPDFLink_GetURL.invokeExact(webLinks, index, buf, charCount);
-            return FfmHelper.fromWideString(buf, written);
+            long needed = (long) charCount * 2;
+            if (needed <= scratch.byteSize()) {
+                return readUrl(webLinks, index, scratch, charCount);
+            }
+            try (Arena tmp = Arena.ofConfined()) {
+                return readUrl(webLinks, index, tmp.allocate(needed), charCount);
+            }
         } catch (Throwable t) {
             return "";
         }
     }
 
-    private static int[] getTextRange(MemorySegment webLinks, int index) {
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment startIdx = arena.allocate(ValueLayout.JAVA_INT);
-            MemorySegment count = arena.allocate(ValueLayout.JAVA_INT);
+    private static String readUrl(MemorySegment webLinks, int index, MemorySegment buf,
+                                   int charCount) throws Throwable {
+        int written = (int) WebLinkBindings.FPDFLink_GetURL.invokeExact(webLinks, index, buf, charCount);
+        return FfmHelper.fromWideString(buf, written);
+    }
+
+    private static int[] getTextRange(MemorySegment webLinks, int index, MemorySegment rangeBuf) {
+        try {
+            MemorySegment startIdx = rangeBuf.asSlice(0, ValueLayout.JAVA_INT.byteSize());
+            MemorySegment count = rangeBuf.asSlice(ValueLayout.JAVA_INT.byteSize(),
+                    ValueLayout.JAVA_INT.byteSize());
             int ok = (int) WebLinkBindings.FPDFLink_GetTextRange.invokeExact(
                     webLinks, index, startIdx, count);
             if (ok == 0)
@@ -248,7 +267,7 @@ public final class PdfWebLinks {
         }
     }
 
-    private static List<Rect> getRects(MemorySegment webLinks, int index) {
+    private static List<Rect> getRects(MemorySegment webLinks, int index, MemorySegment rectBuf) {
         int rectCount;
         try {
             rectCount = (int) WebLinkBindings.FPDFLink_CountRects.invokeExact(webLinks, index);
@@ -257,12 +276,12 @@ public final class PdfWebLinks {
         }
 
         List<Rect> rects = new ArrayList<>(rectCount);
+        MemorySegment left = rectBuf.asSlice(0, DOUBLE_BYTES);
+        MemorySegment top = rectBuf.asSlice(DOUBLE_BYTES, DOUBLE_BYTES);
+        MemorySegment right = rectBuf.asSlice(2 * DOUBLE_BYTES, DOUBLE_BYTES);
+        MemorySegment bottom = rectBuf.asSlice(3 * DOUBLE_BYTES, DOUBLE_BYTES);
         for (int r = 0; r < rectCount; r++) {
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment left = arena.allocate(ValueLayout.JAVA_DOUBLE);
-                MemorySegment top = arena.allocate(ValueLayout.JAVA_DOUBLE);
-                MemorySegment right = arena.allocate(ValueLayout.JAVA_DOUBLE);
-                MemorySegment bottom = arena.allocate(ValueLayout.JAVA_DOUBLE);
+            try {
                 int ok = (int) WebLinkBindings.FPDFLink_GetRect.invokeExact(
                         webLinks, index, r, left, top, right, bottom);
                 if (ok != 0) {
