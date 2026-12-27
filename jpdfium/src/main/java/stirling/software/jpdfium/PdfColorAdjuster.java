@@ -59,6 +59,11 @@ public final class PdfColorAdjuster {
             return percent / 100.0;
         }
 
+        private boolean isIdentity() {
+            return contrast == 1 && brightness == 1 && saturation == 1
+                    && red == 1 && green == 1 && blue == 1;
+        }
+
         /**
          * Maps one opaque {@code 0xRRGGBB} pixel through the adjustment. The alpha byte, if present,
          * is ignored.
@@ -67,6 +72,7 @@ public final class PdfColorAdjuster {
          * @return adjusted packed {@code 0xRRGGBB} pixel
          */
         public int apply(int rgb) {
+            if (isIdentity()) return rgb & 0xFFFFFF;
             double r = ((rgb >> 16) & 0xFF) * red;
             double g = ((rgb >> 8) & 0xFF) * green;
             double b = (rgb & 0xFF) * blue;
@@ -122,6 +128,7 @@ public final class PdfColorAdjuster {
          * @param pixels packed {@code 0xRRGGBB} pixels, modified in place
          */
         public void apply(int[] pixels) {
+            if (isIdentity()) return;
             if (pixels.length >= PARALLEL_THRESHOLD) {
                 Arrays.parallelSetAll(pixels, i -> apply(pixels[i]));
                 return;
@@ -220,6 +227,8 @@ public final class PdfColorAdjuster {
                     "expected an int-packed RGB raster, got " + image.getType());
         }
         int[] pixels = buffer.getData();
-        adjustment.apply(pixels);
+        if (!adjustment.isIdentity()) {
+            adjustment.apply(pixels);
+        }
     }
 }

@@ -4,6 +4,7 @@ import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -63,8 +64,10 @@ public final class PdfAnalytics {
         int totalTextObjects = 0;
         int totalPathObjects = 0;
         List<PageSize> pageSizes = new ArrayList<>();
-        Map<String, Integer> fontUsage = new TreeMap<>();
-        Map<String, Integer> imageFormats = new TreeMap<>();
+        Map<String, int[]> fontUsage = new HashMap<>();
+        Map<String, int[]> imageFormats = new HashMap<>();
+        int totalAnnotations = 0;
+        Map<AnnotationType, Integer> annotCounts = new EnumMap<>(AnnotationType.class);
 
         for (int i = 0; i < pageCount; i++) {
             try (PdfPage page = doc.page(i)) {
@@ -79,8 +82,14 @@ public final class PdfAnalytics {
 
                     // Font usage from text characters
                     for (var ch : pt.chars()) {
-                        if (ch.fontName() != null && !ch.fontName().isBlank()) {
-                            fontUsage.merge(ch.fontName(), 1, Integer::sum);
+                        String fontName = ch.fontName();
+                        if (fontName != null && !fontName.isBlank()) {
+                            int[] count = fontUsage.get(fontName);
+                            if (count == null) {
+                                fontUsage.put(fontName, new int[]{1});
+                            } else {
+                                count[0]++;
+                            }
                         }
                     }
                 } catch (Exception _) { /* best-effort analytics: skip this page */ }
@@ -95,26 +104,26 @@ public final class PdfAnalytics {
                 ImageStats imgStats = PdfImageExtractor.stats(rawPage);
                 totalImages += imgStats.totalImages();
                 totalImageBytes += imgStats.totalRawBytes();
-                imgStats.formatBreakdown().forEach(
-                        (fmt, cnt) -> imageFormats.merge(fmt, cnt, Integer::sum));
+                imgStats.formatBreakdown().forEach((fmt, cnt) -> {
+                    int[] count = imageFormats.get(fmt);
+                    if (count == null) {
+                        imageFormats.put(fmt, new int[]{cnt});
+                    } else {
+                        count[0] += cnt;
+                    }
+                });
+
+                // Annotations
+                for (Annotation a : PdfAnnotations.list(rawPage)) {
+                    annotCounts.merge(a.type(), 1, Integer::sum);
+                    totalAnnotations++;
+                }
             }
         }
 
         // Bookmarks
         List<Bookmark> bookmarks = PdfBookmarks.list(rawDoc);
         int bookmarkCount = countBookmarks(bookmarks);
-
-        // Annotations
-        int totalAnnotations = 0;
-        Map<AnnotationType, Integer> annotCounts = new EnumMap<>(AnnotationType.class);
-        for (int i = 0; i < pageCount; i++) {
-            try (PdfPage page = doc.page(i)) {
-                for (Annotation a : PdfAnnotations.list(page.rawHandleForRead())) {
-                    annotCounts.merge(a.type(), 1, Integer::sum);
-                    totalAnnotations++;
-                }
-            }
-        }
 
         // Attachments
         int attachmentCount = PdfAttachments.count(rawDoc);
@@ -125,16 +134,19 @@ public final class PdfAnalytics {
         // Reading time
         double readingTimeMinutes = totalWords > 0 ? (double) totalWords / AVG_READING_SPEED_WPM : 0;
 
+        Map<String, Integer> imageFormatBreakdown = new TreeMap<>();
+        imageFormats.forEach((fmt, cnt) -> imageFormatBreakdown.put(fmt, cnt[0]));
+
         // Font list (simplified to just name->char count)
-        List<FontUsage> fontList = fontUsage.entrySet().stream()
-                .map(e -> new FontUsage(e.getKey(), e.getValue()))
-                .sorted(Comparator.comparingInt(FontUsage::charCount).reversed())
-                .toList();
+        List<FontUsage> fontList = new ArrayList<>(fontUsage.size());
+        fontUsage.forEach((name, count) -> fontList.add(new FontUsage(name, count[0])));
+        fontList.sort(Comparator.comparingInt(FontUsage::charCount).reversed()
+                .thenComparing(FontUsage::fontName));
 
         return new DocumentStats(
                 pageCount, totalWords, totalChars, totalLines,
                 readingTimeMinutes,
-                totalImages, totalImageBytes, imageFormats,
+                totalImages, totalImageBytes, imageFormatBreakdown,
                 totalTextObjects, totalPathObjects,
                 bookmarkCount, totalAnnotations, annotCounts,
                 attachmentCount, signatureCount,

@@ -51,62 +51,55 @@ public final class PdfColumnExtractor {
         List<TextChar> chars = pageText.chars();
         if (chars.isEmpty()) return List.of();
 
-        // Sort characters by x position to find gutters
-        float pageWidth;
         try (PdfPage page = doc.page(pageIndex)) {
-            pageWidth = page.size().width();
-        }
+            // Sort characters by x position to find gutters
+            float pageWidth = page.size().width();
 
-        // Create histogram of character x-center positions using bins
-        int binCount = Math.max(1, (int) (pageWidth / 2));
-        int[] histogram = new int[binCount];
-        for (TextChar ch : chars) {
-            if (ch.unicode() <= 32) continue; // skip whitespace
-            int bin = Math.clamp((int) ((ch.x() + ch.width() / 2) / pageWidth * binCount), 0, binCount - 1);
-            histogram[bin]++;
-        }
+            // Create histogram of character x-center positions using bins
+            int binCount = Math.max(1, (int) (pageWidth / 2));
+            int[] histogram = new int[binCount];
+            for (TextChar ch : chars) {
+                if (ch.unicode() <= 32) continue; // skip whitespace
+                int bin = Math.clamp((int) ((ch.x() + ch.width() / 2) / pageWidth * binCount), 0, binCount - 1);
+                histogram[bin]++;
+            }
 
-        // Detect gutters: consecutive empty bins wider than threshold
-        List<float[]> gutters = new ArrayList<>();
-        float binWidth = pageWidth / binCount;
-        int gapStart = -1;
-        for (int i = 0; i < binCount; i++) {
-            if (histogram[i] == 0) {
-                if (gapStart < 0) gapStart = i;
-            } else {
-                if (gapStart >= 0) {
-                    float gapWidth = (i - gapStart) * binWidth;
-                    float gapCenter = (gapStart + i) / 2.0f * binWidth;
-                    if (gapWidth >= gutterThreshold && gapCenter > gutterThreshold && gapCenter < pageWidth - gutterThreshold) {
-                        gutters.add(new float[]{gapCenter});
+            // Detect gutters: consecutive empty bins wider than threshold
+            List<float[]> gutters = new ArrayList<>();
+            float binWidth = pageWidth / binCount;
+            int gapStart = -1;
+            for (int i = 0; i < binCount; i++) {
+                if (histogram[i] == 0) {
+                    if (gapStart < 0) gapStart = i;
+                } else {
+                    if (gapStart >= 0) {
+                        float gapWidth = (i - gapStart) * binWidth;
+                        float gapCenter = (gapStart + i) / 2.0f * binWidth;
+                        if (gapWidth >= gutterThreshold && gapCenter > gutterThreshold && gapCenter < pageWidth - gutterThreshold) {
+                            gutters.add(new float[]{gapCenter});
+                        }
+                        gapStart = -1;
                     }
-                    gapStart = -1;
                 }
             }
-        }
 
-        // Build column boundaries
-        List<float[]> colBounds = new ArrayList<>();
-        float prevRight = 0f;
-        for (float[] gutter : gutters) {
-            colBounds.add(new float[]{prevRight, gutter[0]});
-            prevRight = gutter[0];
-        }
-        colBounds.add(new float[]{prevRight, pageWidth});
+            // Build column boundaries
+            List<float[]> colBounds = new ArrayList<>();
+            float prevRight = 0f;
+            for (float[] gutter : gutters) {
+                colBounds.add(new float[]{prevRight, gutter[0]});
+                prevRight = gutter[0];
+            }
+            colBounds.add(new float[]{prevRight, pageWidth});
 
-        if (colBounds.size() <= 1) {
-            // Single column - just return full text
-            return List.of(new Column(0f, pageWidth, pageText.plainText()));
-        }
+            if (colBounds.size() <= 1) {
+                // Single column - just return full text
+                return List.of(new Column(0f, pageWidth, pageText.plainText()));
+            }
 
-        // Extract text for each column using bounded text extraction
-        List<Column> columns = new ArrayList<>();
-        float pageHeight;
-        try (PdfPage page = doc.page(pageIndex)) {
-            pageHeight = page.size().height();
-        }
-
-        try (PdfPage page = doc.page(pageIndex)) {
+            // Extract text for each column using bounded text extraction
+            List<Column> columns = new ArrayList<>();
+            float pageHeight = page.size().height();
             MemorySegment rawPage = page.rawHandleForRead();
             MemorySegment textPage;
             try {
@@ -124,9 +117,9 @@ public final class PdfColumnExtractor {
                 try { TextPageBindings.FPDFText_ClosePage.invokeExact(textPage); }
                 catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
-        }
 
-        return Collections.unmodifiableList(columns);
+            return Collections.unmodifiableList(columns);
+        }
     }
 
     /** Extract with default 20pt gutter threshold. */

@@ -38,6 +38,13 @@ public final class HeaderFooterApplier {
      */
     public static void apply(PdfDocument doc, HeaderFooter headerFooterConfig) {
         int totalPages = doc.pageCount();
+        String header = headerFooterConfig.header();
+        String footer = headerFooterConfig.footer();
+        String date = ((header != null && header.contains("{date}"))
+                || (footer != null && footer.contains("{date}")))
+                ? LocalDate.now(ZoneId.systemDefault()).toString()
+                : "";
+        boolean changed = header != null || footer != null;
 
         for (int i = 0; i < totalPages; i++) {
             try (PdfPage page = doc.page(i)) {
@@ -45,16 +52,20 @@ public final class HeaderFooterApplier {
                 MemorySegment rawPage = page.rawHandle();
                 PageSize size = page.size();
 
-                if (headerFooterConfig.header() != null) {
-                    String text = expandTemplate(headerFooterConfig.header(), i + 1, totalPages);
+                if (header != null) {
+                    String text = expandTemplate(header, i + 1, totalPages, date);
                     addText(rawDoc, rawPage, text, headerFooterConfig,
                             size.width() / 2f, size.height() - headerFooterConfig.margin());
                 }
 
-                if (headerFooterConfig.footer() != null) {
-                    String text = expandTemplate(headerFooterConfig.footer(), i + 1, totalPages);
+                if (footer != null) {
+                    String text = expandTemplate(footer, i + 1, totalPages, date);
                     addText(rawDoc, rawPage, text, headerFooterConfig,
                             size.width() / 2f, headerFooterConfig.margin() - headerFooterConfig.fontSize());
+                }
+
+                if (changed) {
+                    PdfPageEditor.generateContent(rawPage);
                 }
             }
         }
@@ -81,7 +92,7 @@ public final class HeaderFooterApplier {
 
         int totalPages = doc.pageCount();
         for (int i = 0; i < totalPages; i++) {
-            String batesNum = prefix + String.format("%0" + numDigits + "d", startNum + i);
+            String batesNum = prefix + zeroPad(startNum + i, numDigits);
 
             try (PdfPage page = doc.page(i)) {
                 MemorySegment rawDoc = doc.rawHandle();
@@ -90,6 +101,7 @@ public final class HeaderFooterApplier {
 
                 addText(rawDoc, rawPage, batesNum, headerFooterConfig,
                         size.width() / 2f, headerFooterConfig.margin() - headerFooterConfig.fontSize());
+                PdfPageEditor.generateContent(rawPage);
             }
         }
         if (totalPages > 0) {
@@ -97,11 +109,26 @@ public final class HeaderFooterApplier {
         }
     }
 
-    private static String expandTemplate(String template, int pageNum, int totalPages) {
+    private static String zeroPad(int value, int digits) {
+        String s = Integer.toString(value);
+        if (digits <= s.length()) return s;
+        StringBuilder sb = new StringBuilder(digits);
+        if (value < 0) {
+            sb.append('-');
+            for (int i = s.length(); i < digits; i++) sb.append('0');
+            sb.append(s, 1, s.length());
+        } else {
+            for (int i = s.length(); i < digits; i++) sb.append('0');
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    private static String expandTemplate(String template, int pageNum, int totalPages, String date) {
         return template
                 .replace("{page}", String.valueOf(pageNum))
                 .replace("{pages}", String.valueOf(totalPages))
-                .replace("{date}", LocalDate.now(ZoneId.systemDefault()).toString());
+                .replace("{date}", date);
     }
 
     private static void addText(MemorySegment rawDoc, MemorySegment rawPage,
@@ -123,6 +150,5 @@ public final class HeaderFooterApplier {
 
         PdfPageEditor.transform(textObject, 1, 0, 0, 1, x, y);
         PdfPageEditor.insertObject(rawPage, textObject);
-        PdfPageEditor.generateContent(rawPage);
     }
 }

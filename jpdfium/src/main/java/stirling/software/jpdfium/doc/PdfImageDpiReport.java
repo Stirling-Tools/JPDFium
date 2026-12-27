@@ -74,22 +74,26 @@ public final class PdfImageDpiReport {
                     objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
                 } catch (Throwable t) { continue; }
 
-                for (int i = 0; i < objCount; i++) {
-                    MemorySegment obj;
-                    try {
-                        obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
-                    if (obj.equals(MemorySegment.NULL)) continue;
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment widthSeg = arena.allocate(ValueLayout.JAVA_INT);
+                    MemorySegment heightSeg = arena.allocate(ValueLayout.JAVA_INT);
+                    MemorySegment left = arena.allocate(ValueLayout.JAVA_FLOAT);
+                    MemorySegment bottom = arena.allocate(ValueLayout.JAVA_FLOAT);
+                    MemorySegment right = arena.allocate(ValueLayout.JAVA_FLOAT);
+                    MemorySegment top = arena.allocate(ValueLayout.JAVA_FLOAT);
+                    for (int i = 0; i < objCount; i++) {
+                        MemorySegment obj;
+                        try {
+                            obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                        } catch (Throwable t) { continue; }
+                        if (obj.equals(MemorySegment.NULL)) continue;
 
-                    int type;
-                    try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
-                    catch (Throwable t) { continue; }
-                    if (type != 3) continue; // 3 = IMAGE
+                        int type;
+                        try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
+                        catch (Throwable t) { continue; }
+                        if (type != 3) continue; // 3 = IMAGE
 
-                    try (Arena arena = Arena.ofConfined()) {
                         // Get pixel dimensions
-                        MemorySegment widthSeg = arena.allocate(ValueLayout.JAVA_INT);
-                        MemorySegment heightSeg = arena.allocate(ValueLayout.JAVA_INT);
                         int pixOk;
                         try {
                             pixOk = (int) ImageObjBindings.FPDFImageObj_GetImagePixelSize.invokeExact(
@@ -101,10 +105,6 @@ public final class PdfImageDpiReport {
                         int pixH = heightSeg.get(ValueLayout.JAVA_INT, 0);
 
                         // Get display bounds
-                        MemorySegment left = arena.allocate(ValueLayout.JAVA_FLOAT);
-                        MemorySegment bottom = arena.allocate(ValueLayout.JAVA_FLOAT);
-                        MemorySegment right = arena.allocate(ValueLayout.JAVA_FLOAT);
-                        MemorySegment top = arena.allocate(ValueLayout.JAVA_FLOAT);
                         try {
                             int bOk = (int) PageEditBindings.FPDFPageObj_GetBounds.invokeExact(
                                     obj, left, bottom, right, top);

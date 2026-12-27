@@ -169,6 +169,29 @@ publishing workflows, not library releases, so they are not listed here.
   chunk-hashed plus dimension-filtered surviving images with reused scratch
   buffers in `jpdfium_redact_fission`.
 
+- `PdfProcessPool` spawns worker processes in parallel during startup and
+  cleans up late workers if initialization fails or is interrupted.
+  `InstanceNatives` patches newly loaded library bytes in place without
+  re-reading non-Mach-O outputs from disk to compute SHA-256 digests, and
+  matches library names without per-candidate `String` allocations.
+  `VipsAvailability` caches `Vips.typeFind` reflection lookup across probes,
+  `VipsDecoder` documents explicit page-index selection for multi-frame images,
+  `VipsEncoder` reuses the row `MemorySegment` wrapper, and `JpdfiumWorker`
+  caches `jpdfium.pool.debug`.
+  `HeaderFooterApplier` hoists template/date expansion and calls
+  `generateContent` once per page with manual zero-padding,
+  `WatermarkApplier` applies image opacity once per document,
+  `PdfColorAdjuster` returns early for identity adjustments,
+  `PdfTableExtractor` accumulates cell text with `StringBuilder`,
+  `BlankPageDetector` scans the reinterpreted bitmap segment in one pass,
+  `PdfAnalytics` merges image and annotation passes with unboxed counters while
+  preserving sorted format breakdown keys, `PdfColumnExtractor` removes a
+  redundant page open, `PdfDeskew` flattens the binary mask and precomputes row
+  shears, and `PdfBookmarks`, `PdfSignatures`, `PdfFormReader`,
+  `PdfAnnotations`, `PdfLinks`, `PdfWebLinks`, `PdfStructureTree`,
+  `PdfPageObjects`, and `PdfImageDpiReport` hoist confined `Arena` instances
+  across item loops.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,

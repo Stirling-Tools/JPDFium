@@ -187,6 +187,7 @@ public final class VipsEncoder {
             rowPixels = new int[width];
         }
 
+        MemorySegment rowSegment = MemorySegment.ofArray(row);
         for (int y = 0; y < height; y++) {
             if (layout == TiffLayout.GRAY) {
                 image.getRaster().getDataElements(0, y, width, 1, row);
@@ -222,7 +223,7 @@ public final class VipsEncoder {
                     }
                 }
             }
-            MemorySegment.copy(MemorySegment.ofArray(row), 0, destination,
+            MemorySegment.copy(rowSegment, 0, destination,
                     offset + (long) y * row.length, row.length);
         }
     }
