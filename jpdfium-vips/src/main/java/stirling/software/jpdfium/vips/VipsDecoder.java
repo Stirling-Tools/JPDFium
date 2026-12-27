@@ -12,6 +12,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import stirling.software.jpdfium.internal.ImageLimitExceededException;
+
 /**
  * libvips-backed image decoder producing 8-byte LE header + RGBA straight pixels.
  * Uses sequential disk streaming and validates dimensions against decompression bombs.
@@ -74,6 +76,7 @@ public final class VipsDecoder {
             VImage image = VImage.newFromBytes(arena, imageBytes,
                     VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
             checkDimensions(image);
+            checkFrameCount(image.getInt("n-pages"));
             Integer interlaced = image.getInt("interlaced");
             if (interlaced != null && interlaced != 0) {
                 image = image.copyMemory();
@@ -99,6 +102,7 @@ public final class VipsDecoder {
             VImage image = VImage.newFromFile(arena, path.toAbsolutePath().toString(),
                     VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
             checkDimensions(image);
+            checkFrameCount(image.getInt("n-pages"));
             Integer interlaced = image.getInt("interlaced");
             if (interlaced != null && interlaced != 0) {
                 image = image.copyMemory();
@@ -126,6 +130,7 @@ public final class VipsDecoder {
             VImage probe = VImage.newFromFile(arena, p,
                     VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
             Integer nPages = probe.getInt("n-pages");
+            checkFrameCount(nPages);
             pageCount[0] = nPages == null || nPages <= 1 ? 1 : nPages;
             if (pageCount[0] == 1) {
                 checkDimensions(probe);
@@ -140,10 +145,6 @@ public final class VipsDecoder {
         if (nPages == 1) {
             return frames;
         } else {
-            if (MAX_FRAMES > 0 && nPages > MAX_FRAMES) {
-                throw new IllegalArgumentException("Frame count " + nPages
-                        + " exceeds jpdfium.image.max_frames=" + MAX_FRAMES);
-            }
             long[] totalPixels = {0};
             for (int i = 0; i < nPages; i++) {
                 final int pageIndex = i;
@@ -188,6 +189,7 @@ public final class VipsDecoder {
             VImage probe = VImage.newFromBytes(arena, imageBytes,
                     VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
             Integer nPages = probe.getInt("n-pages");
+            checkFrameCount(nPages);
             pageCount[0] = nPages == null || nPages <= 1 ? 1 : nPages;
             if (pageCount[0] == 1) {
                 checkDimensions(probe);
@@ -202,10 +204,6 @@ public final class VipsDecoder {
         if (nPages == 1) {
             return frames;
         } else {
-            if (MAX_FRAMES > 0 && nPages > MAX_FRAMES) {
-                throw new IllegalArgumentException("Frame count " + nPages
-                        + " exceeds jpdfium.image.max_frames=" + MAX_FRAMES);
-            }
             long[] totalPixels = {0};
             for (int i = 0; i < nPages; i++) {
                 final int pageIndex = i;
@@ -231,6 +229,13 @@ public final class VipsDecoder {
             }
         }
         return frames;
+    }
+
+    private static void checkFrameCount(Integer frames) {
+        if (MAX_FRAMES > 0 && frames != null && frames > MAX_FRAMES) {
+            throw new ImageLimitExceededException("Frame count " + frames
+                    + " exceeds jpdfium.image.max_frames=" + MAX_FRAMES);
+        }
     }
 
     /** Validates bounds against decompression bombs and writes to the bridge RGBA buffer. */

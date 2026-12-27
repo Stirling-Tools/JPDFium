@@ -169,6 +169,12 @@ publishing workflows, not library releases, so they are not listed here.
   chunk-hashed plus dimension-filtered surviving images with reused scratch
   buffers in `jpdfium_redact_fission`.
 
+- Native jars compress payloads with a 1 MiB XZ dictionary instead of 32 MiB.
+  Extraction allocates one dictionary-sized `byte[]` per stream, so this drops
+  the per-entry heap allocation from 32 MiB to 1 MiB. Recompressing the
+  linux-arm64 native libraries with the same options grew the compressed payload
+  by about 0.07 MiB.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
@@ -287,6 +293,16 @@ publishing workflows, not library releases, so they are not listed here.
   frame and pixel limits, `PdfCompressor` clears dead intermediate byte array
   references promptly, and `RenderOptions` copies padded rows directly into
   the owned native arena.
+
+- Image codec discovery no longer depends solely on the thread context class
+  loader. `ImageCodecs` searches the context loader first, then its own class
+  loader, so request threads whose context loader cannot see the application
+  jars no longer cache a missing codec permanently while context-supplied
+  providers keep their precedence.
+- Single-frame image reads enforce `jpdfium.image.max_frames` on the active
+  codec path. `VipsDecoder` checks `n-pages` before decoding the first frame,
+  and `ImageCodecs` reports the limit through the same `IOException` contract
+  as the ImageIO path even when no ImageIO reader recognizes the format.
 
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
