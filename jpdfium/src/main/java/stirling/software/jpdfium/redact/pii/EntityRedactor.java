@@ -52,6 +52,7 @@ public final class EntityRedactor implements AutoCloseable {
     private final PatternEngine patternEngine;
     private final int coreferenceWindow;
     private final List<String> coreferencePronouns;
+    private final List<String> coreferencePronounsLower;
     private volatile boolean closed;
 
     private EntityRedactor(Builder b) {
@@ -68,6 +69,9 @@ public final class EntityRedactor implements AutoCloseable {
 
         this.coreferenceWindow = b.coreferenceWindow;
         this.coreferencePronouns = List.copyOf(b.coreferencePronouns);
+        this.coreferencePronounsLower = this.coreferencePronouns.stream()
+                .map(p -> p.toLowerCase(Locale.ROOT))
+                .toList();
     }
 
     /**
@@ -78,6 +82,8 @@ public final class EntityRedactor implements AutoCloseable {
      */
     public Result analyze(PdfDocument doc) {
         ensureOpen();
+        // Keep PdfTextExtractor: PageText.plainText() joins y-clustered lines with
+        // '\n', which differs from raw FPDFText_GetText offsets/separators.
         List<PageText> pages = PdfTextExtractor.extractAll(doc);
         List<EntityMatch> allEntities = new ArrayList<>();
         List<RedactionTarget> allTargets = new ArrayList<>();
@@ -90,13 +96,13 @@ public final class EntityRedactor implements AutoCloseable {
             List<EntityMatch> pageEntities = parseEntityJson(entityJson, page.pageIndex());
             allEntities.addAll(pageEntities);
 
-            if (patternEngine != null) {
-                List<PatternEngine.Match> patternMatches = patternEngine.findAll(text);
-                for (PatternEngine.Match pm : patternMatches) {
-                    String label = pm.category() != null ? pm.category().key() : "pattern";
-                    allEntities.add(new EntityMatch(page.pageIndex(), pm.start(), pm.end(),
-                            pm.text(), label));
-                }
+            List<PatternEngine.Match> patternMatches = patternEngine != null
+                    ? patternEngine.findAll(text)
+                    : List.of();
+            for (PatternEngine.Match pm : patternMatches) {
+                String label = pm.category() != null ? pm.category().key() : "pattern";
+                allEntities.add(new EntityMatch(page.pageIndex(), pm.start(), pm.end(),
+                        pm.text(), label));
             }
 
             String sentenceJson = IcuLib.breakSentences(text);
@@ -130,23 +136,24 @@ public final class EntityRedactor implements AutoCloseable {
 
             for (int idx : expandedIndices) {
                 if (entitySentenceIndices.contains(idx)) continue;
+                if (coreferencePronounsLower.isEmpty()) continue;
                 Sentence s = sentences.get(idx);
                 String sentenceText = text.substring(s.start, Math.min(s.end, text.length()));
-                for (String pronoun : coreferencePronouns) {
-                    if (sentenceText.toLowerCase(Locale.ROOT).contains(pronoun.toLowerCase(Locale.ROOT))) {
+                String sentenceLower = sentenceText.toLowerCase(Locale.ROOT);
+                for (int p = 0; p < coreferencePronounsLower.size(); p++) {
+                    if (sentenceLower.contains(coreferencePronounsLower.get(p))) {
                         allTargets.add(new RedactionTarget(page.pageIndex(), s.start, s.end,
-                                sentenceText, RedactionReason.COREFERENCE_CONTEXT, pronoun));
+                                sentenceText, RedactionReason.COREFERENCE_CONTEXT,
+                                coreferencePronouns.get(p)));
                         break;
                     }
                 }
             }
 
-            if (patternEngine != null) {
-                for (PatternEngine.Match pm : patternEngine.findAll(text)) {
-                    String detail = pm.category() != null ? pm.category().key() : "pattern";
-                    allTargets.add(new RedactionTarget(page.pageIndex(), pm.start(), pm.end(),
-                            pm.text(), RedactionReason.PATTERN_MATCH, detail));
-                }
+            for (PatternEngine.Match pm : patternMatches) {
+                String detail = pm.category() != null ? pm.category().key() : "pattern";
+                allTargets.add(new RedactionTarget(page.pageIndex(), pm.start(), pm.end(),
+                        pm.text(), RedactionReason.PATTERN_MATCH, detail));
             }
         }
 

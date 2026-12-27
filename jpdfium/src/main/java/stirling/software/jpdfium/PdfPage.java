@@ -941,10 +941,15 @@ public final class PdfPage implements AutoCloseable {
                               boolean caseSensitive) {
         ensureOpen();
         requireContentRemoval(removeContent);
-        int removed = JpdfiumLib.redactWordsEx(handle, words, argbColor, padding,
-                wholeWord, useRegex, true, caseSensitive);
-        if (removed > 0) ownerDoc.markContentModified();
-        return removed;
+        try {
+            int removed = JpdfiumLib.redactWordsEx(handle, words, argbColor, padding,
+                    wholeWord, useRegex, true, caseSensitive);
+            if (removed > 0) ownerDoc.markContentModified();
+            return removed;
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete()) ownerDoc.markContentModified();
+            throw e;
+        }
     }
 
     public int redactWordsEx(MemorySegment wordsPtrs, int wordCount, int argbColor, float padding,
@@ -952,10 +957,15 @@ public final class PdfPage implements AutoCloseable {
                               boolean caseSensitive) {
         ensureOpen();
         requireContentRemoval(removeContent);
-        int removed = JpdfiumLib.redactWordsEx(handle, wordsPtrs, wordCount, argbColor, padding,
-                wholeWord, useRegex, true, caseSensitive);
-        if (removed > 0) ownerDoc.markContentModified();
-        return removed;
+        try {
+            int removed = JpdfiumLib.redactWordsEx(handle, wordsPtrs, wordCount, argbColor, padding,
+                    wholeWord, useRegex, true, caseSensitive);
+            if (removed > 0) ownerDoc.markContentModified();
+            return removed;
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete()) ownerDoc.markContentModified();
+            throw e;
+        }
     }
 
     /** Non-positive DPI silently flipped transparency natively; reject it here. */

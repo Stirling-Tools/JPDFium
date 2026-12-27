@@ -140,10 +140,6 @@ public final class PdfRedactor {
         String[] pageTexts = new String[totalPages];
         boolean needPageTexts = !options.piiPatterns().isEmpty() || !options.entities().isEmpty() || options.semanticRedact();
 
-        FastKeywordIndex kwIndex = null;
-        if (!options.words().isEmpty() && !options.useRegex()) {
-            kwIndex = FastKeywordIndex.create(options.words(), options.caseSensitive());
-        }
         if (profiler != null) {
             profiler.recordSetup(System.nanoTime() - setupStart);
         }
@@ -168,7 +164,9 @@ public final class PdfRedactor {
                     for (int i = 0; i < totalPages; i++) {
                         pageRedactionWords.computeIfAbsent(i, k -> new HashSet<>()).addAll(options.words());
                     }
-                } else if (kwIndex != null) {
+                } else {
+                    FastKeywordIndex kwIndex =
+                            FastKeywordIndex.create(options.words(), options.caseSensitive());
                     Set<String> scratchMatches = new HashSet<>();
                     for (int i = 0; i < totalPages; i++) {
                         long tAcqStart = System.nanoTime();
@@ -182,7 +180,10 @@ public final class PdfRedactor {
                             pageRedactionWords.computeIfAbsent(i, k -> new HashSet<>()).addAll(options.words());
                             continue;
                         }
-                        if (charCount == 0) continue;
+                        if (charCount == 0) {
+                            if (needPageTexts) pageTexts[i] = "";
+                            continue;
+                        }
 
                         long tPrefilterStart = System.nanoTime();
                         scratchMatches.clear();
@@ -192,11 +193,11 @@ public final class PdfRedactor {
                         kwIndex.findMatches(scratch.charBuffer(), charCount, false, scratchMatches);
                         pagePrefilterNs[i] = System.nanoTime() - tPrefilterStart;
 
+                        if (needPageTexts) {
+                            pageTexts[i] = scratch.createString(charCount);
+                        }
                         if (!scratchMatches.isEmpty()) {
                             pageRedactionWords.put(i, new HashSet<>(scratchMatches));
-                            if (needPageTexts) {
-                                pageTexts[i] = scratch.createString(charCount);
-                            }
                         }
                     }
                 }
@@ -418,6 +419,8 @@ public final class PdfRedactor {
     private static int runMetadataRedaction(PdfDocument doc, RedactOptions options) {
         int total = 0;
 
+        // Kept as separate passes: words honor options.caseSensitive(), while
+        // piiPatterns are applied as raw case-sensitive PCRE2 patterns.
         if (!options.words().isEmpty()) {
             if (options.useRegex()) {
                 total += XmpRedactor.redactPatterns(
@@ -446,7 +449,7 @@ public final class PdfRedactor {
         if (text == null) {
             int charCount;
             try (PdfPage page = doc.page(pageIndex)) {
-                charCount = scratch.extractChars(page.rawHandle());
+                charCount = scratch.extractChars(page.rawHandleForRead());
             }
             if (charCount < 0) {
                 throw new JPDFiumException("Text extraction failed on page " + pageIndex);
