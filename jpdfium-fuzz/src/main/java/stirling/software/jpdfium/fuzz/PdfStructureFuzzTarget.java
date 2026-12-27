@@ -5,6 +5,7 @@ import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfMerge;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.PdfSplit;
+import stirling.software.jpdfium.doc.PdfResourceDedup;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.model.Rect;
@@ -47,9 +48,10 @@ public final class PdfStructureFuzzTarget {
             }
 
             // A crafted document can claim a huge page count. Bound the number
-            // of split documents produced from one input.
+            // of split documents and dedup pages inspected from one input.
             List<PdfDocument> parts = List.of();
             if (pages > 0 && pages <= 64) {
+                PdfResourceDedup.analyze(document);
                 int every = 1 + Math.floorMod(data[0], 3);
                 parts = PdfSplit.split(document, PdfSplit.SplitStrategy.everyNPages(every));
             }
