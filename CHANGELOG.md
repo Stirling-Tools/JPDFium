@@ -297,7 +297,6 @@ publishing workflows, not library releases, so they are not listed here.
   `jpdfium_rust_text_shape` transfers the owned JSON string directly on Unix
   after rejecting interior NUL bytes.
 
-
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
   ended, the rounding error from rewriting the text could make the audit count

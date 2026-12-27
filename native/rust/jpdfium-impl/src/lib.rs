@@ -1212,10 +1212,11 @@ fn malloc_cstring(s: &str) -> *mut c_char {
 }
 
 /// Transfer an owned string to the C ABI as a NUL-terminated libc string.
-/// Interior NULs are rejected (returning null).
+/// Returns null if `s` contains an interior NUL or reserving the trailing NUL
+/// byte fails.
 #[cfg(not(windows))]
 fn string_into_cstring(mut s: String) -> *mut c_char {
-    if s.as_bytes().contains(&0) {
+    if s.as_bytes().contains(&0) || s.try_reserve_exact(1).is_err() {
         return std::ptr::null_mut();
     }
     // On Unix Rust's global allocator is libc malloc, so the caller's free can
@@ -2032,6 +2033,23 @@ mod shaping_tests {
             "partial glyph output must not be published"
         );
     }
+
+    #[test]
+    fn string_into_cstring_handles_exact_capacity_and_interior_nul() {
+        use super::string_into_cstring;
+        use std::ffi::CStr;
+
+        assert!(string_into_cstring(String::from("a\0b")).is_null());
+
+        let mut exact = String::from("[]");
+        exact.shrink_to_fit();
+        let ptr = string_into_cstring(exact);
+        assert!(!ptr.is_null());
+        unsafe {
+            assert_eq!(CStr::from_ptr(ptr).to_bytes(), b"[]");
+            libc::free(ptr.cast());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2113,6 +2131,21 @@ mod compress_tests {
         assert_eq!(
             out_stream.dict.get(b"Filter").unwrap().as_name().unwrap(),
             b"FlateDecode"
+        );
+        let input_doc = Document::load_from(Cursor::new(&input)).unwrap();
+        let input_parms = input_doc
+            .get_object((2, 0))
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .dict
+            .get(b"DecodeParms")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            out_stream.dict.get(b"DecodeParms").unwrap(),
+            &input_parms,
+            "non-shrinkable stream must keep its DecodeParms entry"
         );
         assert_eq!(
             out_stream.content, compressed,
