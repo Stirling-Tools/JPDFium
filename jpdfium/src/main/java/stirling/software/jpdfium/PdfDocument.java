@@ -1385,30 +1385,45 @@ public final class PdfDocument implements AutoCloseable {
      *
      * @param pageIndex zero-based page index
      * @return page rotation in degrees (0, 90, 180, 270)
+     * @throws IllegalStateException if the document is closed
+     * @throws JPDFiumException if the page does not exist or its rotation cannot be read
      */
     public int getPageRotation(int pageIndex) {
-        ensureOpen();
         MethodHandle getRot = EmbedPdfDocumentBindings.EPDF_GetPageRotateByIndex;
         if (getRot != null) {
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment rotSeg = arena.allocate(ValueLayout.JAVA_INT);
-                int ok = (int) getRot.invokeExact(rawDocSegment, pageIndex, rotSeg);
-                if (ok != 0) {
-                    // The native returns /Rotate as written: normalize it and treat
-                    // non-multiples of 90 as unusable so the fallback below applies.
-                    int rot = ((rotSeg.get(ValueLayout.JAVA_INT, 0) % 360) + 360) % 360;
-                    if (rot % 90 == 0) return rot;
+            Integer raw = PdfiumRuntime.execute(() -> {
+                ensureOpen();
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment rotSeg = arena.allocate(ValueLayout.JAVA_INT);
+                    int ok = (int) getRot.invokeExact(rawDocSegment, pageIndex, rotSeg);
+                    return ok != 0
+                            ? Integer.valueOf(rotSeg.get(ValueLayout.JAVA_INT, 0))
+                            : null;
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return null;
                 }
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
+            });
+            if (raw != null) {
+                // The native returns /Rotate as written: normalize it and treat
+                // non-multiples of 90 as unusable so the fallback below applies.
+                int rawRotation = raw;
+                int rot = ((rawRotation % 360) + 360) % 360;
+                if (rot % 90 == 0) return rot;
             }
         }
         try (PdfPage p = page(pageIndex)) {
-            int r = (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(p.rawHandleForRead());
-            return r * 90;
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            return 0;
+            try {
+                int r = (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(
+                        p.rawHandleForRead());
+                return r * 90;
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                if (t instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw new JPDFiumException("FPDFPage_GetRotation failed", t);
+            }
         }
     }
 

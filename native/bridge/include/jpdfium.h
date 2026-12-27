@@ -149,6 +149,18 @@ JPDFIUM_EXPORT int32_t jpdfium_doc_set_sanitize_on_save(int64_t doc,
                                                         int32_t enable) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT void jpdfium_doc_close(int64_t doc) JPDFIUM_NOEXCEPT;
 
+// Bulk page rotation. Adds quarter_turns (0..3, normalized by the call) to every
+// page's existing /Rotate when additive is non-zero, or sets every page's
+// rotation to quarter_turns when additive is 0. Validates every page and
+// computes every target before modifying any page. Uses the page object-number
+// rotation setter where the page is indirect; direct-object or unusual pages
+// use the loaded-page fallback. Page handles loaded before this call keep cached
+// dimensions and must be reopened to see the new size. A native write failure
+// after earlier pages were updated returns JPDFIUM_ERR_CONTENT_MUTATED.
+// Returns JPDFIUM_OK, JPDFIUM_ERR_INVALID, JPDFIUM_ERR_NOT_FOUND,
+// JPDFIUM_ERR_CONTENT_MUTATED or JPDFIUM_ERR_NATIVE.
+JPDFIUM_EXPORT int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns,
+                                                int32_t additive) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle);
 JPDFIUM_EXPORT int32_t jpdfium_page_width(int64_t page, float* width);
 JPDFIUM_EXPORT int32_t jpdfium_page_height(int64_t page, float* height);
