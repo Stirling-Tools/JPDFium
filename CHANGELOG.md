@@ -217,6 +217,10 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Fixed
 
+- Page object mark names are read through the four-argument
+  `FPDFPageObjMark_GetName` binding with the platform `unsigned long` width for
+  both buffer length and output length, then decoded as UTF-16LE, instead of
+  invoking a three-argument handle and decoding a fixed buffer as UTF-8.
 - Word redaction no longer reports a false `REDACT_INCOMPLETE` on OCR text
   layers. When a neighbouring glyph's box began exactly where the redaction box
   ended, the rounding error from rewriting the text could make the audit count

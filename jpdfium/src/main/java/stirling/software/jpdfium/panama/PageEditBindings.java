@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.panama;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
@@ -333,8 +334,60 @@ public final class PageEditBindings {
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
     public static final MethodHandle FPDFPageObj_GetMark = downcallCritical("FPDFPageObj_GetMark",
             FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
+    static final FunctionDescriptor PAGE_OBJ_MARK_GET_NAME_DESC = FunctionDescriptor.of(
+            JAVA_INT, ADDRESS, ADDRESS, NativeLayouts.C_ULONG, ADDRESS);
     public static final MethodHandle FPDFPageObjMark_GetName = downcall("FPDFPageObjMark_GetName",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG));
+            PAGE_OBJ_MARK_GET_NAME_DESC);
+
+    /**
+     * Read a marked-content mark's name as UTF-16LE. Returns an empty string
+     * when the mark is null, the native symbol is unavailable, or the call
+     * fails.
+     */
+    public static String pageObjectMarkName(MemorySegment mark) {
+        return pageObjectMarkName(mark, FPDFPageObjMark_GetName);
+    }
+
+    static String pageObjectMarkName(MemorySegment mark, MethodHandle getName) {
+        if (mark == null || mark.equals(MemorySegment.NULL) || getName == null) {
+            return "";
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment probeLen = arena.allocate(NativeLayouts.C_ULONG);
+            int probeOk = invokePageObjectMarkGetName(getName, mark, MemorySegment.NULL, 0, probeLen);
+            long needed = readUlong(probeLen);
+            if (probeOk == 0 || needed <= 2 || needed > Integer.MAX_VALUE || (needed & 1L) != 0) {
+                return "";
+            }
+            MemorySegment buf = arena.allocate(needed);
+            MemorySegment outLen = arena.allocate(NativeLayouts.C_ULONG);
+            int ok = invokePageObjectMarkGetName(getName, mark, buf, needed, outLen);
+            long written = readUlong(outLen);
+            if (ok == 0 || written <= 2 || written > buf.byteSize()
+                    || (written & 1L) != 0) {
+                return "";
+            }
+            return FfmHelper.fromWideString(buf, written);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "";
+        }
+    }
+
+    private static int invokePageObjectMarkGetName(MethodHandle getName, MemorySegment mark,
+                                                   MemorySegment buffer, long bufferSize,
+                                                   MemorySegment outLen)
+            throws Throwable {
+        return NativeLayouts.C_ULONG_IS_64_BIT
+                ? (int) getName.invokeExact(mark, buffer, bufferSize, outLen)
+                : (int) getName.invokeExact(mark, buffer, (int) bufferSize, outLen);
+    }
+
+    private static long readUlong(MemorySegment segment) {
+        return NativeLayouts.C_ULONG_IS_64_BIT
+                ? segment.get(JAVA_LONG, 0)
+                : Integer.toUnsignedLong(segment.get(JAVA_INT, 0));
+    }
 
     // Line style
     public static final MethodHandle FPDFPageObj_SetLineCap = downcall("FPDFPageObj_SetLineCap",
