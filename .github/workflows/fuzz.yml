@@ -59,7 +59,7 @@ jobs:
           sudo apt-get update -o Acquire::Retries=5
           sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake ninja-build pkg-config clang lld \
             libpcre2-dev libfreetype6-dev libicu-dev icu-devtools \
-            libqpdf-dev libpugixml-dev libunibreak-dev
+            libqpdf-dev libpugixml-dev libunibreak-dev libdeflate-dev
           # Fail fast if the libFuzzer runtime is missing - without it
           # -fsanitize=fuzzer can't link and the "fuzzing" would be a lie.
           clang --version
@@ -529,7 +529,7 @@ jobs:
           sudo apt-get update -o Acquire::Retries=5
           sudo apt-get install -y -o Acquire::Retries=5 build-essential cmake ninja-build pkg-config clang lld \
             libpcre2-dev libfreetype6-dev libicu-dev \
-            libqpdf-dev libpugixml-dev libunibreak-dev libjpeg-dev zlib1g-dev
+            libqpdf-dev libpugixml-dev libunibreak-dev libdeflate-dev libjpeg-dev zlib1g-dev
 
       - name: Build qpdf 12 for the bridge
         run: bash native/build-qpdf-native-crypto.sh
