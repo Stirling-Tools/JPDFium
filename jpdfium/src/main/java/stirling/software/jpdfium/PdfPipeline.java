@@ -11,6 +11,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.SaveOptions;
@@ -237,11 +239,25 @@ public final class PdfPipeline {
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to create pipeline flush temp file", e);
         }
-        doc.saveTo(tempPipelineFile, SaveOptions.ephemeral());
-        doc.close();
-        // Owned temp: close() deletes the file, so periodic flushes cannot
-        // accumulate on disk in long-running processes.
-        return PdfDocument.openTemp(tempPipelineFile);
+        return flushViaTempFile(doc, tempPipelineFile);
+    }
+
+    // Package-private so the failed-flush cleanup path can be driven directly.
+    static PdfDocument flushViaTempFile(PdfDocument doc, Path tempPipelineFile) {
+        try {
+            doc.saveTo(tempPipelineFile, SaveOptions.ephemeral());
+            doc.close();
+            // Owned temp: close() deletes the file, so periodic flushes cannot
+            // accumulate on disk in long-running processes.
+            return PdfDocument.openTemp(tempPipelineFile);
+        } catch (Throwable t) {
+            try {
+                Files.deleteIfExists(tempPipelineFile);
+            } catch (IOException cleanupError) {
+                t.addSuppressed(cleanupError);
+            }
+            throw t;
+        }
     }
 
     /**
@@ -280,6 +296,7 @@ public final class PdfPipeline {
 
         List<Path> chunkFiles = new ArrayList<>();
         List<Path> resultFiles = new ArrayList<>();
+        TempFileCleanup tempCleanup = new TempFileCleanup(chunkFiles, resultFiles);
         try {
             try {
                 for (int[] chunk : chunks) {
@@ -304,6 +321,7 @@ public final class PdfPipeline {
             ExecutorService executor = Executors.newFixedThreadPool(  // NOPMD - shut down on every path
                     Math.min(parallelism, chunks.size()));
             List<Future<?>> futures = new ArrayList<>();
+            List<TempFileCleanup.WorkerClaim> claims = new ArrayList<>();
             // Visible to the failure path: if shutdown throws after the merge
             // succeeds, the merged handle must be closed, not dropped.
             PdfDocument merged = null;
@@ -312,8 +330,24 @@ public final class PdfPipeline {
                 for (int chunkIndex = 0; chunkIndex < chunks.size(); chunkIndex++) {
                     final Path currentChunkFile = chunkFiles.get(chunkIndex);
                     final Path currentResultFile = resultFiles.get(chunkIndex);
-                    futures.add(executor.submit(
-                            () -> processChunkFile(currentChunkFile, currentResultFile, mode, op)));
+                    TempFileCleanup.WorkerClaim claim = tempCleanup.registerWorker();
+                    claims.add(claim);
+                    try {
+                        Future<?> future = executor.submit(() -> {
+                            if (!claim.markRunning()) {
+                                return;
+                            }
+                            try {
+                                processChunkFile(currentChunkFile, currentResultFile, mode, op);
+                            } finally {
+                                claim.finish();
+                            }
+                        });
+                        futures.add(future);
+                    } catch (Throwable t) {
+                        claim.cancelBeforeStart();
+                        throw t;
+                    }
                 }
                 collectVoidResults(futures);
 
@@ -352,7 +386,11 @@ public final class PdfPipeline {
                 PdfDocument result = merged;
                 return result;
             } catch (Throwable t) {
-                for (Future<?> f : futures) f.cancel(true);
+                for (int i = 0; i < futures.size(); i++) {
+                    if (futures.get(i).cancel(true)) {
+                        claims.get(i).cancelBeforeStart();
+                    }
+                }
                 if (!shutdownAttempted) {
                     try {
                         shutdownAndReport(executor, "processParallelFromFile");
@@ -366,8 +404,7 @@ public final class PdfPipeline {
                 throw t;
             }
         } finally {
-            deleteQuietly(chunkFiles);
-            deleteQuietly(resultFiles);
+            tempCleanup.callerReleased();
         }
     }
 
@@ -702,11 +739,81 @@ public final class PdfPipeline {
         }
     }
 
+    /**
+     * Defers deletion of pipeline staging files while a chunk worker may still
+     * own them. The caller releases its claim in a finally block; whichever side
+     * observes zero active workers and a released caller deletes the files once.
+     */
+    static final class TempFileCleanup {
+        private final List<Path> chunkFiles;
+        private final List<Path> resultFiles;
+        private final AtomicInteger activeWorkers = new AtomicInteger();
+        private final AtomicBoolean callerReleased = new AtomicBoolean();
+        private final AtomicBoolean deleted = new AtomicBoolean();
+
+        TempFileCleanup(List<Path> chunkFiles, List<Path> resultFiles) {
+            this.chunkFiles = chunkFiles;
+            this.resultFiles = resultFiles;
+        }
+
+        void workerStarted() {
+            activeWorkers.incrementAndGet();
+        }
+
+        WorkerClaim registerWorker() {
+            WorkerClaim claim = new WorkerClaim();
+            activeWorkers.incrementAndGet();
+            return claim;
+        }
+
+        void workerFinished() {
+            activeWorkers.decrementAndGet();
+            maybeDelete();
+        }
+
+        final class WorkerClaim {
+            // 0 = pending, 1 = running, 2 = finished, 3 = cancelled before start
+            private final AtomicInteger state = new AtomicInteger();
+
+            boolean markRunning() {
+                return state.compareAndSet(0, 1);
+            }
+
+            void finish() {
+                int prev = state.getAndSet(2);
+                if (prev != 2 && prev != 3) {
+                    workerFinished();
+                }
+            }
+
+            void cancelBeforeStart() {
+                if (state.compareAndSet(0, 3)) {
+                    workerFinished();
+                }
+            }
+        }
+
+        void callerReleased() {
+            callerReleased.set(true);
+            maybeDelete();
+        }
+
+        private void maybeDelete() {
+            // Read callerReleased before activeWorkers so a worker cannot observe a
+            // stale zero count before registration completes and caller releases.
+            if (callerReleased.get() && activeWorkers.get() == 0
+                    && deleted.compareAndSet(false, true)) {
+                deleteQuietly(chunkFiles);
+                deleteQuietly(resultFiles);
+            }
+        }
+    }
+
     private static Path createPipelineTemp(String infix) {
         try {
-            Path tmp = Files.createTempFile("jpdfium-pipeline-" + infix, ".pdf");
-            tmp.toFile().deleteOnExit();
-            return tmp;
+            // Callers own and delete these files in their finally blocks; avoiding
+            // deleteOnExit keeps the JVM-global hook from retaining every path.
+            return Files.createTempFile("jpdfium-pipeline-" + infix, ".pdf");
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to create pipeline temp file", e);
         }
@@ -717,7 +824,7 @@ public final class PdfPipeline {
             try {
                 Files.deleteIfExists(p);
             } catch (IOException _) {
-                // Best-effort: deleteOnExit is the backstop.
+                // Best-effort: cleanup must not mask the pipeline result.
             }
         }
     }
