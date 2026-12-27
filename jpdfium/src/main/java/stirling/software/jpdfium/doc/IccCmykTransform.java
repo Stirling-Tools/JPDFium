@@ -4,7 +4,11 @@ import java.awt.color.ColorSpace;
 import java.awt.color.ICC_ColorSpace;
 import java.awt.color.ICC_Profile;
 import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 
@@ -20,8 +24,9 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  * K-only profiles and rich black for four-colour profiles).
  *
  * <p>Instances are immutable after construction and can be shared between
- * threads. The one-entry source-profile cache is process-wide; it is bounded
- * so a long-lived server does not retain one profile per worker thread.
+ * threads. The one-entry source-profile cache and the sampled lookup-table
+ * cache are process-wide and bounded, so a long-lived server does not retain
+ * one profile or one table set per worker thread.
  */
 final class IccCmykTransform {
 
@@ -36,12 +41,35 @@ final class IccCmykTransform {
     private static int cachedSourceComponents;
     private static ICC_ColorSpace cachedSourceSpace;
 
+    static final int MAX_CACHED_LUTS = 4;
+    static final long MAX_CACHED_BYTES = 8L * 1024 * 1024;
+    private static long cachedBytes;
+    private static final Map<CacheKey, CacheEntry> LUT_CACHE = new LinkedHashMap<>(
+            MAX_CACHED_LUTS, 0.75f, true);
+
+    private record CacheKey(byte[] digest) {
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof CacheKey key && Arrays.equals(digest, key.digest);
+        }
+
+        @Override
+        public int hashCode() {
+            return Arrays.hashCode(digest);
+        }
+    }
+
+    private record CacheEntry(byte[] profileBytes, byte[] lut, byte[] neutral) {
+        long retainedBytes() {
+            return (long) profileBytes.length + lut.length + neutral.length;
+        }
+    }
+
     private final ColorSpace srgb = ColorSpace.getInstance(ColorSpace.CS_sRGB);
     private final ICC_ColorSpace cmyk;
     private final byte[] targetIcc;
-    private final byte[] lut = new byte[LUT_BYTES];
-    private final byte[] neutral = new byte[256 * 4];
-    private final float[] rgb = new float[3];
+    private final byte[] lut;
+    private final byte[] neutral;
 
     /** Build from a 4-component CMYK ICC profile. */
     IccCmykTransform(byte[] iccProfile) {
@@ -59,11 +87,72 @@ final class IccCmykTransform {
         }
         this.cmyk = new ICC_ColorSpace(profile);
         this.targetIcc = iccProfile.clone();
-        buildNeutralRamp();
-        buildLut();
+        CacheKey cacheKey = new CacheKey(sha256(iccProfile));
+        CacheEntry cached = cachedTables(cacheKey, iccProfile);
+        if (cached != null) {
+            this.lut = cached.lut();
+            this.neutral = cached.neutral();
+            return;
+        }
+        byte[] builtLut = new byte[LUT_BYTES];
+        byte[] builtNeutral = new byte[256 * 4];
+        buildNeutralRamp(builtNeutral);
+        buildLut(builtLut);
+        long entryBytes = (long) iccProfile.length + builtLut.length + builtNeutral.length;
+        if (entryBytes <= MAX_CACHED_BYTES) {
+            cacheTables(cacheKey, new CacheEntry(iccProfile.clone(), builtLut, builtNeutral));
+        }
+        this.lut = builtLut;
+        this.neutral = builtNeutral;
     }
 
-    private void buildNeutralRamp() {
+    private static void cacheTables(CacheKey cacheKey, CacheEntry entry) {
+        synchronized (LUT_CACHE) {
+            CacheEntry previous = LUT_CACHE.put(cacheKey, entry);
+            if (previous != null) {
+                cachedBytes -= previous.retainedBytes();
+            }
+            cachedBytes += entry.retainedBytes();
+            var it = LUT_CACHE.entrySet().iterator();
+            while (it.hasNext() && (LUT_CACHE.size() > MAX_CACHED_LUTS
+                    || cachedBytes > MAX_CACHED_BYTES)) {
+                cachedBytes -= it.next().getValue().retainedBytes();
+                it.remove();
+            }
+        }
+    }
+
+    static int cachedLutCount() {
+        synchronized (LUT_CACHE) {
+            return LUT_CACHE.size();
+        }
+    }
+
+    static long cachedLutBytes() {
+        synchronized (LUT_CACHE) {
+            return cachedBytes;
+        }
+    }
+
+    private static CacheEntry cachedTables(CacheKey key, byte[] profileBytes) {
+        synchronized (LUT_CACHE) {
+            CacheEntry entry = LUT_CACHE.get(key);
+            return entry != null && Arrays.equals(entry.profileBytes(), profileBytes)
+                    ? entry
+                    : null;
+        }
+    }
+
+    private static byte[] sha256(byte[] data) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(data);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
+    }
+
+    private void buildNeutralRamp(byte[] neutral) {
+        float[] rgb = new float[3];
         for (int i = 0; i < 256; i++) {
             float value = i / 255f;
             rgb[0] = value;
@@ -77,7 +166,8 @@ final class IccCmykTransform {
         }
     }
 
-    private void buildLut() {
+    private void buildLut(byte[] lut) {
+        float[] rgb = new float[3];
         int index = 0;
         for (int r = 0; r < LUT_GRID; r++) {
             rgb[0] = r / (float) LUT_LAST;

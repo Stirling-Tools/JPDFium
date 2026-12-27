@@ -17,6 +17,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -66,8 +67,31 @@ import stirling.software.jpdfium.panama.QpdfLib;
  */
 public final class PdfFontEmbedder {
 
-    private static final Pattern PATTERN = Pattern.compile(".*\\.(ttf|otf|ttc|otc|pfb|pfa|t1)");
+    static final Pattern PATTERN = Pattern.compile(".*\\.(ttf|otf|ttc|otc|pfb|pfa|t1)");
     private static final Pattern REGEX = Pattern.compile("^/");
+
+    /** Fast equivalent of {@link #PATTERN} for an already lower-cased file name. */
+    static boolean hasFontExtension(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot < 0) return false;
+        for (int i = 0; i < dot; i++) {
+            char c = name.charAt(i);
+            if (c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029') {
+                return false;
+            }
+        }
+        int length = name.length() - dot - 1;
+        return switch (length) {
+            case 2 -> name.regionMatches(dot + 1, "t1", 0, 2);
+            case 3 -> name.regionMatches(dot + 1, "ttf", 0, 3)
+                    || name.regionMatches(dot + 1, "otf", 0, 3)
+                    || name.regionMatches(dot + 1, "ttc", 0, 3)
+                    || name.regionMatches(dot + 1, "otc", 0, 3)
+                    || name.regionMatches(dot + 1, "pfb", 0, 3)
+                    || name.regionMatches(dot + 1, "pfa", 0, 3);
+            default -> false;
+        };
+    }
 
     /**
      * The rewritten document, the fonts embedded into it, and the fonts in use that are still
@@ -251,6 +275,9 @@ public final class PdfFontEmbedder {
      */
     public static Result embedMissing(byte[] pdf, Path... fontDirs) throws IOException {
         List<PdfFontAuditor.FontResource> resources = PdfFontAuditor.unembeddedResources(pdf);
+        if (resources.isEmpty()) {
+            return new Result(pdf, List.of(), List.of(), List.of());
+        }
         Set<String> names = new LinkedHashSet<>();
         Map<String, Boolean> substitutable = new HashMap<>();
         for (PdfFontAuditor.FontResource resource : resources) {
@@ -258,6 +285,24 @@ public final class PdfFontEmbedder {
             substitutable.merge(resource.baseName(), safeToSubstitute(resource), Boolean::logicalAnd);
         }
         List<String> missing = List.copyOf(names);
+        if (missing.isEmpty()) {
+            return new Result(pdf, List.of(), List.of(), List.of());
+        }
+        boolean anySubstitutable = false;
+        for (String name : missing) {
+            if (substitutable.getOrDefault(name, true)) {
+                anySubstitutable = true;
+                break;
+            }
+        }
+        if (!anySubstitutable) {
+            List<FontStatus> statuses = new ArrayList<>(missing.size());
+            for (String name : missing) {
+                statuses.add(new FontStatus(name, "", -1, false,
+                        "CID encoding cannot be rewritten safely"));
+            }
+            return new Result(pdf, List.of(), missing, statuses);
+        }
         Map<String, Face> index = indexFor(fontDirs);
         Map<String, byte[]> found = new LinkedHashMap<>();
         Map<Face, byte[]> programs = new HashMap<>();
@@ -387,6 +432,12 @@ public final class PdfFontEmbedder {
         List<String> missing = allMissing.stream()
                 .filter(name -> substitutable.getOrDefault(name, true))
                 .toList();
+        if (missing.isEmpty()) {
+            if (!input.equals(output)) {
+                Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return new FileResult(List.of(), allMissing);
+        }
         Map<String, byte[]> found = programsFor(missing, fontDirs);
         if (found.isEmpty() || !QpdfLib.embedFontsToFile(input, output, found, true)) {
             Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
@@ -581,13 +632,15 @@ public final class PdfFontEmbedder {
         return best;
     }
 
+    private record FontFile(Path path, long size, long mtime, Object fileKey) {}
+
     private static Map<String, Face> index(List<Path> dirs, Map<String, Face> bundled) {
         boolean bundledFirst = dirs.isEmpty();
         Map<String, Face> index = new HashMap<>();
         if (bundledFirst) index.putAll(bundled);
         for (Path dir : bundledFirst ? SYSTEM_FONT_DIRS : dirs) {
             if (!Files.isDirectory(dir)) continue;
-            List<Path> files = new ArrayList<>();
+            List<FontFile> files = new ArrayList<>();
             try {
                 Files.walkFileTree(
                         dir,
@@ -599,11 +652,27 @@ public final class PdfFontEmbedder {
                                                 file.getFileName(), "font file has no name")
                                         .toString()
                                         .toLowerCase(Locale.ROOT);
-                                if ((attrs.isRegularFile()
-                                                || (attrs.isSymbolicLink()
-                                                    && Files.isRegularFile(file)))
-                                        && PATTERN.matcher(name).matches()) {
-                                    files.add(file);
+                                if (!hasFontExtension(name)) return FileVisitResult.CONTINUE;
+                                boolean regular = attrs.isRegularFile();
+                                if (!regular
+                                        && !(attrs.isSymbolicLink()
+                                                && Files.isRegularFile(file))) {
+                                    return FileVisitResult.CONTINUE;
+                                }
+                                try {
+                                    BasicFileAttributes target = regular
+                                            ? attrs
+                                            : Files.readAttributes(
+                                                    file, BasicFileAttributes.class);
+                                    long size = target.size();
+                                    if (size <= 0) return FileVisitResult.CONTINUE;
+                                    files.add(new FontFile(
+                                            file,
+                                            size,
+                                            target.lastModifiedTime().toMillis(),
+                                            target.fileKey()));
+                                } catch (IOException ignored) {
+                                    // unreadable link or metadata skipped
                                 }
                                 return FileVisitResult.CONTINUE;
                             }
@@ -616,7 +685,10 @@ public final class PdfFontEmbedder {
             } catch (IOException | RuntimeException ignored) {
                 // unreadable dirs skipped; bundled faces still indexed
             }
-            for (Path file : files.stream().sorted().toList()) indexFile(file, index);
+            files.sort(Comparator.comparing(FontFile::path));
+            for (FontFile file : files) {
+                indexFile(file.path(), file.size(), file.mtime(), file.fileKey(), index);
+            }
         }
         if (!bundledFirst) bundled.forEach(index::putIfAbsent);
         return index;
@@ -735,12 +807,19 @@ public final class PdfFontEmbedder {
         return loader != null && loader.get() != null;
     }
 
-    private static void indexFile(Path path, Map<String, Face> index) {
+    private static void indexFile(
+            Path path, long size, long mtime, Object fileKey, Map<String, Face> index) {
         try (FileChannel channel = FileChannel.open(path)) {
-            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
-            long size = attrs.size();
-            long mtime = attrs.lastModifiedTime().toMillis();
-            ByteBuffer b = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
+            long channelSize = channel.size();
+            BasicFileAttributes current = Files.readAttributes(path, BasicFileAttributes.class);
+            if (channelSize <= 0
+                    || channelSize != size
+                    || current.size() != channelSize
+                    || current.lastModifiedTime().toMillis() != mtime
+                    || !Objects.equals(fileKey, current.fileKey())) {
+                return;
+            }
+            ByteBuffer b = channel.map(FileChannel.MapMode.READ_ONLY, 0, channelSize);
             if (b.getShort(0) == (short) 0x8001 || b.get(0) == '%') {
                 byte[] head = new byte[Math.min(b.capacity(), 8192)];
                 b.get(0, head);
