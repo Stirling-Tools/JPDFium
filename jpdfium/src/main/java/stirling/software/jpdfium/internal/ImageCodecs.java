@@ -22,10 +22,14 @@ import java.util.ServiceLoader;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
+import javax.imageio.ImageTypeSpecifier;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
+import javax.imageio.stream.FileImageInputStream;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.ImageOutputStream;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -96,8 +100,8 @@ public final class ImageCodecs {
             }
         }
 
-        try (InputStream in = Files.newInputStream(path)) {
-            List<BufferedImage> images = readAllImages(in);
+        try (ImageInputStream iis = new FileImageInputStream(path.toFile())) {
+            List<BufferedImage> images = readAllImages(iis);
             if (!images.isEmpty()) {
                 List<byte[]> frames = new ArrayList<>(images.size());
                 for (BufferedImage img : images) {
@@ -111,7 +115,7 @@ public final class ImageCodecs {
             // fall through
         }
 
-        BufferedImage image = ImageIO.read(path.toFile());
+        BufferedImage image = readImage(new FileImageInputStream(path.toFile()));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image: " + path);
         }
@@ -154,7 +158,8 @@ public final class ImageCodecs {
         }
 
         checkFirstImageDimensions(data);
-        BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
+        BufferedImage image = readImage(
+                new MemoryCacheImageInputStream(new ByteArrayInputStream(data)));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image data");
         }
@@ -180,7 +185,8 @@ public final class ImageCodecs {
             }
         }
         checkFirstImageDimensions(data);
-        BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
+        BufferedImage image = readImage(
+                new MemoryCacheImageInputStream(new ByteArrayInputStream(data)));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image data");
         }
@@ -190,6 +196,22 @@ public final class ImageCodecs {
     /** Decode image bytes to a {@link BufferedImage} for the AWT-based API surface. */
     public static BufferedImage decodeImage(byte[] data) throws IOException {
         return imageFromFrame(decodeFrame(data));
+    }
+
+    private static BufferedImage readImage(ImageInputStream iis) throws IOException {
+        try (ImageInputStream stream = iis) {
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) {
+                return null;
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(stream, true, true);
+                return reader.read(0, reader.getDefaultReadParam());
+            } finally {
+                reader.dispose();
+            }
+        }
     }
 
     /**
@@ -202,7 +224,7 @@ public final class ImageCodecs {
         if (!limitsActive()) {
             return;
         }
-        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
+        try (ImageInputStream iis = new MemoryCacheImageInputStream(new ByteArrayInputStream(data))) {
             if (iis == null) {
                 return;
             }
@@ -246,7 +268,7 @@ public final class ImageCodecs {
      * reading the whole file into memory first.
      */
     private static void checkPathImageLimits(Path path) throws IOException {
-        try (ImageInputStream iis = ImageIO.createImageInputStream(path.toFile())) {
+        try (ImageInputStream iis = new FileImageInputStream(path.toFile())) {
             if (iis == null) {
                 return;
             }
@@ -277,27 +299,31 @@ public final class ImageCodecs {
 
     /** Reads all frames/images from an input stream using standard ImageIO readers. */
     public static List<BufferedImage> readAllImages(InputStream in) throws IOException {
-        try (ImageInputStream iis = ImageIO.createImageInputStream(in)) {
-            if (iis == null) {
-                throw new IOException("Cannot create ImageInputStream from input");
+        if (in == null) {
+            throw new IOException("Cannot create ImageInputStream from input");
+        }
+        try (ImageInputStream iis = new MemoryCacheImageInputStream(in)) {
+            return readAllImages(iis);
+        }
+    }
+
+    private static List<BufferedImage> readAllImages(ImageInputStream iis) throws IOException {
+        Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+        if (!readers.hasNext()) {
+            throw new IOException("No ImageReader found for image input");
+        }
+        ImageReader reader = readers.next();
+        try {
+            reader.setInput(iis);
+            int count = checkedFrameCount(reader);
+            List<BufferedImage> images = new ArrayList<>(Math.max(1, count));
+            for (int i = 0; i < count; i++) {
+                checkImageDimensions(reader, i);
+                images.add(reader.read(i));
             }
-            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
-            if (!readers.hasNext()) {
-                throw new IOException("No ImageReader found for image input");
-            }
-            ImageReader reader = readers.next();
-            try {
-                reader.setInput(iis);
-                int count = checkedFrameCount(reader);
-                List<BufferedImage> images = new ArrayList<>(Math.max(1, count));
-                for (int i = 0; i < count; i++) {
-                    checkImageDimensions(reader, i);
-                    images.add(reader.read(i));
-                }
-                return images;
-            } finally {
-                reader.dispose();
-            }
+            return images;
+        } finally {
+            reader.dispose();
         }
     }
 
@@ -357,7 +383,7 @@ public final class ImageCodecs {
             throw new IOException("No TIFF encoder available. Add com.stirling:jpdfium-vips or a TIFF ImageIO plugin.");
         }
         ImageWriter writer = writers.next();
-        try (ImageOutputStream ios = ImageIO.createImageOutputStream(output)) {
+        try (ImageOutputStream ios = new MemoryCacheImageOutputStream(output)) {
             writer.setOutput(ios);
             ImageWriteParam param = writer.getDefaultWriteParam();
             if (param.canWriteCompressed()) {
@@ -635,7 +661,7 @@ public final class ImageCodecs {
                     ImageWriteParam param = writer.getDefaultWriteParam();
                     param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
                     param.setCompressionQuality(Math.clamp(quality / 100.0f, 0f, 1f));
-                    try (ImageOutputStream ios = ImageIO.createImageOutputStream(baos)) {
+                    try (ImageOutputStream ios = new MemoryCacheImageOutputStream(baos)) {
                         writer.setOutput(ios);
                         writer.write(null, new IIOImage(source, null, null), param);
                     }
@@ -646,11 +672,20 @@ public final class ImageCodecs {
             }
         }
 
-        if (!ImageIO.write(source, format.extension(), baos)) {
+        Iterator<ImageWriter> writers = ImageIO.getImageWriters(
+                ImageTypeSpecifier.createFromRenderedImage(source), format.extension());
+        if (!writers.hasNext()) {
             throw new IOException("No ImageIO writer found for format: " + format.extension()
                     + (format == ImageFormat.WEBP
                             ? ". WebP writing requires a WebP ImageIO plugin with write support"
                             : ""));
+        }
+        ImageWriter writer = writers.next();
+        try (ImageOutputStream ios = new MemoryCacheImageOutputStream(baos)) {
+            writer.setOutput(ios);
+            writer.write(null, new IIOImage(source, null, null), writer.getDefaultWriteParam());
+        } finally {
+            writer.dispose();
         }
         return baos.toByteArray();
     }

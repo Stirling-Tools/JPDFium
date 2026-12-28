@@ -17,6 +17,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.imageio.ImageIO;
 
@@ -297,6 +300,39 @@ class ImageBulkLoopsTest {
             BufferedImage fileDecoded = ImageIO.read(out.toFile());
             assertNotNull(fileDecoded);
             assertPixels(fileDecoded, pixels, width, height);
+        }
+    }
+
+    @Test
+    void imageIoEncodeAndDecodeDoNotSpillTempFiles(@TempDir Path dir) throws IOException {
+        assertTrue(ImageIO.getUseCache(), "ImageIO cache is expected to be enabled by default");
+        Path tmpDir = Path.of(System.getProperty("java.io.tmpdir"));
+        Set<Path> before = listImageIoTempFiles(tmpDir);
+
+        BufferedImage image = patterned(32, 24, BufferedImage.TYPE_INT_RGB, 17);
+        for (ImageFormat format : List.of(
+                ImageFormat.PNG,
+                ImageFormat.JPEG,
+                ImageFormat.BMP,
+                ImageFormat.TIFF)) {
+            byte[] encoded = ImageCodecs.encode(image, format, 90);
+            assertTrue(encoded.length > 0, "empty encoding for " + format);
+            assertFalse(ImageCodecs.decodeFrames(encoded).isEmpty(), "decode failed for " + format);
+        }
+
+        Set<Path> after = listImageIoTempFiles(tmpDir);
+        after.removeAll(before);
+        assertTrue(after.isEmpty(), "ImageIO spilled temp files: " + after);
+    }
+
+    private static Set<Path> listImageIoTempFiles(Path dir) throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            return files
+                    .filter(path -> {
+                        String name = path.getFileName().toString();
+                        return name.startsWith("imageio") && name.endsWith(".tmp");
+                    })
+                    .collect(Collectors.toSet());
         }
     }
 
