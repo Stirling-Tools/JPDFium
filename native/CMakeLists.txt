@@ -370,6 +370,18 @@ if(JPDFIUM_USE_PDFIUM)
                 "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/bridge/jpdfium.map"
                 "-Wl,--icf=safe"
                 "-Wl,--whole-archive" "${PDFIUM_LIB}" "-Wl,--no-whole-archive")
+            # DT_RELR compresses relative relocation tables (glibc >= 2.36, musl >= 1.2.4;
+            # JPDFium targets glibc 2.39 and Alpine 3.23). Probe so older linkers skip cleanly.
+            if(JPDFIUM_OS STREQUAL "linux")
+                include(CheckLinkerFlag)
+                set(_jpdfium_saved_req_link_opts "${CMAKE_REQUIRED_LINK_OPTIONS}")
+                list(APPEND CMAKE_REQUIRED_LINK_OPTIONS "-fuse-ld=lld")
+                check_linker_flag(CXX "-Wl,-z,pack-relative-relocs" _jpdfium_has_relr)
+                set(CMAKE_REQUIRED_LINK_OPTIONS "${_jpdfium_saved_req_link_opts}")
+                if(_jpdfium_has_relr)
+                    target_link_options(jpdfium PRIVATE "-Wl,-z,pack-relative-relocs")
+                endif()
+            endif()
             set_property(TARGET jpdfium APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bridge/jpdfium.map")
         endif()
         # PDFium static archives reference platform libs that we'd otherwise

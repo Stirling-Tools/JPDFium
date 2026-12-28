@@ -55,12 +55,48 @@ public final class VipsNatives {
             return; // no bundled vips; rely on system libvips / caller overrides
         }
         try {
-            Path dir = Files.createTempDirectory("jpdfium-vips-");
-            dir.toFile().deleteOnExit();
+            Path dir = null;
+            List<Path> extracted = null;
+            String checksumText = readText(base + "native-libs.sha256");
+            Map<String, String> checksums = null;
+            if (checksumText != null && !checksumText.isBlank()) {
+                checksums = NativeLoader.parseChecksums(checksumText);
+                if (checksums.isEmpty()) {
+                    throw new IOException("unreadable vips checksum manifest");
+                }
+            }
+            List<String> sizeLines = readIndex(base + "bundle.sizes");
+            boolean hasSolidBundle =
+                    !sizeLines.isEmpty() && VipsNatives.class.getResource(base + "bundle.xz") != null;
+            if (hasSolidBundle) {
+                if (checksums != null) {
+                    dir = NativeLoader.prepareCachedSolidBundle(
+                            "vips-" + platform,
+                            libs,
+                            checksumText,
+                            sizeLines,
+                            () -> VipsNatives.class.getResourceAsStream(base + "bundle.xz"));
+                    if (dir != null) {
+                        extracted = new ArrayList<>(libs.size());
+                        for (String lib : libs) {
+                            extracted.add(dir.resolve(lib));
+                        }
+                    }
+                }
+                if (dir == null) {
+                    if (checksums == null) {
+                        NativeLoader.failClosedOnMissingChecksums(platform);
+                    }
+                    dir = NativeLoader.createFallbackDir();
+                    extracted = extractAll(base, libs, dir, checksums);
+                }
+            } else {
+                dir = NativeLoader.createFallbackDir();
+                extracted = extractAll(base, libs, dir, checksums);
+            }
             String vips = null;
             String glib = null;
             String gobject = null;
-            List<Path> extracted = extractAll(base, libs, dir);
             for (Path out : extracted) {
                 String n = Objects.requireNonNull(out.getFileName(), "extracted library has no name")
                         .toString();
@@ -103,7 +139,15 @@ public final class VipsNatives {
         if (raw != null) return raw;
         if (resource.endsWith(".xz")) return null;
         InputStream packed = VipsNatives.class.getResourceAsStream(resource + ".xz");
-        return packed == null ? null : new XZInputStream(packed);
+        return packed == null ? null : new XZInputStream(packed, NativeLoader.XZ_MEMORY_LIMIT_KB);
+    }
+
+    private static String readText(String resource) {
+        try (InputStream is = VipsNatives.class.getResourceAsStream(resource)) {
+            return is == null ? null : new String(is.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     private static List<String> readIndex(String resource) {
@@ -247,7 +291,12 @@ public final class VipsNatives {
      * {@code bundle.sizes}) when present, returning an empty list otherwise.
      */
     static List<Path> extractAll(String base, List<String> libs, Path dir) throws IOException {
-        List<Path> extracted = new ArrayList<>(extractSolidBundle(base, dir));
+        return extractAll(base, libs, dir, null);
+    }
+
+    static List<Path> extractAll(String base, List<String> libs, Path dir,
+                                 Map<String, String> expectedHashes) throws IOException {
+        List<Path> extracted = new ArrayList<>(extractSolidBundle(base, dir, expectedHashes));
         if (extracted.isEmpty()) {
             for (String lib : libs) {
                 Path out = extract(base + lib, dir);
@@ -260,6 +309,11 @@ public final class VipsNatives {
     }
 
     static List<Path> extractSolidBundle(String base, Path dir) throws IOException {
+        return extractSolidBundle(base, dir, null);
+    }
+
+    static List<Path> extractSolidBundle(String base, Path dir,
+                                         Map<String, String> expectedHashes) throws IOException {
         List<String> sizeLines = readIndex(base + "bundle.sizes");
         if (sizeLines.isEmpty()) {
             return List.of();
@@ -268,86 +322,24 @@ public final class VipsNatives {
             if (packed == null) {
                 return List.of();
             }
-            return extractSolidBundleStream(sizeLines, packed, dir);
+            return extractSolidBundleStream(sizeLines, packed, dir, expectedHashes);
         }
     }
 
     static List<Path> extractSolidBundleStream(List<String> sizeLines, InputStream packed, Path dir)
             throws IOException {
-        List<Path> extracted = new ArrayList<>(sizeLines.size());
-        byte[] buf = new byte[64 * 1024];
-        try (XZInputStream xz = new XZInputStream(packed)) {
-            for (String line : sizeLines) {
-                int tab = line.indexOf('\t');
-                if (tab <= 0) {
-                    throw new IOException("Malformed bundle.sizes line: " + line);
-                }
-                String name = line.substring(0, tab);
-                if (name.isEmpty()
-                        || ".".equals(name)
-                        || name.contains("/")
-                        || name.contains("\\")
-                        || name.contains("..")) {
-                    throw new IOException("Unsafe library name in bundle.sizes: " + name);
-                }
-                long remaining;
-                try {
-                    remaining = Long.parseLong(line.substring(tab + 1).trim());
-                } catch (NumberFormatException e) {
-                    throw new IOException("Malformed size in bundle.sizes for " + name, e);
-                }
-                if (remaining < 0) {
-                    throw new IOException("Negative size in bundle.sizes for " + name);
-                }
-                long totalSize = remaining;
-                Path target = dir.resolve(name);
-                try {
-                    try (var out = Files.newOutputStream(target)) {
-                        while (remaining > 0) {
-                            int want = (int) Math.min(buf.length, remaining);
-                            int read = xz.read(buf, 0, want);
-                            if (read < 0) {
-                                throw new IOException("Unexpected EOF in bundle.xz for " + name);
-                            }
-                            out.write(buf, 0, read);
-                            remaining -= read;
-                        }
-                    }
-                    long pad = -totalSize & 15L;
-                    while (pad > 0) {
-                        int want = (int) Math.min(buf.length, pad);
-                        int skipped = xz.read(buf, 0, want);
-                        if (skipped < 0) {
-                            throw new IOException(
-                                    "Unexpected EOF in bundle.xz padding for " + name);
-                        }
-                        pad -= skipped;
-                    }
-                } catch (IOException | RuntimeException e) {
-                    try {
-                        Files.deleteIfExists(target);
-                    } catch (IOException suppressed) {
-                        e.addSuppressed(suppressed);
-                    }
-                    throw e;
-                }
-                target.toFile().deleteOnExit();
-                extracted.add(target);
-            }
-            if (xz.read() != -1) {
-                throw new IOException("Unexpected trailing data in bundle.xz");
-            }
-            return extracted;
-        } catch (IOException | RuntimeException e) {
-            for (Path prev : extracted) {
-                try {
-                    Files.deleteIfExists(prev);
-                } catch (IOException suppressed) {
-                    e.addSuppressed(suppressed);
-                }
-            }
-            throw e;
+        return extractSolidBundleStream(sizeLines, packed, dir, null);
+    }
+
+    static List<Path> extractSolidBundleStream(List<String> sizeLines, InputStream packed, Path dir,
+                                               Map<String, String> expectedHashes)
+            throws IOException {
+        List<Path> extracted =
+                NativeLoader.extractSolidBundleStream(sizeLines, packed, dir, expectedHashes);
+        for (Path target : extracted) {
+            target.toFile().deleteOnExit();
         }
+        return extracted;
     }
 
     private static Path extract(String resource, Path dir) throws IOException {

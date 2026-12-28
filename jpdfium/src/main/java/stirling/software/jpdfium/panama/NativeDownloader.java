@@ -1,7 +1,9 @@
 package stirling.software.jpdfium.panama;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -15,9 +17,11 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.HexFormat;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.tukaani.xz.XZInputStream;
 import java.util.Map;
@@ -227,6 +231,11 @@ final class NativeDownloader {
         String prefix = entryPrefix(platform);
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             if (zip.getEntry(prefix + "native-libs.txt") == null) return false;
+            var bundleEntry = zip.getEntry(prefix + "bundle.xz");
+            var sizesEntry = zip.getEntry(prefix + "bundle.sizes");
+            if (bundleEntry != null || sizesEntry != null) {
+                if (bundleEntry == null || sizesEntry == null) return false;
+            }
             Set<String> names = new HashSet<>();
             var entries = zip.entries();
             while (entries.hasMoreElements()) {
@@ -238,21 +247,60 @@ final class NativeDownloader {
                 if (!NativeCache.isSafeName(shortName)) {
                     return false;
                 }
-                if (!shortName.equals("native-libs.txt") && !shortName.equals("native-libs.sha256")) {
+                if (!shortName.equals("native-libs.txt")
+                        && !shortName.equals("native-libs.sha256")
+                        && !shortName.equals("bundle.xz")
+                        && !shortName.equals("bundle.sizes")) {
                     names.add(shortName.endsWith(".xz")
                             ? shortName.substring(0, shortName.length() - 3)
                             : shortName);
                 }
             }
+            if (bundleEntry != null && !names.isEmpty()) {
+                return false;
+            }
             var shaEntry = zip.getEntry(prefix + "native-libs.sha256");
-            if (shaEntry == null) return true;
+            if (shaEntry == null) {
+                return bundleEntry == null;
+            }
             Map<String, String> hashes;
             try (InputStream in = zip.getInputStream(shaEntry)) {
                 hashes = NativeCache.parseChecksums(
                         new String(in.readAllBytes(), StandardCharsets.UTF_8));
             }
+            if (bundleEntry != null) {
+                List<String> sizeLines = new ArrayList<>();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(zip.getInputStream(sizesEntry), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String trimmed = line.trim();
+                        if (!trimmed.isEmpty() && trimmed.charAt(0) != '#') sizeLines.add(trimmed);
+                    }
+                }
+                if (sizeLines.isEmpty()) return false;
+                Set<String> manifestNames = new HashSet<>();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(zip.getInputStream(zip.getEntry(prefix + "native-libs.txt")),
+                                StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String trimmed = line.trim();
+                        if (!trimmed.isEmpty() && trimmed.charAt(0) != '#') {
+                            if (!NativeCache.isSafeName(trimmed) || !manifestNames.add(trimmed)) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                if (manifestNames.isEmpty()) return false;
+                String bridge = bridgeFor(platform);
+                if (bridge != null && !manifestNames.contains(bridge)) return false;
+                return verifySolidBundle(zip.getInputStream(bundleEntry), sizeLines, manifestNames,
+                        hashes, bridge);
+            }
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[8192];
+            byte[] buf = new byte[64 * 1024];
             for (String shortName : names) {
                 String expected = hashes.get(shortName);
                 if (expected == null) return false;
@@ -265,7 +313,9 @@ final class NativeDownloader {
                 if (payload == null) return false;
                 sha.reset();
                 try (InputStream raw = zip.getInputStream(payload);
-                        InputStream in = packed ? new XZInputStream(raw) : raw) {
+                        InputStream in = packed
+                                ? new XZInputStream(raw, NativeLoader.XZ_MEMORY_LIMIT_KB)
+                                : raw) {
                     int n;
                     while ((n = in.read(buf)) != -1) sha.update(buf, 0, n);
                 }
@@ -277,6 +327,61 @@ final class NativeDownloader {
         } catch (IOException | RuntimeException | NoSuchAlgorithmException _) {
             return false;
         }
+    }
+
+    private static String bridgeFor(String platform) {
+        if (platform.startsWith("darwin-")) return "libjpdfium.dylib";
+        if (platform.startsWith("windows-")) return "jpdfium.dll";
+        if (platform.startsWith("linux-")) return "libjpdfium.so";
+        return null;
+    }
+
+    private static boolean verifySolidBundle(
+            InputStream packed, List<String> sizeLines, Set<String> manifestNames,
+            Map<String, String> hashes, String requiredBridge)
+            throws IOException, NoSuchAlgorithmException {
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[64 * 1024];
+        Set<String> seen = new HashSet<>();
+        long cumulativeBytes = 0;
+        try (XZInputStream xz = new XZInputStream(packed, NativeLoader.XZ_MEMORY_LIMIT_KB)) {
+            for (String line : sizeLines) {
+                int tab = line.indexOf('\t');
+                if (tab <= 0) return false;
+                String name = line.substring(0, tab);
+                if (!NativeCache.isSafeName(name)) return false;
+                String expected = hashes.get(name);
+                if (expected == null) return false;
+                long remaining = NativeCache.parseBundleSize(line.substring(tab + 1), name);
+                if (name.equals(requiredBridge) && remaining == 0) return false;
+                long totalSize = remaining;
+                if (totalSize > NativeCache.MAX_SOLID_ENTRY_BYTES) return false;
+                long padded = totalSize + (-totalSize & 15L);
+                if (padded > NativeCache.MAX_SOLID_TOTAL_BYTES - cumulativeBytes) return false;
+                cumulativeBytes += padded;
+                sha.reset();
+                while (remaining > 0) {
+                    int want = (int) Math.min(buf.length, remaining);
+                    int n = xz.read(buf, 0, want);
+                    if (n < 0) return false;
+                    sha.update(buf, 0, n);
+                    remaining -= n;
+                }
+                if (!HexFormat.of().formatHex(sha.digest()).equalsIgnoreCase(expected)) {
+                    return false;
+                }
+                long pad = -totalSize & 15L;
+                while (pad > 0) {
+                    int want = (int) Math.min(buf.length, pad);
+                    int skipped = xz.read(buf, 0, want);
+                    if (skipped < 0) return false;
+                    pad -= skipped;
+                }
+                if (!seen.add(name)) return false;
+            }
+            if (xz.read() != -1) return false;
+        }
+        return seen.size() == manifestNames.size() && seen.containsAll(manifestNames);
     }
 
     /**

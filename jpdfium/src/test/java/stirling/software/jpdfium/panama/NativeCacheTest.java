@@ -1,10 +1,14 @@
 package stirling.software.jpdfium.panama;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import org.tukaani.xz.LZMA2Options;
+import org.tukaani.xz.XZOutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -376,6 +380,55 @@ class NativeCacheTest {
                         aclEntry("BUILTIN\\Administrators", AclEntryPermission.DELETE),
                         aclEntry("CREATOR OWNER", AclEntryPermission.WRITE_DATA),
                         aclEntry("Everyone", AclEntryPermission.READ_DATA))), system, admins));
+    }
+
+    @Test
+    void prepareSolidInExtractsVerifiesReusesAndRejectsMismatch(@TempDir Path tmp) throws Exception {
+        Path platformDir = Files.createDirectories(tmp.resolve("darwin-arm64"));
+        byte[] pdfium = "pdfium-solid-13".getBytes(StandardCharsets.UTF_8); // 15 bytes -> 1 pad
+        byte[] bridge = "0123456789abcdef".getBytes(StandardCharsets.UTF_8); // 16 bytes -> 0 pad
+        ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        try (XZOutputStream xz = new XZOutputStream(packed, new LZMA2Options(1))) {
+            xz.write(pdfium);
+            xz.write(new byte[1]);
+            xz.write(bridge);
+        }
+        Map<String, String> hashes = new LinkedHashMap<>();
+        hashes.put("libpdfium.dylib", sha256(pdfium));
+        hashes.put("libjpdfium.dylib", sha256(bridge));
+        List<String> sizeLines = List.of(
+                "libpdfium.dylib\t" + pdfium.length,
+                "libjpdfium.dylib\t" + bridge.length);
+        String key = NativeCache.cacheKey(hashes);
+        AtomicInteger opens = new AtomicInteger();
+        NativeCache.BundleOpener opener = () -> {
+            opens.incrementAndGet();
+            return new ByteArrayInputStream(packed.toByteArray());
+        };
+
+        Path first = NativeCache.prepareSolidIn(
+                platformDir, NAMES, hashes, key, sizeLines, opener, 64 * 1024, true);
+        Path second = NativeCache.prepareSolidIn(
+                platformDir, NAMES, hashes, key, sizeLines, opener, 64 * 1024, true);
+        assertEquals(first, second);
+        assertEquals(1, opens.get(), "warm solid-bundle cache hit must not reopen bundle.xz");
+        assertEquals("pdfium-solid-13", Files.readString(first.resolve("libpdfium.dylib")));
+
+        Map<String, String> badHashes = new LinkedHashMap<>(hashes);
+        badHashes.put("libjpdfium.dylib", sha256("wrong".getBytes(StandardCharsets.UTF_8)));
+        String badKey = NativeCache.cacheKey(badHashes);
+        assertThrows(NativeCache.IntegrityException.class, () ->
+                NativeCache.prepareSolidIn(
+                        platformDir, NAMES, badHashes, badKey, sizeLines, opener, 64 * 1024, true));
+        assertFalse(Files.exists(platformDir.resolve(badKey)));
+
+        Path occupied = Files.createDirectory(tmp.resolve("occupied"));
+        Path existing = occupied.resolve("libpdfium.dylib");
+        Files.writeString(existing, "keep-me");
+        assertThrows(FileAlreadyExistsException.class, () ->
+                NativeCache.extractSolidBundleStream(
+                        sizeLines, new ByteArrayInputStream(packed.toByteArray()), occupied, null, 64 * 1024));
+        assertEquals("keep-me", Files.readString(existing));
     }
 
     private record NamePrincipal(String name) implements UserPrincipal {

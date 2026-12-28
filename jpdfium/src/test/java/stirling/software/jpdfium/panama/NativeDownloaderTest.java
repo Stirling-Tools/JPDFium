@@ -322,6 +322,86 @@ class NativeDownloaderTest {
         return bos.toByteArray();
     }
 
+    @Test
+    void validatesSolidBundleJarAndRejectsCorruption() throws Exception {
+        byte[] a = "alpha-13bytes".getBytes(StandardCharsets.UTF_8);
+        byte[] b = "0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        try (XZOutputStream xz = new XZOutputStream(packed, new LZMA2Options(1))) {
+            xz.write(a);
+            xz.write(new byte[3]);
+            xz.write(b);
+        }
+        String manifest = "liba.so\nlibb.so\n";
+        String sums = sha256Hex(a) + "  liba.so\n" + sha256Hex(b) + "  libb.so\n";
+        String sizes = "liba.so\t" + a.length + "\nlibb.so\t" + b.length + "\n";
+
+        Path intact = tempDir.resolve("solid-intact.jar");
+        writeSolidJar(intact, PLATFORM, manifest, sums, sizes, packed.toByteArray());
+        assertTrue(NativeDownloader.isUsableJar(intact, PLATFORM));
+
+        byte[] badPacked = packed.toByteArray();
+        badPacked[badPacked.length - 1] ^= 0x01;
+        Path corrupt = tempDir.resolve("solid-corrupt.jar");
+        writeSolidJar(corrupt, PLATFORM, manifest, sums, sizes, badPacked);
+        assertFalse(NativeDownloader.isUsableJar(corrupt, PLATFORM));
+
+        Path missingSizes = tempDir.resolve("solid-no-sizes.jar");
+        writeSolidJar(missingSizes, PLATFORM, manifest, sums, null, packed.toByteArray());
+        assertFalse(NativeDownloader.isUsableJar(missingSizes, PLATFORM));
+
+        Path duplicate = tempDir.resolve("solid-dup.jar");
+        ByteArrayOutputStream dupPacked = new ByteArrayOutputStream();
+        try (XZOutputStream xz = new XZOutputStream(dupPacked, new LZMA2Options(1))) {
+            xz.write(a);
+            xz.write(new byte[3]);
+            xz.write(a);
+            xz.write(new byte[3]);
+        }
+        writeSolidJar(duplicate, PLATFORM, "liba.so\n", sha256Hex(a) + "  liba.so\n",
+                "liba.so\t" + a.length + "\nliba.so\t" + a.length + "\n", dupPacked.toByteArray());
+        assertFalse(NativeDownloader.isUsableJar(duplicate, PLATFORM));
+
+        Path dupManifest = tempDir.resolve("solid-dup-manifest.jar");
+        writeSolidJar(dupManifest, PLATFORM, "liba.so\nliba.so\nlibb.so\n", sums, sizes,
+                packed.toByteArray());
+        assertFalse(NativeDownloader.isUsableJar(dupManifest, PLATFORM));
+
+        Path mixedLayout = tempDir.resolve("solid-mixed.jar");
+        try (ZipOutputStream zip = new ZipOutputStream(
+                Files.newOutputStream(mixedLayout), StandardCharsets.UTF_8)) {
+            addEntry(zip, "natives/" + PLATFORM + "/native-libs.txt", manifest);
+            addEntry(zip, "natives/" + PLATFORM + "/native-libs.sha256", sums);
+            addEntry(zip, "natives/" + PLATFORM + "/bundle.sizes", sizes);
+            addEntry(zip, "natives/" + PLATFORM + "/bundle.xz", packed.toByteArray());
+            addEntry(zip, "natives/" + PLATFORM + "/libjpdfium.so", a);
+        }
+        assertFalse(NativeDownloader.isUsableJar(mixedLayout, PLATFORM));
+
+        Path noBridge = tempDir.resolve("solid-linux-no-bridge.jar");
+        writeSolidJar(noBridge, "linux-x64", manifest, sums, sizes, packed.toByteArray());
+        assertFalse(NativeDownloader.isUsableJar(noBridge, "linux-x64"));
+
+        String withBridgeManifest = "libjpdfium.so\nlibb.so\n";
+        String withBridgeSums = sha256Hex(a) + "  libjpdfium.so\n" + sha256Hex(b) + "  libb.so\n";
+        String withBridgeSizes = "libjpdfium.so\t" + a.length + "\nlibb.so\t" + b.length + "\n";
+        Path withBridge = tempDir.resolve("solid-linux-bridge.jar");
+        writeSolidJar(withBridge, "linux-x64", withBridgeManifest, withBridgeSums,
+                withBridgeSizes, packed.toByteArray());
+        assertTrue(NativeDownloader.isUsableJar(withBridge, "linux-x64"));
+    }
+
+    private static void writeSolidJar(
+            Path out, String platform, String manifest, String sums, String sizes, byte[] bundle)
+            throws IOException {
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(out), StandardCharsets.UTF_8)) {
+            addEntry(zip, "natives/" + platform + "/native-libs.txt", manifest);
+            addEntry(zip, "natives/" + platform + "/native-libs.sha256", sums);
+            if (sizes != null) addEntry(zip, "natives/" + platform + "/bundle.sizes", sizes);
+            addEntry(zip, "natives/" + platform + "/bundle.xz", bundle);
+        }
+    }
+
     private static byte[] nativesJarXz(String platform) throws IOException {
         byte[] payload = {0x7F, 0x45, 0x4C, 0x46};
         ByteArrayOutputStream packed = new ByteArrayOutputStream();

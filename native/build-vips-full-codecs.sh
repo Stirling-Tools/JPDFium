@@ -110,6 +110,8 @@ install_deps() {
         tar xzf /tmp/kvazaar.tar.gz -C /tmp
         cmake -S "/tmp/kvazaar-${kvz_tag#v}" -B /tmp/kvazaar-build \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_C_FLAGS="-ffunction-sections -fdata-sections" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections" \
             -DCMAKE_INSTALL_PREFIX=/usr/local >/dev/null
         cmake --build /tmp/kvazaar-build --parallel "$(nproc)"
         cmake --install /tmp/kvazaar-build
@@ -296,9 +298,17 @@ build_dav1d() {
     tar -xzf "$work/dav1d.tar.gz" -C "$work"
     local src="$work/dav1d-${tag#v}"
 
+    local dav1d_link=""
+    if [ "$OS" = linux ]; then
+        dav1d_link="-Wl,--gc-sections"
+    elif [ "$OS" = darwin ]; then
+        dav1d_link="-Wl,-dead_strip"
+    fi
     meson setup "$work/build" "$src" \
         --prefix="$prefix" --libdir=lib \
         --buildtype=release --default-library=shared \
+        -Dc_args="-ffunction-sections -fdata-sections" \
+        ${dav1d_link:+-Dc_link_args="$dav1d_link"} \
         -Denable_tools=false -Denable_tests=false \
         -Denable_examples=false -Denable_docs=false \
         || { echo "build-vips-full-codecs.sh: dav1d meson configure failed" >&2; exit 1; }
@@ -341,7 +351,10 @@ build_kvazaar() {
     tar -xzf "$work/kvazaar.tar.gz" -C "$work"
     local src="$work/kvazaar-${tag#v}"
 
-    (cd "$src" && ./autogen.sh && ./configure --prefix="$PREFIX")
+    (cd "$src" && ./autogen.sh && \
+        CFLAGS="${CFLAGS:--O2} -ffunction-sections -fdata-sections" \
+        LDFLAGS="${LDFLAGS:-} -Wl,--gc-sections" \
+        ./configure --prefix="$PREFIX")
     make -C "$src" -j"$(nproc 2>/dev/null || echo 4)" \
         || { echo "build-vips-full-codecs.sh: kvazaar build failed" >&2; exit 1; }
     $SUDO make -C "$src" install
@@ -372,7 +385,9 @@ build_libtiff() {
     # vips bundle; deflate/LZW/JPEG TIFFs are unaffected. libdeflate is tiny
     # and is used for the deflate path (2-3x faster than zlib on TIFF).
     cmake -S "$src" -B "$work/build" \
-        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_BUILD_TYPE=MinSizeRel \
+        -DCMAKE_C_FLAGS="-ffunction-sections -fdata-sections" \
+        -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections" \
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
         -DCMAKE_DISABLE_FIND_PACKAGE_JBIG=TRUE \
         -Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-contrib=OFF -Dtiff-docs=OFF \
@@ -446,8 +461,15 @@ build_libheif() {
     if [ "$OS" = darwin ]; then
         jpeg_flags=(-DWITH_JPEG_DECODER=OFF -DWITH_JPEG_ENCODER=OFF -DCMAKE_DISABLE_FIND_PACKAGE_JPEG=TRUE)
     fi
+    local heif_link="-Wl,--gc-sections"
+    if [ "$OS" = darwin ]; then
+        heif_link="-Wl,-dead_strip"
+    fi
     cmake -S "$src" -B "$work/build" \
-        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_BUILD_TYPE=MinSizeRel \
+        -DCMAKE_C_FLAGS="-ffunction-sections -fdata-sections" \
+        -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections" \
+        -DCMAKE_SHARED_LINKER_FLAGS="$heif_link" \
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
         -DCMAKE_INSTALL_LIBDIR=lib \
         -DBUILD_SHARED_LIBS=ON \

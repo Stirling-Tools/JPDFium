@@ -68,24 +68,64 @@ list_entries() {
 # bridge counts only when the platform's exact bridge filename is present and
 # non-empty too.
 summarise() {
-  local entries="$1" platform="$2" dir="natives/${2}/" bridge_name
+  local jar="$1" entries="$2" platform="$3" dir="natives/${3}/" bridge_name
   bridge_name="$(bridge_for "$platform")"
-  printf '%s\n' "$entries" | awk -v dir="$dir" -v bridge="$bridge_name" '
+  local summary payload manifest hashes found bundle_flag loose_payload mixed=0
+  summary="$(printf '%s\n' "$entries" | awk -v dir="$dir" -v bridge="$bridge_name" '
     index($2, dir) == 1 {
       rest = substr($2, length(dir) + 1)
       if (rest == "") next
+      sub(/\r$/, "", rest)
       if (rest == "native-libs.txt")    { manifest = $1; next }
       if (rest == "native-libs.sha256") { hashes = $1; next }
-      if (rest == "bundle.xz" && $1 > 0)    { bundle_xz = 1; next }
-      if (rest == "bundle.sizes" && $1 > 0) { bundle_sizes = 1; next }
+      if (rest == "bundle.xz" && $1 > 0)    { bundle_xz++; next }
+      if (rest == "bundle.sizes" && $1 > 0) { bundle_sizes++; next }
       if ($1 > 0 && rest ~ /\.(so|dylib|dll)(\.[0-9]+)*(\.xz)?$/) payload++
       if ($1 > 0 && (rest == bridge || rest == bridge ".xz")) found = 1
     }
     END {
-      if (payload == 0 && bundle_xz == 1 && bundle_sizes == 1 && dir ~ /^natives\/vips-/) payload = 1
-      printf "%d %d %d %d\n", payload, manifest, hashes, found
+      solid = (bundle_xz == 1 && bundle_sizes == 1) ? 1 : 0
+      loose = payload
+      if (payload == 0 && solid == 1) payload = 1
+      printf "%d %d %d %d %d %d\n", payload, manifest, hashes, found, solid, loose
     }
-  '
+  ')"
+  read -r payload manifest hashes found bundle_flag loose_payload <<< "$summary"
+  if [ "$bundle_flag" = "1" ] && [ "$loose_payload" -gt 0 ]; then
+    mixed=1
+  elif [ "$bundle_flag" = "1" ] && [ "$found" = "0" ]; then
+    local sizes_content=""
+    if command -v unzip >/dev/null 2>&1; then
+      if ! sizes_content="$(unzip -p "$jar" "${dir}bundle.sizes" 2>/dev/null)"; then
+        sizes_content=""
+      fi
+    elif command -v jar >/dev/null 2>&1; then
+      local abs_jar tmpdir
+      abs_jar="$(cd "$(dirname "$jar")" && pwd)/$(basename "$jar")"
+      tmpdir="$(mktemp -d)"
+      trap 'rm -rf -- "${tmpdir:-}"' RETURN
+      if (cd "$tmpdir" && jar xf "$abs_jar" "${dir}bundle.sizes" >/dev/null 2>&1) && [ -f "$tmpdir/${dir}bundle.sizes" ]; then
+        sizes_content="$(cat -- "$tmpdir/${dir}bundle.sizes")"
+      fi
+    fi
+    if [ -n "$sizes_content" ] && printf '%s\n' "$sizes_content" | awk -F '\t' -v b="$bridge_name" '
+      NF == 2 && $1 == b {
+        sub(/\r$/, "", $2)
+        if ($2 !~ /^[0-9]+$/) { invalid = 1; next }
+        s = $2
+        sub(/^0+/, "", s)
+        if (s != "" && (length(s) < 19 || (length(s) == 19 && s <= "9223372036854775807"))) {
+          ok = 1
+        } else {
+          invalid = 1
+        }
+      }
+      END { exit !(ok && !invalid) }
+    '; then
+      found=1
+    fi
+  fi
+  printf '%d %d %d %d %d\n' "$payload" "$manifest" "$hashes" "$found" "$mixed"
 }
 
 JARS=()
@@ -110,7 +150,7 @@ FAILURES=0
 WARNINGS=0
 
 for jar in "${JARS[@]}"; do
-  name="$(basename "$jar")"
+  name="$(basename -- "$jar")"
 
   # The platform the file name declares, which the jar must actually carry.
   declared=""
@@ -154,14 +194,14 @@ for jar in "${JARS[@]}"; do
 
   while IFS= read -r platform; do
     [ -n "$platform" ] || continue
-    read -r payload manifest hashes bridge < <(summarise "$entries" "$platform")
+    read -r payload manifest hashes bridge mixed < <(summarise "$jar" "$entries" "$platform")
 
     # Only the core modules ship the bridge; the vips modules add codecs on
     # top of a core module that already provides it.
     wants_bridge=1
     case "$platform" in vips-*) wants_bridge=0 ;; esac
 
-    if [ "$payload" -gt 0 ] && [ "$manifest" -gt 0 ] && [ "$hashes" -gt 0 ] &&
+    if [ "$mixed" != "1" ] && [ "$payload" -gt 0 ] && [ "$manifest" -gt 0 ] && [ "$hashes" -gt 0 ] &&
       { [ "$wants_bridge" -eq 0 ] || [ "$bridge" = "1" ]; }; then
       if [ "$payload" -eq 1 ]; then
         echo "  [ok]   $name ships 1 library for $platform"
@@ -172,7 +212,9 @@ for jar in "${JARS[@]}"; do
     fi
 
     detail=""
-    if [ "$payload" -eq 0 ]; then
+    if [ "$mixed" = "1" ]; then
+      detail="mixed solid bundle and loose libraries"
+    elif [ "$payload" -eq 0 ]; then
       detail="no libraries"
     elif [ "$wants_bridge" -eq 1 ] && [ "$bridge" != "1" ]; then
       detail="no bridge library"

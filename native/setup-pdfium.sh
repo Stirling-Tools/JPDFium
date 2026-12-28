@@ -1766,6 +1766,9 @@ case "$JPDFIUM_BUILD_MODE" in
         ;;
     static)
         GN_ARGS='is_debug=false is_component_build=false pdf_is_complete_lib=true pdf_is_standalone=true pdf_enable_v8=false pdf_enable_xfa=false pdf_use_skia=true pdf_use_agg=true pdf_use_partition_alloc=true use_remoteexec=false clang_use_chrome_plugins=false treat_warnings_as_errors=false symbol_level=0 use_sysroot=false use_custom_libcxx=false use_allocator_shim=false'
+        if [ "${JPDFIUM_PDFIUM_OPT_SIZE:-1}" = "1" ]; then
+            GN_ARGS="${GN_ARGS} optimize_for_size=true"
+        fi
         ;;
     *)
         echo "ERROR: unknown JPDFIUM_BUILD_MODE=$JPDFIUM_BUILD_MODE (expected: component, static, v8, xfa)" >&2

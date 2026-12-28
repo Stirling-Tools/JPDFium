@@ -365,8 +365,8 @@ jobs:
             echo "ERROR: libheif did not find dav1d; refusing to build without an AV1 decoder" >&2
             exit 1
           fi
-          cmake --build heif-build --config Release --parallel
-          cmake --install heif-build --config Release
+          cmake --build heif-build --config MinSizeRel --parallel
+          cmake --install heif-build --config MinSizeRel
 
           # vips.exe must find heif.dll + kvazaar.dll at smoke time and the
           # bundler stages them from the vips prefix, so put them side by side.

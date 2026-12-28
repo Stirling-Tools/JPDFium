@@ -21,7 +21,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECK="$SCRIPT_DIR/check-natives-jars.sh"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf -- "$WORK"' EXIT
 
 PASSED=0
 FAILED=0
@@ -74,6 +74,37 @@ payloads = {
              at("native-libs.txt", 128), at("native-libs.sha256", 64)],
     "core-xz": [at(BRIDGE + ".xz", 4096), at(COMPONENT + ".xz", 8192),
                 at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle": [at("bundle.xz", 4096),
+                    at("bundle.sizes", f"{BRIDGE}\t4096\n{COMPONENT}\t8192\n"),
+                    at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-no-bridge": [at("bundle.xz", 4096),
+                              at("bundle.sizes", f"{COMPONENT}\t8192\n"),
+                              at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-bad-size": [at("bundle.xz", 4096),
+                             at("bundle.sizes", f"{BRIDGE}\toops\n{COMPONENT}\t8192\n"),
+                             at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-extra-col": [at("bundle.xz", 4096),
+                              at("bundle.sizes", f"{BRIDGE}\t123\textra\n{COMPONENT}\t8192\n"),
+                              at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-overflow": [at("bundle.xz", 4096),
+                             at("bundle.sizes", f"{BRIDGE}\t99999999999999999999\n{COMPONENT}\t8192\n"),
+                             at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-max-plus-one": [at("bundle.xz", 4096),
+                                 at("bundle.sizes", f"{BRIDGE}\t9223372036854775808\n{COMPONENT}\t8192\n"),
+                                 at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-leading-zero": [at("bundle.xz", 4096),
+                                 at("bundle.sizes", f"{BRIDGE}\t004096\n{COMPONENT}\t8192\n"),
+                                 at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-max-long": [at("bundle.xz", 4096),
+                             at("bundle.sizes", f"{BRIDGE}\t9223372036854775807\n{COMPONENT}\t8192\n"),
+                             at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-bad-crc": [at("bundle.xz", 4096),
+                            at("bundle.sizes", f"{BRIDGE}\t4096\n{COMPONENT}\t8192\n"),
+                            at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-mixed-loose": [at("bundle.xz", 4096),
+                                at("bundle.sizes", f"{BRIDGE}\t4096\n{COMPONENT}\t8192\n"),
+                                at(BRIDGE, 4096),
+                                at("native-libs.txt", 128), at("native-libs.sha256", 64)],
     "vips": [at(BRIDGE, 4096), at("libvips.so", 8192),
              at("native-libs.txt", 128), at("native-libs.sha256", 64)],
     "vips-plain": [at("libvips.so", 8192),
@@ -93,8 +124,25 @@ payloads = {
 }
 
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-    for path, size in payloads[mode]:
-        archive.writestr(path, b"x" * size)
+    for path, value in payloads[mode]:
+        data = value.encode("utf-8") if isinstance(value, str) else b"x" * value
+        archive.writestr(path, data)
+if mode == "core-bundle-bad-crc":
+    import struct
+    with open(out, "r+b") as f:
+        buf = bytearray(f.read())
+        target = f"natives/{platform}/bundle.sizes".encode("utf-8")
+        # Corrupt CRC32 in local file header and central directory entry.
+        pos = buf.find(target)
+        while pos != -1:
+            if pos >= 30 and buf[pos - 30:pos - 26] == b"PK\x03\x04":
+                buf[pos - 16] ^= 0xFF
+            elif pos >= 46 and buf[pos - 46:pos - 42] == b"PK\x01\x02":
+                buf[pos - 30] ^= 0xFF
+            pos = buf.find(target, pos + 1)
+        f.seek(0)
+        f.write(buf)
+        f.truncate()
 PY
 }
 
@@ -210,6 +258,74 @@ expect "$jar" 0 "ships 2 libraries for windows-x64" "windows jar uses its own br
 jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
 make_jar "$jar" fake-lib linux-x64
 expect "$jar" 0 "ships 1 library for linux-x64" "a name that only looks like a library does not count"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle linux-x64
+expect "$jar" 0 "ships 1 library for linux-x64" "core solid bundle jar with bridge"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-no-bridge linux-x64
+expect "$jar" 1 "no bridge library" "core solid bundle jar missing bridge"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-bad-size linux-x64
+expect "$jar" 1 "no bridge library" "core solid bundle jar rejects non-numeric bridge size"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-extra-col linux-x64
+expect "$jar" 1 "no bridge library" "core solid bundle jar rejects extra tab column"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-overflow linux-x64
+expect "$jar" 1 "no bridge library" "core solid bundle jar rejects oversized bridge size"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-max-plus-one linux-x64
+expect "$jar" 1 "no bridge library" "core solid bundle jar rejects LONG_MAX+1 bridge size"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-leading-zero linux-x64
+expect "$jar" 0 "ships 1 library for linux-x64" "core solid bundle jar accepts leading zeros"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-max-long linux-x64
+expect "$jar" 0 "ships 1 library for linux-x64" "core solid bundle jar accepts LONG_MAX"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-mixed-loose linux-x64
+expect "$jar" 1 "mixed solid bundle and loose libraries" "core solid bundle jar rejects mixed loose bridge"
+
+if command -v unzip >/dev/null 2>&1; then
+  jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+  make_jar "$jar" core-bundle-bad-crc linux-x64
+  expect "$jar" 1 "no bridge library" "core solid bundle jar rejects bad CRC bundle.sizes"
+fi
+
+# Relative JAR path using jar-only fallback (no unzip on PATH).
+if command -v jar >/dev/null 2>&1; then
+  no_unzip_bin="$WORK/no-unzip-bin"
+  mkdir -p "$no_unzip_bin"
+  for tool in awk basename cat dirname find grep jar mktemp rm sed sort; do
+    if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+      ln -sf "$tool_path" "$no_unzip_bin/$tool"
+    fi
+  done
+  rel_jar="jpdfium-natives-linux-x64-1.2.1.jar"
+  make_jar "$WORK/$rel_jar" core-bundle linux-x64
+  if out="$(cd "$WORK" && PATH="$no_unzip_bin" /bin/bash "$CHECK" "$rel_jar" 2>&1)"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [ "$rc" != 0 ] || ! printf '%s' "$out" | grep -qF "ships 1 library for linux-x64"; then
+    echo "  [test FAIL] relative jar path via jar-only fallback: exit $rc"
+    printf '%s\n' "$out" | sed 's/^/              /'
+    FAILED=$((FAILED + 1))
+  else
+    PASSED=$((PASSED + 1))
+    echo "  [test ok]   relative jar path via jar-only fallback"
+  fi
+fi
 
 echo "Native jar checker regression tests: $PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
