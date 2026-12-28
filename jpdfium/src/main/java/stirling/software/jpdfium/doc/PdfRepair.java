@@ -1,6 +1,8 @@
 package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.panama.PdfiumRuntime;
 import stirling.software.jpdfium.panama.RepairLib;
 
 import java.io.IOException;
@@ -155,7 +157,7 @@ public final class PdfRepair {
             }
         }
 
-        RepairResult coreResult = RepairLib.repair(current, flags);
+        RepairResult coreResult = RepairLib.repair(current, flags, writeDiagnostics);
 
         if (usePdfioFallback && !coreResult.isUsable()) {
             RepairResult pdfioResult = RepairLib.pdfioRepair(current);
@@ -181,6 +183,12 @@ public final class PdfRepair {
                     repairedBytes = doc.saveBytes();
                     coreResult = new RepairResult(coreResult.status(), repairedBytes,
                             coreResult.diagnosticJson());
+                } catch (JPDFiumException e) {
+                    if (e.getMessage() != null
+                            && e.getMessage().startsWith(PdfiumRuntime.ADMISSION_REFUSAL_PREFIX)) {
+                        throw e;
+                    }
+                    // Sanitization failed on damaged structure; retain core result
                 } catch (Exception _) {
                     // Sanitization failed on damaged structure; retain core result
                 }

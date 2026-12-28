@@ -40,9 +40,17 @@ public final class RepairLib {
     private static final int ERR_NATIVE = -99;
 
     /** File-backed repair entry point; {@code null} on natives without it. */
-    private static final MethodHandle REPAIR_PDF_FILE = Symbols.downcallOptional(
+    private static final MethodHandle REPAIR_PDF_FILE = Symbols.downcallOptionalUnguarded(
             "jpdfium_repair_pdf_file",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+
+    private static final MethodHandle RUST_REPAIR_LOPDF = Symbols.downcallOptionalUnguarded(
+            "jpdfium_rust_repair_lopdf",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS));
+
+    private static final MethodHandle RUST_FREE = Symbols.downcallOptionalUnguarded(
+            "jpdfium_rust_free",
+            FunctionDescriptor.ofVoid(ADDRESS));
 
     static {
         NativeLoader.ensureLoaded();
@@ -59,42 +67,52 @@ public final class RepairLib {
      * @return repair result with status, output bytes, and diagnostics
      */
     public static RepairResult repair(byte[] input, int flags) {
-        return PdfiumRuntime.execute(() -> {
-            if (input == null || input.length == 0) {
-                return new RepairResult(RepairResult.Status.FAILED, null, "{\"error\":\"empty input\"}");
-            }
+        return repair(input, flags, true);
+    }
 
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, input);
-                MemorySegment outputPtrSeg = arena.allocate(ADDRESS);
-                MemorySegment outputLenSeg = arena.allocate(JAVA_LONG);
+    /**
+     * Attempt to repair a damaged PDF, optionally skipping diagnostics.
+     *
+     * @param input raw PDF bytes (may be damaged)
+     * @param flags combination of repair flag constants
+     * @param includeDiagnostics whether to inspect the input for diagnostics
+     * @return repair result with status, output bytes, and optional diagnostics
+     */
+    public static RepairResult repair(byte[] input, int flags, boolean includeDiagnostics) {
+        if (input == null || input.length == 0) {
+            return new RepairResult(RepairResult.Status.FAILED, null, "{\"error\":\"empty input\"}");
+        }
 
-                int rc = JpdfiumH.jpdfium_repair_pdf(
-                        inputSeg, input.length,
-                        outputPtrSeg, outputLenSeg,
-                        flags);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, input);
+            MemorySegment outputPtrSeg = arena.allocate(ADDRESS);
+            MemorySegment outputLenSeg = arena.allocate(JAVA_LONG);
 
-                RepairResult.Status status = switch (rc) {
-                    case REPAIR_CLEAN -> RepairResult.Status.CLEAN;
-                    case REPAIR_FIXED -> RepairResult.Status.FIXED;
-                    case REPAIR_PARTIAL -> RepairResult.Status.PARTIAL;
-                    default -> RepairResult.Status.FAILED;
-                };
+            int rc = JpdfiumH.jpdfium_repair_pdf(
+                    inputSeg, input.length,
+                    outputPtrSeg, outputLenSeg,
+                    flags);
 
-                byte[] outputBytes = null;
-                if (status != RepairResult.Status.FAILED) {
-                    MemorySegment outPtr = outputPtrSeg.get(ADDRESS, 0);
-                    long outLen = outputLenSeg.get(JAVA_LONG, 0);
-                    if (outLen > 0) {
-                        outputBytes = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                        JpdfiumH.jpdfium_free_buffer(outPtr);
-                    }
+            RepairResult.Status status = switch (rc) {
+                case REPAIR_CLEAN -> RepairResult.Status.CLEAN;
+                case REPAIR_FIXED -> RepairResult.Status.FIXED;
+                case REPAIR_PARTIAL -> RepairResult.Status.PARTIAL;
+                default -> RepairResult.Status.FAILED;
+            };
+
+            byte[] outputBytes = null;
+            if (status != RepairResult.Status.FAILED) {
+                MemorySegment outPtr = outputPtrSeg.get(ADDRESS, 0);
+                long outLen = outputLenSeg.get(JAVA_LONG, 0);
+                if (outLen > 0) {
+                    outputBytes = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
+                    JpdfiumH.jpdfium_free_buffer(outPtr);
                 }
-
-                String diagnostics = inspect(input);
-                return new RepairResult(status, outputBytes, diagnostics);
             }
-        });
+
+            String diagnostics = includeDiagnostics ? inspect(input) : null;
+            return new RepairResult(status, outputBytes, diagnostics);
+        }
     }
 
     /** Whether the loaded native exposes the file-backed repair entry point. */
@@ -151,24 +169,22 @@ public final class RepairLib {
             }
             return result.status();
         }
-        return PdfiumRuntime.execute(() -> {
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment in = arena.allocateFrom(input.toAbsolutePath().toString());
-                MemorySegment out = arena.allocateFrom(output.toAbsolutePath().toString());
-                int rc = (int) handle.invokeExact(in, out, flags);
-                return switch (rc) {
-                    case REPAIR_CLEAN -> RepairResult.Status.CLEAN;
-                    case REPAIR_FIXED -> RepairResult.Status.FIXED;
-                    case REPAIR_PARTIAL -> RepairResult.Status.PARTIAL;
-                    default -> RepairResult.Status.FAILED;
-                };
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
-                throw new JPDFiumException("jpdfium_repair_pdf_file failed", t);
-            }
-        });
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment in = arena.allocateFrom(input.toAbsolutePath().toString());
+            MemorySegment out = arena.allocateFrom(output.toAbsolutePath().toString());
+            int rc = (int) handle.invokeExact(in, out, flags);
+            return switch (rc) {
+                case REPAIR_CLEAN -> RepairResult.Status.CLEAN;
+                case REPAIR_FIXED -> RepairResult.Status.FIXED;
+                case REPAIR_PARTIAL -> RepairResult.Status.PARTIAL;
+                default -> RepairResult.Status.FAILED;
+            };
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("jpdfium_repair_pdf_file failed", t);
+        }
     }
 
     /**
@@ -178,25 +194,23 @@ public final class RepairLib {
      * @return JSON diagnostic report
      */
     public static String inspect(byte[] input) {
-        return PdfiumRuntime.execute(() -> {
-            if (input == null || input.length == 0) {
-                return "{\"error\":\"empty input\"}";
-            }
+        if (input == null || input.length == 0) {
+            return "{\"error\":\"empty input\"}";
+        }
 
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, input);
-                MemorySegment jsonPtrSeg = arena.allocate(ADDRESS);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, input);
+            MemorySegment jsonPtrSeg = arena.allocate(ADDRESS);
 
-                JpdfiumH.jpdfium_repair_inspect(
-                        inputSeg, input.length,
-                        jsonPtrSeg);
+            JpdfiumH.jpdfium_repair_inspect(
+                    inputSeg, input.length,
+                    jsonPtrSeg);
 
-                MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
-                return result;
-            }
-        });
+            MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
+            String result = FfmHelper.readNativeString(strPtr);
+            JpdfiumH.jpdfium_free_string(strPtr);
+            return result;
+        }
     }
 
     // Brotli (MIT)
@@ -209,32 +223,30 @@ public final class RepairLib {
      *         fails
      */
     public static byte[] brotliDecode(byte[] compressed) {
-        return PdfiumRuntime.execute(() -> {
-            if (compressed == null || compressed.length == 0)
+        if (compressed == null || compressed.length == 0)
+            return null;
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, compressed);
+            MemorySegment outPtrSeg = arena.allocate(ADDRESS);
+            MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
+
+            int rc = JpdfiumH.jpdfium_brotli_decode(
+                    inputSeg, compressed.length,
+                    outPtrSeg, outLenSeg);
+
+            if (rc != 0)
+                return null; // ERR_NATIVE or decompress failure
+
+            MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
+            long outLen = outLenSeg.get(JAVA_LONG, 0);
+            if (outLen <= 0)
                 return null;
 
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, compressed);
-                MemorySegment outPtrSeg = arena.allocate(ADDRESS);
-                MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
-
-                int rc = JpdfiumH.jpdfium_brotli_decode(
-                        inputSeg, compressed.length,
-                        outPtrSeg, outLenSeg);
-
-                if (rc != 0)
-                    return null; // ERR_NATIVE or decompress failure
-
-                MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
-                long outLen = outLenSeg.get(JAVA_LONG, 0);
-                if (outLen <= 0)
-                    return null;
-
-                byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(outPtr);
-                return result;
-            }
-        });
+            byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
+            JpdfiumH.jpdfium_free_buffer(outPtr);
+            return result;
+        }
     }
 
     /**
@@ -244,32 +256,30 @@ public final class RepairLib {
      * @return FlateDecode-compressed bytes, or null if unavailable
      */
     public static byte[] brotliToFlate(byte[] compressed) {
-        return PdfiumRuntime.execute(() -> {
-            if (compressed == null || compressed.length == 0)
+        if (compressed == null || compressed.length == 0)
+            return null;
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, compressed);
+            MemorySegment outPtrSeg = arena.allocate(ADDRESS);
+            MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
+
+            int rc = JpdfiumH.jpdfium_brotli_to_flate(
+                    inputSeg, compressed.length,
+                    outPtrSeg, outLenSeg);
+
+            if (rc != 0)
                 return null;
 
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, compressed);
-                MemorySegment outPtrSeg = arena.allocate(ADDRESS);
-                MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
+            MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
+            long outLen = outLenSeg.get(JAVA_LONG, 0);
+            if (outLen <= 0)
+                return null;
 
-                int rc = JpdfiumH.jpdfium_brotli_to_flate(
-                        inputSeg, compressed.length,
-                        outPtrSeg, outLenSeg);
-
-                if (rc != 0)
-                    return null;
-
-                MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
-                long outLen = outLenSeg.get(JAVA_LONG, 0);
-                if (outLen <= 0)
-                    return null;
-
-                byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(outPtr);
-                return result;
-            }
-        });
+            byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
+            JpdfiumH.jpdfium_free_buffer(outPtr);
+            return result;
+        }
     }
 
     // PDFio (Apache 2.0)
@@ -281,48 +291,46 @@ public final class RepairLib {
      * @return repair result with pages recovered
      */
     public static RepairResult pdfioRepair(byte[] input) {
-        return PdfiumRuntime.execute(() -> {
-            if (input == null || input.length == 0) {
-                return new RepairResult(RepairResult.Status.FAILED, null, "{\"error\":\"empty input\"}");
+        if (input == null || input.length == 0) {
+            return new RepairResult(RepairResult.Status.FAILED, null, "{\"error\":\"empty input\"}");
+        }
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, input);
+            MemorySegment outPtrSeg = arena.allocate(ADDRESS);
+            MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
+            MemorySegment pagesSeg = arena.allocate(JAVA_INT);
+
+            int rc = JpdfiumH.jpdfium_pdfio_try_repair(
+                    inputSeg, input.length,
+                    outPtrSeg, outLenSeg, pagesSeg);
+
+            if (rc == ERR_NATIVE) {
+                return new RepairResult(RepairResult.Status.FAILED, null,
+                        "{\"status\":\"unavailable\",\"message\":\"PDFio not linked\"}");
             }
 
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, input);
-                MemorySegment outPtrSeg = arena.allocate(ADDRESS);
-                MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
-                MemorySegment pagesSeg = arena.allocate(JAVA_INT);
+            RepairResult.Status status = switch (rc) {
+                case REPAIR_CLEAN -> RepairResult.Status.CLEAN;
+                case REPAIR_FIXED -> RepairResult.Status.FIXED;
+                case REPAIR_PARTIAL -> RepairResult.Status.PARTIAL;
+                default -> RepairResult.Status.FAILED;
+            };
 
-                int rc = JpdfiumH.jpdfium_pdfio_try_repair(
-                        inputSeg, input.length,
-                        outPtrSeg, outLenSeg, pagesSeg);
-
-                if (rc == ERR_NATIVE) {
-                    return new RepairResult(RepairResult.Status.FAILED, null,
-                            "{\"status\":\"unavailable\",\"message\":\"PDFio not linked\"}");
+            byte[] outputBytes = null;
+            if (status != RepairResult.Status.FAILED) {
+                MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
+                long outLen = outLenSeg.get(JAVA_LONG, 0);
+                if (outLen > 0) {
+                    outputBytes = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
+                    JpdfiumH.jpdfium_free_buffer(outPtr);
                 }
-
-                RepairResult.Status status = switch (rc) {
-                    case REPAIR_CLEAN -> RepairResult.Status.CLEAN;
-                    case REPAIR_FIXED -> RepairResult.Status.FIXED;
-                    case REPAIR_PARTIAL -> RepairResult.Status.PARTIAL;
-                    default -> RepairResult.Status.FAILED;
-                };
-
-                byte[] outputBytes = null;
-                if (status != RepairResult.Status.FAILED) {
-                    MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
-                    long outLen = outLenSeg.get(JAVA_LONG, 0);
-                    if (outLen > 0) {
-                        outputBytes = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                        JpdfiumH.jpdfium_free_buffer(outPtr);
-                    }
-                }
-
-                int pagesRecovered = pagesSeg.get(JAVA_INT, 0);
-                String diag = "{\"source\":\"pdfio\",\"pages_recovered\":" + pagesRecovered + "}";
-                return new RepairResult(status, outputBytes, diag);
             }
-        });
+
+            int pagesRecovered = pagesSeg.get(JAVA_INT, 0);
+            String diag = "{\"source\":\"pdfio\",\"pages_recovered\":" + pagesRecovered + "}";
+            return new RepairResult(status, outputBytes, diag);
+        }
     }
 
     // lcms2 (MIT)
@@ -335,6 +343,7 @@ public final class RepairLib {
      * @return JSON validation result, or null if lcms2 is unavailable
      */
     public static String validateIccProfile(byte[] profileData, int expectedComponents) {
+        // Keep domain-guarded: cmsSetLogErrorHandler is global in jpdfium_lcms.cpp.
         return PdfiumRuntime.execute(() -> {
             if (profileData == null || profileData.length == 0)
                 return null;
@@ -369,6 +378,7 @@ public final class RepairLib {
      * @return profile bytes, or null if lcms2 is unavailable
      */
     public static byte[] generateReplacementIcc(int numComponents) {
+        // Keep domain-guarded: cmsSetLogErrorHandler is global in jpdfium_lcms.cpp.
         return PdfiumRuntime.execute(() -> {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment outPtrSeg = arena.allocate(ADDRESS);
@@ -399,21 +409,19 @@ public final class RepairLib {
      * @return JSON validation result, or null if OpenJPEG is unavailable
      */
     public static String validateJpxStream(byte[] jpxData) {
-        return PdfiumRuntime.execute(() -> {
-            if (jpxData == null || jpxData.length == 0)
-                return null;
+        if (jpxData == null || jpxData.length == 0)
+            return null;
 
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment dataSeg = arena.allocateFrom(JAVA_BYTE, jpxData);
-                MemorySegment jsonPtrSeg = arena.allocate(ADDRESS);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment dataSeg = arena.allocateFrom(JAVA_BYTE, jpxData);
+            MemorySegment jsonPtrSeg = arena.allocate(ADDRESS);
 
-                int rc = JpdfiumH.jpdfium_validate_jpx_stream(
-                        dataSeg, jpxData.length, jsonPtrSeg);
+            int rc = JpdfiumH.jpdfium_validate_jpx_stream(
+                    dataSeg, jpxData.length, jsonPtrSeg);
 
-                MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
-                return readValidationResult(rc, strPtr);
-            }
-        });
+            MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
+            return readValidationResult(rc, strPtr);
+        }
     }
 
     // Rust (lopdf)
@@ -436,20 +444,58 @@ public final class RepairLib {
      *         success
      */
     public static RepairResult rustRepair(byte[] input) {
-        return PdfiumRuntime.execute(() -> {
-            if (input == null || input.length == 0) {
-                return new RepairResult(RepairResult.Status.FAILED, null,
-                        "{\"error\":\"empty input\"}");
-            }
-
-            byte[] repaired = RustBridgeBindings.rustRepairLopdf(input);
-            if (repaired != null && repaired.length > 0) {
-                String diag = "{\"source\":\"rust-lopdf\",\"status\":\"fixed\"}";
-                return new RepairResult(RepairResult.Status.FIXED, repaired, diag);
-            }
+        if (input == null || input.length == 0) {
             return new RepairResult(RepairResult.Status.FAILED, null,
-                    "{\"source\":\"rust-lopdf\",\"status\":\"failed\"}");
-        });
+                    "{\"error\":\"empty input\"}");
+        }
+
+        byte[] repaired = rustRepairBytes(input);
+        if (repaired != null && repaired.length > 0) {
+            String diag = "{\"source\":\"rust-lopdf\",\"status\":\"fixed\"}";
+            return new RepairResult(RepairResult.Status.FIXED, repaired, diag);
+        }
+        return new RepairResult(RepairResult.Status.FAILED, null,
+                "{\"source\":\"rust-lopdf\",\"status\":\"failed\"}");
+    }
+
+    private static byte[] rustRepairBytes(byte[] input) {
+        if (RUST_REPAIR_LOPDF == null) {
+            return null;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, input);
+            MemorySegment outPtrSeg = arena.allocate(ADDRESS);
+            MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
+            int rc = (int) RUST_REPAIR_LOPDF.invokeExact(
+                    inputSeg, (long) input.length, outPtrSeg, outLenSeg);
+            if (rc <= 0) {
+                return null;
+            }
+            MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
+            long outLen = outLenSeg.get(JAVA_LONG, 0);
+            if (outPtr == null || outPtr.equals(MemorySegment.NULL) || outLen <= 0) {
+                return null;
+            }
+            try {
+                return outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
+            } finally {
+                freeRustBuffer(outPtr);
+            }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return null;
+        }
+    }
+
+    private static void freeRustBuffer(MemorySegment ptr) {
+        if (RUST_FREE == null) {
+            return;
+        }
+        try {
+            RUST_FREE.invokeExact(ptr);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+        }
     }
 
     /**
@@ -459,34 +505,32 @@ public final class RepairLib {
      * @return raw pixel bytes (interleaved RGB/Gray/CMYK), or null on failure
      */
     public static byte[] jpxToRaw(byte[] jpxData) {
-        return PdfiumRuntime.execute(() -> {
-            if (jpxData == null || jpxData.length == 0)
+        if (jpxData == null || jpxData.length == 0)
+            return null;
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment dataSeg = arena.allocateFrom(JAVA_BYTE, jpxData);
+            MemorySegment outPtrSeg = arena.allocate(ADDRESS);
+            MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
+            MemorySegment wSeg = arena.allocate(JAVA_INT);
+            MemorySegment hSeg = arena.allocate(JAVA_INT);
+            MemorySegment cSeg = arena.allocate(JAVA_INT);
+
+            int rc = JpdfiumH.jpdfium_jpx_to_raw(
+                    dataSeg, jpxData.length,
+                    outPtrSeg, outLenSeg, wSeg, hSeg, cSeg);
+
+            if (rc != 0)
                 return null;
 
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment dataSeg = arena.allocateFrom(JAVA_BYTE, jpxData);
-                MemorySegment outPtrSeg = arena.allocate(ADDRESS);
-                MemorySegment outLenSeg = arena.allocate(JAVA_LONG);
-                MemorySegment wSeg = arena.allocate(JAVA_INT);
-                MemorySegment hSeg = arena.allocate(JAVA_INT);
-                MemorySegment cSeg = arena.allocate(JAVA_INT);
+            MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
+            long outLen = outLenSeg.get(JAVA_LONG, 0);
+            if (outLen <= 0)
+                return null;
 
-                int rc = JpdfiumH.jpdfium_jpx_to_raw(
-                        dataSeg, jpxData.length,
-                        outPtrSeg, outLenSeg, wSeg, hSeg, cSeg);
-
-                if (rc != 0)
-                    return null;
-
-                MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
-                long outLen = outLenSeg.get(JAVA_LONG, 0);
-                if (outLen <= 0)
-                    return null;
-
-                byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(outPtr);
-                return result;
-            }
-        });
+            byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
+            JpdfiumH.jpdfium_free_buffer(outPtr);
+            return result;
+        }
     }
 }

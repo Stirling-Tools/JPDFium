@@ -39,9 +39,28 @@ class PatternEngineTest {
 
     @Test
     void luhnHandlesFormattedNumbers() {
-        // Numbers with dashes and spaces
+        // Numbers with dashes, spaces, tabs, newlines, and mixed separators
         assertTrue(PatternEngine.validateCreditCard("4111-1111-1111-1111"));
         assertTrue(PatternEngine.validateCreditCard("4111 1111 1111 1111"));
+        assertTrue(PatternEngine.validateCreditCard("4111\t1111\t1111\t1111"));
+        assertTrue(PatternEngine.validateCreditCard("4111\n1111\n1111\n1111"));
+        assertTrue(PatternEngine.validateCreditCard("4111\r\n1111\t1111-1111"));
+        assertTrue(PatternEngine.validateCreditCard("4111\f1111\u000b1111\f1111"));
+    }
+
+    @Test
+    void luhnRejectsNullEmptyAndInvalidCharacters() {
+        assertFalse(PatternEngine.validateCreditCard(null));
+        assertFalse(PatternEngine.validateCreditCard(""));
+        assertFalse(PatternEngine.validateCreditCard("4111a11111111111"));
+    }
+
+    @Test
+    void luhnEnforces13To19DigitBounds() {
+        assertFalse(PatternEngine.validateCreditCard("000000000000"));  // 12 digits, Luhn-valid
+        assertTrue(PatternEngine.validateCreditCard("4000000000000000006"));  // 19 digits
+        assertFalse(PatternEngine.validateCreditCard("00000000000000000000"));  // 20 digits, Luhn-valid
+        assertTrue(PatternEngine.validateCreditCard("4111\u00a01111\u00a01111\u00a01111"));  // NBSP
     }
 
     @Test
@@ -125,5 +144,26 @@ class PatternEngineTest {
         assertEquals(0, matches.get(0).start());
         assertEquals(0, matches.get(0).end());
         assertEquals("x", matches.get(0).text());
+    }
+
+    @Test
+    void parseMatchesJsonDecodesEscapedSeparators() {
+        List<PatternEngine.Match> matches = PatternEngine.parseMatchesJson(
+                "[{\"start\":0,\"end\":19,\"match\":\"4111\\t1111\\n1111\\r1111\"}]",
+                PiiCategory.CREDIT_CARD);
+        assertEquals(1, matches.size());
+        assertEquals("4111\t1111\n1111\r1111", matches.get(0).text());
+        assertTrue(PatternEngine.validateCreditCard(matches.get(0).text()));
+    }
+
+    @Test
+    void findAllDecodesTabSeparatedCreditCard() {
+        try (PatternEngine engine = PatternEngine.create(
+                Map.of(PiiCategory.CREDIT_CARD, "\\d{4}(?:[\\s-]\\d{4}){3}"))) {
+            List<PatternEngine.Match> matches = engine.findAll("card 4111\t1111\t1111\t1111 ok");
+            assertEquals(1, matches.size());
+            assertEquals("4111\t1111\t1111\t1111", matches.get(0).text());
+            assertEquals(PiiCategory.CREDIT_CARD, matches.get(0).category());
+        }
     }
 }
