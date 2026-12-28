@@ -380,11 +380,14 @@ public final class PdfiumRuntime {
         return MethodHandles.dropArguments(releaseThenReturn, 0, Throwable.class);      // (Throwable,R)R
     }
 
+    /** Prefix used by {@link #ensureRunningInside()} when refusing new work. */
+    public static final String ADMISSION_REFUSAL_PREFIX = "PDFium runtime is ";
+
     /** Refuse new work once quiescing or stopped. Called with the domain held. */
     private static void ensureRunningInside() {
         if (STATE.get() != State.RUNNING) {
             throw new JPDFiumException(
-                    "PDFium runtime is " + STATE.get() + " - no new operations accepted");
+                    ADMISSION_REFUSAL_PREFIX + STATE.get() + " - no new operations accepted");
         }
     }
 

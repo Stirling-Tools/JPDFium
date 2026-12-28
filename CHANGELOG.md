@@ -178,6 +178,14 @@ publishing workflows, not library releases, so they are not listed here.
   native-to-heap pixel copy outside `PdfiumRuntime.DOMAIN` without retaining
   off-heap scratch memory.
 
+- Non-PDFium calls in `RepairLib` (except lcms2 ICC methods),
+  `JpdfiumLib.svgToNative`, `FontLib.shapeText`, and `FontLib.subset` now run
+  without holding `PdfiumRuntime`'s process-wide PDFium lock.
+  `RepairLib.repair(byte[], int, boolean)` lets `PdfRepair` skip the extra
+  `inspect` parse when `writeDiagnostics` is false, and
+  `PatternEngine.validateCreditCard` now runs Luhn validation in Java instead
+  of crossing FFM under the domain lock.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,
