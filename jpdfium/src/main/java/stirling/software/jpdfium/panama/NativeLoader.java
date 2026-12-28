@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.tukaani.xz.XZInputStream;
 
 @SuppressWarnings("StaticAssignmentOfThrowable") // loadError caches the first failure for every caller
@@ -50,8 +51,41 @@ public final class NativeLoader {
     private static boolean verifyingBridgeAbi;
     private static volatile Throwable loadError = null; // cached first failure, rethrown to every caller
     private static volatile Boolean muslLibc = null;
+    private static final AtomicBoolean TEMP_SWEEP_SCHEDULED = new AtomicBoolean(false);
 
     private NativeLoader() {}
+
+    /**
+     * Schedules the best-effort temp-dir sweep on a daemon thread after natives
+     * are loaded, keeping directory walking off the cold-start critical path.
+     * At most one sweep runs per JVM lifetime.
+     */
+    static Thread scheduleTempDirSweep(Path exclude) {
+        if ("false".equalsIgnoreCase(System.getProperty(NativeCache.SWEEP_PROPERTY))) {
+            return null;
+        }
+        if (!TEMP_SWEEP_SCHEDULED.compareAndSet(false, true)) {
+            return null;
+        }
+        Path tmpDir = Path.of(System.getProperty("java.io.tmpdir"));
+        Path excludeDir = exclude != null ? exclude : NativeCache.resolveCacheRoot();
+        Thread sweep = new Thread(() -> {
+            try {
+                NativeCache.sweepTempDirs(
+                        tmpDir, NativeCache.SWEEP_MIN_AGE_MILLIS, excludeDir);
+            } catch (Exception _) {
+                // Best-effort cleanup must never fail startup or print noise.
+            }
+        }, "jpdfium-temp-sweep");
+        sweep.setDaemon(true);
+        sweep.start();
+        return sweep;
+    }
+
+    /** Test-only reset for the once-per-JVM temp sweep guard. */
+    static void resetTempSweepForTests() {
+        TEMP_SWEEP_SCHEDULED.set(false);
+    }
 
     public static synchronized void ensureLoaded() {
         if (loaded) return;
@@ -70,6 +104,7 @@ public final class NativeLoader {
                 System.loadLibrary("jpdfium");
                 verifyBridgeAbi();
                 loaded = true;
+                scheduleTempDirSweep(NativeCache.resolveCacheRoot());
             } catch (UnsatisfiedLinkError e) {
                 loadError = classpathMiss;
                 // Carry both earlier failures: classpathMiss holds the suppressed
@@ -259,13 +294,11 @@ public final class NativeLoader {
                 throw new NativeLoadException("incomplete native checksum manifest for " + platform);
             }
         }
-        if (!"false".equalsIgnoreCase(System.getProperty(NativeCache.SWEEP_PROPERTY))) {
-            NativeCache.sweepTempDirs(Path.of(System.getProperty("java.io.tmpdir")),
-                    NativeCache.SWEEP_MIN_AGE_MILLIS, NativeCache.resolveCacheRoot());
-        }
         try {
-            return NativeCache.prepareSolidBundle(
+            Path prepared = NativeCache.prepareSolidBundle(
                     platform, libs, checksums, sizeLines, bundleOpener::open, XZ_MEMORY_LIMIT_KB);
+            scheduleTempDirSweep(NativeCache.resolveCacheRoot());
+            return prepared;
         } catch (NativeCache.IntegrityException e) {
             throw new NativeLoadException("native bundle integrity check failed for " + platform, e);
         }
@@ -344,11 +377,6 @@ public final class NativeLoader {
                 // wholly substituted artifact whose hashes were replaced too.)
                 failClosedOnMissingChecksums(platform);
             }
-            if (!"false".equalsIgnoreCase(System.getProperty(NativeCache.SWEEP_PROPERTY))) {
-                NativeCache.sweepTempDirs(Path.of(System.getProperty("java.io.tmpdir")),
-                        NativeCache.SWEEP_MIN_AGE_MILLIS, NativeCache.resolveCacheRoot());
-            }
-
             // The verified per-user cache avoids the Windows per-JVM temp leak.
             Path tmpDir = null;
             final boolean singleOrigin = requireSupplemental;
@@ -409,6 +437,7 @@ public final class NativeLoader {
             System.load(bridge.toAbsolutePath().toString());
             verifyBridgeAbi();
             loadedDirectory = tmpDir.toAbsolutePath();
+            scheduleTempDirSweep(NativeCache.resolveCacheRoot());
         } catch (IOException e) {
             throw new NativeLoadException("Failed to extract native library", e);
         }
@@ -444,6 +473,7 @@ public final class NativeLoader {
             loadedDirectory = bridge.toAbsolutePath().getParent();
             loaded = true;
             verifyBridgeAbi();
+            scheduleTempDirSweep(NativeCache.resolveCacheRoot());
         } catch (Throwable t) {
             loaded = false;
             loadError = t;
