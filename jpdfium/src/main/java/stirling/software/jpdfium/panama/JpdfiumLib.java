@@ -16,12 +16,14 @@ import stirling.software.jpdfium.model.RenderResult;
 import stirling.software.jpdfium.model.SaveOptions;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
@@ -577,6 +579,15 @@ public final class JpdfiumLib {
     /** Bounded chunk used when spooling a staged save file to a channel. */
     static final int SAVE_TRANSFER_BYTES = 256 * 1024;
 
+    /** Reusable heap copy chunk for the in-memory OutputStream save path. */
+    private static final int STREAM_COPY_BYTES = 64 * 1024;
+
+    /** Default upper bound for zero-temp-file in-memory streaming saves. */
+    public static final long DEFAULT_STREAM_IN_MEMORY_MAX_BYTES = 16L * 1024 * 1024;
+
+    /** Unknown-size documents are only streamed in memory when they have few pages. */
+    private static final int STREAM_IN_MEMORY_MAX_UNKNOWN_PAGES = 64;
+
     /**
      * Low-level guarded save to an exact filesystem path (no staging, no
      * move). Prefers the streaming native entry point when the loaded bridge
@@ -716,14 +727,15 @@ public final class JpdfiumLib {
     /**
      * Streams saved document bytes to a channel with bounded memory.
      *
-     * <p>Two stages: (1) PDFium serializes via {@code FPDF_FILEWRITE} to an
-     * owned native temp file inside the execution domain; (2) the domain is
-     * released and the temp file is transferred in {@code 256 KiB} chunks, so
-     * a slow, throwing, or partially-writing channel never stalls unrelated
-     * PDFium work and neither a document-sized native buffer nor a Java
-     * {@code byte[]} is ever materialized. The temp file is deleted on success
-     * and on every failure path; the caller's channel exception (if any) is
-     * preserved.
+     * <p>For unmodified documents within {@code jpdfium.save.streamInMemoryMaxBytes}
+     * (default 16 MiB; {@code 0} disables) when no output cap or {@code verifyReopen}
+     * is active, PDFium serializes to a native buffer under the save lock and
+     * execution domain, releases both immediately, and copies bounded {@code 256 KiB}
+     * slices to the channel without materializing a Java {@code byte[]}. Otherwise,
+     * PDFium spools to an owned temp file (enforcing any output cap during native
+     * serialization) and transfers {@code 256 KiB} chunks after releasing the domain.
+     * Temp files and native buffers are released on success and on every failure path;
+     * the caller's channel exception (if any) is preserved.
      */
     public static void docSaveTo(long doc, WritableByteChannel channel) throws IOException {
         docSaveTo(doc, channel, SaveOptions.fast());
@@ -731,8 +743,57 @@ public final class JpdfiumLib {
 
     public static void docSaveTo(long doc, WritableByteChannel channel, SaveOptions options)
             throws IOException {
+        docSaveTo(doc, channel, options, -1L);
+    }
+
+    /**
+     * Streams a saved document to a channel. Normal-sized documents use the
+     * zero-temp-file in-memory path: PDFium produces a native buffer under the
+     * save lock and execution domain, both are released immediately, and only
+     * then is the buffer copied to the channel in bounded slices. Anything not
+     * eligible (large/unknown-size documents, {@code verifyReopen}, disabled
+     * fast path) keeps the bounded temp-file spool.
+     *
+     * @param doc                  document handle
+     * @param channel              target channel
+     * @param options              output policy; null uses {@link SaveOptions#fast()}
+     * @param estimatedSourceBytes known source size, or negative when unknown
+     * @throws IOException if the channel fails or closes early
+     */
+    public static void docSaveTo(long doc, WritableByteChannel channel, SaveOptions options,
+                                 long estimatedSourceBytes) throws IOException {
         if (channel == null) throw new IllegalArgumentException("channel must not be null");
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        if (canStreamSaveInMemory(doc, opts, estimatedSourceBytes)) {
+            NativeSaveBuffer saved = saveToNativeBuffer(doc, opts);
+            try {
+                MemorySegment segment = saved.ptr().reinterpret(saved.length());
+                int zeroSpins = 0;
+                long offset = 0;
+                while (offset < saved.length()) {
+                    int chunk = (int) Math.min(SAVE_TRANSFER_BYTES, saved.length() - offset);
+                    ByteBuffer buf = segment.asSlice(offset, chunk).asByteBuffer();
+                    while (buf.hasRemaining()) {
+                        int w = channel.write(buf);
+                        if (w == 0) {
+                            ++zeroSpins;
+                            if (zeroSpins > 10_000) {
+                                throw new IOException("channel is not making progress");
+                            }
+                        } else if (w > 0) {
+                            zeroSpins = 0;
+                        }
+                    }
+                    offset += chunk;
+                }
+                if (!channel.isOpen()) {
+                    throw new IOException("channel closed during save");
+                }
+            } finally {
+                freeNativeSaveBuffer(saved);
+            }
+            return;
+        }
         Path tmp = docSaveToTempFile(doc, opts);
         try (FileChannel in = FileChannel.open(tmp, StandardOpenOption.READ)) {
             ByteBuffer buf = ByteBuffer.allocate(SAVE_TRANSFER_BYTES);
@@ -760,6 +821,114 @@ public final class JpdfiumLib {
             }
         } finally {
             OutputTransaction.deleteQuietly(tmp);
+        }
+    }
+
+    /**
+     * Streams a saved document to an {@link OutputStream}. See
+     * {@link #docSaveTo(long, WritableByteChannel, SaveOptions, long)} for the
+     * in-memory fast path; when ineligible it delegates to the bounded
+     * temp-file spool through a channel adapter.
+     */
+    public static void docSaveTo(long doc, OutputStream out, SaveOptions options,
+                                 long estimatedSourceBytes) throws IOException {
+        if (out == null) throw new IllegalArgumentException("out must not be null");
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        if (!canStreamSaveInMemory(doc, opts, estimatedSourceBytes)) {
+            docSaveTo(doc, Channels.newChannel(out), opts, estimatedSourceBytes);
+            return;
+        }
+        NativeSaveBuffer saved = saveToNativeBuffer(doc, opts);
+        try {
+            MemorySegment segment = saved.ptr().reinterpret(saved.length());
+            byte[] buf = new byte[STREAM_COPY_BYTES];
+            long offset = 0;
+            while (offset < saved.length()) {
+                int chunk = (int) Math.min(buf.length, saved.length() - offset);
+                MemorySegment.copy(segment, JAVA_BYTE, offset, buf, 0, chunk);
+                out.write(buf, 0, chunk);
+                offset += chunk;
+            }
+        } finally {
+            freeNativeSaveBuffer(saved);
+        }
+    }
+
+    /** In-memory save threshold ({@code jpdfium.save.streamInMemoryMaxBytes}, 0 disables). */
+    public static long streamInMemoryMaxBytes() {
+        long v = Long.getLong("jpdfium.save.streamInMemoryMaxBytes",
+                DEFAULT_STREAM_IN_MEMORY_MAX_BYTES);
+        if (v < 0) {
+            throw new IllegalStateException(
+                    "invalid jpdfium.save.streamInMemoryMaxBytes=" + v
+                            + " (use 0 to disable in-memory streaming)");
+        }
+        return v;
+    }
+
+    private static boolean canStreamSaveInMemory(long doc, SaveOptions opts,
+                                                 long estimatedSourceBytes) {
+        long limit = streamInMemoryMaxBytes();
+        if (limit <= 0) return false;
+        if (opts.verifyReopen()) return false;
+        // When an explicit or global output cap is active, spool through
+        // jpdfium_doc_save_to_file so the cap is enforced during native
+        // serialization rather than after allocating a full native buffer.
+        if (opts.maxOutputBytes() > 0 || maxSaveResultBytes() > 0) return false;
+        if (estimatedSourceBytes >= 0) {
+            return estimatedSourceBytes <= limit;
+        }
+        // Unknown or modified source size: allow only small page counts,
+        // otherwise spool safely.
+        return docPageCount(doc) <= STREAM_IN_MEMORY_MAX_UNKNOWN_PAGES;
+    }
+
+    private record NativeSaveBuffer(MemorySegment ptr, long length) {}
+
+    private static NativeSaveBuffer saveToNativeBuffer(long doc, SaveOptions opts) {
+        Lock saveLock = QpdfLib.acquireSaveReadLock();
+        try {
+            return PdfiumRuntime.execute(() -> {
+                check(JpdfiumH.jpdfium_doc_save_bytes(doc, ADDR_SCRATCH, LONG_SCRATCH), "docSaveTo");
+                MemorySegment nativePtr = ADDR_SCRATCH.get(ADDRESS, 0);
+                long byteLen = -1;
+                boolean accounted = false;
+                boolean handedOff = false;
+                try {
+                    byteLen = checkNativeBuffer(nativePtr, LONG_SCRATCH.get(JAVA_LONG, 0),
+                            "docSaveTo", false);
+                    if (byteLen <= 0) {
+                        throw new JPDFiumException("save produced empty output");
+                    }
+                    long cap = opts.maxOutputBytes();
+                    if (cap <= 0) cap = maxSaveResultBytes();
+                    if (cap > 0 && byteLen > cap) {
+                        throw new JPDFiumException("save output " + byteLen
+                                + " bytes exceeds limit " + cap, ERR_TOO_LARGE);
+                    }
+                    BridgeAlloc.alloc(BridgeAlloc.Tag.SAVE_OUTPUT, byteLen);
+                    accounted = true;
+                    handedOff = true;
+                    return new NativeSaveBuffer(nativePtr, byteLen);
+                } finally {
+                    if (!handedOff) {
+                        if (accounted) {
+                            BridgeAlloc.freed(BridgeAlloc.Tag.SAVE_OUTPUT, byteLen);
+                        }
+                        JpdfiumH.jpdfium_free_buffer(nativePtr);
+                    }
+                }
+            });
+        } finally {
+            QpdfLib.releaseSaveLock(saveLock);
+        }
+    }
+
+    private static void freeNativeSaveBuffer(NativeSaveBuffer saved) {
+        try {
+            JpdfiumH.jpdfium_free_buffer(saved.ptr());
+        } finally {
+            BridgeAlloc.freed(BridgeAlloc.Tag.SAVE_OUTPUT, saved.length());
         }
     }
 

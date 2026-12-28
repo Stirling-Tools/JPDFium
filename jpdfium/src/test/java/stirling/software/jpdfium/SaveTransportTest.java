@@ -8,19 +8,23 @@ import org.junit.jupiter.api.condition.OS;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.panama.BridgeAlloc;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.OutputTransaction;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.nio.channels.Channels;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Set;
@@ -153,6 +157,157 @@ class SaveTransportTest {
         Set<String> leaked = stagingNames(tmpdir);
         leaked.removeAll(before);
         assertTrue(leaked.isEmpty(), "failed channel save left staging files: " + leaked);
+    }
+
+    @Test
+    @Timeout(60)
+    void inMemoryStreamingPathsCreateNoTempFiles() throws Exception {
+        Path tmpdir = Path.of(System.getProperty("java.io.tmpdir"));
+        String previous = System.getProperty("jpdfium.save.streamInMemoryMaxBytes");
+        System.setProperty("jpdfium.save.streamInMemoryMaxBytes",
+                String.valueOf(16L * 1024 * 1024));
+        try {
+            Set<String> before = stagingNames(tmpdir);
+            Set<String> observedDuringWrite = new HashSet<>();
+            long liveBefore = BridgeAlloc.liveBytes(BridgeAlloc.Tag.SAVE_OUTPUT);
+            ByteArrayOutputStream viaStream = new ByteArrayOutputStream();
+            OutputStream recordingOut = new OutputStream() {
+                private void observe() throws IOException {
+                    observedDuringWrite.addAll(stagingNames(tmpdir));
+                }
+
+                @Override
+                public void write(int b) throws IOException {
+                    observe();
+                    viaStream.write(b);
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    observe();
+                    viaStream.write(b, off, len);
+                }
+            };
+            ByteArrayOutputStream viaChannelBytes = new ByteArrayOutputStream();
+            WritableByteChannel recordingChannel = new WritableByteChannel() {
+                private boolean open = true;
+
+                @Override
+                public int write(ByteBuffer src) throws IOException {
+                    observedDuringWrite.addAll(stagingNames(tmpdir));
+                    int n = Math.min(8192, src.remaining());
+                    byte[] chunk = new byte[n];
+                    src.get(chunk);
+                    viaChannelBytes.write(chunk);
+                    return n;
+                }
+
+                @Override
+                public boolean isOpen() {
+                    return open;
+                }
+
+                @Override
+                public void close() {
+                    open = false;
+                }
+            };
+            try (PdfDocument doc = PdfDocument.open(pdfBytes())) {
+                doc.saveTo(recordingOut);
+                doc.saveTo(recordingChannel);
+            } finally {
+                recordingChannel.close();
+            }
+            assertTrue(viaStream.toByteArray().length > 0);
+            assertTrue(viaChannelBytes.toByteArray().length > 0);
+            assertEquals(liveBefore, BridgeAlloc.liveBytes(BridgeAlloc.Tag.SAVE_OUTPUT),
+                    "in-memory streaming must not leak SAVE_OUTPUT accounting");
+            observedDuringWrite.removeAll(before);
+            assertTrue(observedDuringWrite.isEmpty(),
+                    "in-memory streaming must not create jpdfium-save temp files: "
+                            + observedDuringWrite);
+            Set<String> leaked = stagingNames(tmpdir);
+            leaked.removeAll(before);
+            assertTrue(leaked.isEmpty(),
+                    "in-memory streaming left jpdfium-save temp files: " + leaked);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");
+            } else {
+                System.setProperty("jpdfium.save.streamInMemoryMaxBytes", previous);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void inMemoryStreamingHonorsCapAndCleansUpOnThrow() throws Exception {
+        Path tmpdir = Path.of(System.getProperty("java.io.tmpdir"));
+        String previous = System.getProperty("jpdfium.save.streamInMemoryMaxBytes");
+        System.setProperty("jpdfium.save.streamInMemoryMaxBytes",
+                String.valueOf(16L * 1024 * 1024));
+        try {
+            Set<String> before = stagingNames(tmpdir);
+            long liveBefore = BridgeAlloc.liveBytes(BridgeAlloc.Tag.SAVE_OUTPUT);
+            try (PdfDocument doc = PdfDocument.open(pdfBytes());
+                 OutputStream failingOut = new OutputStream() {
+                     @Override
+                     public void write(int b) throws IOException {
+                         throw new IOException("boom");
+                     }
+
+                     @Override
+                     public void write(byte[] b, int off, int len) throws IOException {
+                         throw new IOException("boom");
+                     }
+                 }) {
+                JPDFiumException streamCapEx = assertThrows(JPDFiumException.class,
+                        () -> doc.saveTo(new ByteArrayOutputStream(),
+                                SaveOptions.maxOutputBytes(10)));
+                assertEquals(JpdfiumLib.ERR_TOO_LARGE, streamCapEx.nativeCode());
+                try (WritableByteChannel channel =
+                             Channels.newChannel(new ByteArrayOutputStream())) {
+                    JPDFiumException channelCapEx = assertThrows(JPDFiumException.class,
+                            () -> doc.saveTo(channel, SaveOptions.maxOutputBytes(10)));
+                    assertEquals(JpdfiumLib.ERR_TOO_LARGE, channelCapEx.nativeCode());
+                }
+                assertThrows(IOException.class, () -> doc.saveTo(failingOut));
+            }
+            String prevMaxSave = System.getProperty("jpdfium.maxSaveResultBytes");
+            try {
+                byte[] source = pdfBytes();
+                System.setProperty("jpdfium.maxSaveResultBytes", "10");
+                long explicitCap = Math.max(source.length * 4L, 1024L * 1024L);
+                try (PdfDocument doc = PdfDocument.open(source)) {
+                    ByteArrayOutputStream viaStream = new ByteArrayOutputStream();
+                    doc.saveTo(viaStream, SaveOptions.maxOutputBytes(explicitCap));
+                    assertTrue(viaStream.size() > 10);
+                    ByteArrayOutputStream viaChannelBytes = new ByteArrayOutputStream();
+                    try (WritableByteChannel channel = Channels.newChannel(viaChannelBytes)) {
+                        doc.saveTo(channel, SaveOptions.maxOutputBytes(explicitCap));
+                    }
+                    assertTrue(viaChannelBytes.size() > 10);
+                }
+            } finally {
+                if (prevMaxSave == null) {
+                    System.clearProperty("jpdfium.maxSaveResultBytes");
+                } else {
+                    System.setProperty("jpdfium.maxSaveResultBytes", prevMaxSave);
+                }
+            }
+            assertEquals(liveBefore, BridgeAlloc.liveBytes(BridgeAlloc.Tag.SAVE_OUTPUT),
+                    "failed in-memory streaming must release SAVE_OUTPUT accounting");
+            Set<String> leaked = stagingNames(tmpdir);
+            leaked.removeAll(before);
+            assertTrue(leaked.isEmpty(),
+                    "failed in-memory streaming left staging files: " + leaked);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");
+            } else {
+                System.setProperty("jpdfium.save.streamInMemoryMaxBytes", previous);
+            }
+        }
     }
 
     private static Set<String> stagingNames(Path tmpdir) throws IOException {

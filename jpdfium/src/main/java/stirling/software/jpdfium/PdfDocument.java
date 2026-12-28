@@ -51,7 +51,6 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
-import java.nio.channels.Channels;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -1222,11 +1221,14 @@ public final class PdfDocument implements AutoCloseable {
     /**
      * Save the document to a {@link WritableByteChannel} with bounded memory.
      *
-     * <p>PDFium first spools to an owned temp file (guard held only for the
-     * file write), then the temp file is transferred in bounded chunks with
-     * the guard released, so a slow channel never stalls unrelated PDFium
-     * work. Neither a document-sized native buffer nor a Java {@code byte[]}
-     * is ever materialized.
+     * <p>Documents estimated within {@code jpdfium.save.streamInMemoryMaxBytes}
+     * (default 16 MiB; {@code 0} disables) without {@code verifyReopen} are
+     * serialized into a native buffer while the PDFium guard is held, then
+     * streamed to the channel in bounded 256 KiB slices after releasing the
+     * guard so a slow channel never stalls unrelated PDFium work. Larger
+     * documents or saves with {@code verifyReopen} fall back to spooling
+     * through an owned temp file. No full-document Java {@code byte[]} is
+     * materialized in either mode.
      *
      * @param channel target output channel
      * @throws IOException if an I/O error occurs
@@ -1255,12 +1257,14 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void saveTo(WritableByteChannel channel, SaveOptions options) throws IOException {
         ensureOpen();
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options,
+                estimatedSourceBytes());
     }
 
     /**
-     * Save the document to an {@link OutputStream} (delegates to the bounded
-     * channel-spool path).
+     * Save the document to an {@link OutputStream} (streams via the bounded
+     * native-buffer fast path when within {@code jpdfium.save.streamInMemoryMaxBytes},
+     * otherwise spools through a temp file).
      *
      * @param out target output stream
      * @throws IOException if an I/O error occurs
@@ -1290,8 +1294,24 @@ public final class PdfDocument implements AutoCloseable {
     public void saveTo(OutputStream out, SaveOptions options) throws IOException {
         ensureOpen();
         if (out == null) throw new IllegalArgumentException("out must not be null");
-        WritableByteChannel channel = Channels.newChannel(out);
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        JpdfiumLib.docSaveTo(handle, out, options == null ? SaveOptions.fast() : options,
+                estimatedSourceBytes());
+    }
+
+    /** Known source size for unmodified documents (fast path), or -1 when unknown/modified. */
+    private long estimatedSourceBytes() {
+        if (contentModified) return -1L;
+        byte[] bytes = sourceBytes;
+        if (bytes != null) return bytes.length;
+        Path path = sourcePath;
+        if (path != null) {
+            try {
+                return Files.size(path);
+            } catch (IOException ignored) {
+                return -1L;
+            }
+        }
+        return -1L;
     }
 
     /**
