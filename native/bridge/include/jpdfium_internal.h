@@ -169,9 +169,51 @@ struct RedactArea {
     std::vector<FS_QUADPOINTSF> quads;
 };
 
+// Buffered pread() reader backing FPDF_LoadCustomDocument on POSIX. The owning
+// DocCore keeps it alive until after FPDF_CloseDocument; its destructor closes
+// the file descriptor. Four 64 KiB LRU slots cut PDFium's repeated
+// fstat/lseek/read bursts down to one pread per cached block.
+class BufferedPreadReader {
+   public:
+    static constexpr size_t kBlockSize = 65536;
+    static constexpr size_t kSlotCount = 4;
+    static constexpr uint64_t kNoBlock = ~uint64_t{0};
+
+    BufferedPreadReader(int fd, uint64_t fileLen) noexcept;
+    ~BufferedPreadReader();
+    BufferedPreadReader(const BufferedPreadReader&) = delete;
+    BufferedPreadReader& operator=(const BufferedPreadReader&) = delete;
+
+    FPDF_FILEACCESS* fileAccess() noexcept {
+        return &access_;
+    }
+    static int GetBlock(void* param, unsigned long position, unsigned char* pBuf,
+                        unsigned long size) noexcept;
+
+   private:
+    bool readAt(uint64_t pos, void* dst, size_t size) noexcept;
+    bool fillSlot(size_t slot, uint64_t alignedPos) noexcept;
+
+    struct BlockSlot {
+        uint64_t blockPos = kNoBlock;
+        uint64_t lastUse = 0;
+        size_t validBytes = 0;
+    };
+
+    int fd_ = -1;
+    uint64_t fileLen_ = 0;
+    FPDF_FILEACCESS access_{};
+    BlockSlot slots_[kSlotCount]{};
+    unsigned char data_[kSlotCount][kBlockSize]{};
+    uint64_t tick_ = 0;
+};
+
 // Shared document state.
 struct DocCore {
     FPDF_DOCUMENT doc = nullptr;
+    // Must be destroyed only after FPDF_CloseDocument: the shared_ptr deleter in
+    // makeDocCore closes doc before delete calls this destructor.
+    std::unique_ptr<BufferedPreadReader> preadReader{};
     bool contentRedacted = false;
     bool formContentRedacted = false;
     bool sanitizeOnSave = false;
@@ -291,27 +333,32 @@ struct DocCore {
 };
 
 inline std::shared_ptr<DocCore> makeDocCore(FPDF_DOCUMENT doc, uint8_t* buf = nullptr,
-                                            int64_t blen = 0, const char* sourcePath = nullptr) {
+                                            int64_t blen = 0, const char* sourcePath = nullptr,
+                                            std::unique_ptr<BufferedPreadReader> reader = nullptr) {
     // Own the document and buffer until DocCore takes them: `new DocCore()` and
     // the shared_ptr construction below can both throw, and the caller has no
     // handle to clean up with at that point.
     struct PendingDoc {
         FPDF_DOCUMENT doc;
         uint8_t* buf;
-        PendingDoc(FPDF_DOCUMENT d, uint8_t* b) : doc(d), buf(b) {}
+        std::unique_ptr<BufferedPreadReader> reader;
+        PendingDoc(FPDF_DOCUMENT d, uint8_t* b, std::unique_ptr<BufferedPreadReader> r)
+            : doc(d), buf(b), reader(std::move(r)) {}
         PendingDoc(const PendingDoc&) = delete;
         PendingDoc& operator=(const PendingDoc&) = delete;
         ~PendingDoc() {
             if (doc) FPDF_CloseDocument(doc);
+            reader.reset();
             free(buf);
         }
-    } pending{doc, buf};
+    } pending{doc, buf, std::move(reader)};
 
     auto* core = new DocCore();
     core->doc = pending.doc;
     core->buf = pending.buf;
     core->blen = blen;
     if (sourcePath) core->sourcePath = sourcePath;
+    core->preadReader = std::move(pending.reader);
     pending.doc = nullptr;
     pending.buf = nullptr;
     return std::shared_ptr<DocCore>(core, [](DocCore* c) {

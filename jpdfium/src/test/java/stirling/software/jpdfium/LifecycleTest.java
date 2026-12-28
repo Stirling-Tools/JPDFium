@@ -1,6 +1,7 @@
 package stirling.software.jpdfium;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.ImageFormat;
 import stirling.software.jpdfium.model.Rect;
@@ -17,12 +18,14 @@ import stirling.software.jpdfium.redact.pii.XmpRedactor;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.channels.WritableByteChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -519,6 +522,34 @@ class LifecycleTest {
                 throw new AssertionError("save failed", saverFailure.get());
             }
             assertTrue(writes.get() > 0);
+        }
+    }
+
+    @Test
+    void bufferedFileOpenHandlesMultiBlockReadsAndReopen(@TempDir Path dir) throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "requires real native PDFium bridge");
+        byte[] large;
+        try (InputStream in =
+                LifecycleTest.class.getResourceAsStream("/pdfs/general/mozilla_tracemonkey.pdf")) {
+            assertNotNull(in, "mozilla_tracemonkey.pdf fixture missing");
+            large = in.readAllBytes();
+        }
+        Path file = dir.resolve("multi-block.pdf");
+        Files.write(file, large);
+        assertTrue(Files.size(file) > 256 * 1024, "fixture must exceed 4x64KiB pread cache");
+
+        Path saved = dir.resolve("resaved.pdf");
+        try (PdfDocument doc = PdfDocument.open(file)) {
+            assertTrue(doc.pageCount() >= 10);
+            for (int i : new int[]{0, doc.pageCount() / 2, doc.pageCount() - 1, 0}) {
+                try (PdfPage page = doc.page(i)) {
+                    assertTrue(page.size().width() > 0);
+                }
+            }
+            doc.save(saved);
+        }
+        try (PdfDocument reopened = PdfDocument.open(saved)) {
+            assertTrue(reopened.pageCount() >= 10);
         }
     }
 }
