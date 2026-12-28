@@ -17,8 +17,10 @@ import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.PdfVersion;
 import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.panama.ColorBindings;
 import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 /**
@@ -72,6 +74,7 @@ public final class PdfXConverter {
 
     private static PdfDocument applyMetadataToCopy(PdfDocument doc, PdfXOptions options) {
         prepare(doc, options);
+        applyPageBoxes(doc);
         applyDocumentInfo(doc, options);
         PdfXStandard standard = options.standard();
         byte[] converted = PdfOutputIntent.applyPdfxMetadata(nativePrepare(doc.saveBytes(), options),
@@ -84,10 +87,11 @@ public final class PdfXConverter {
         converted = embedMissingFonts(converted, options);
         try (PdfDocument metadata = PdfDocument.open(converted)) {
             requireSamePageCount(doc.pageCount(), metadata.pageCount());
-            applyPageBoxes(metadata);
+            boolean pageBoxesChanged = applyPageBoxes(metadata);
             requireEmbeddedFonts(metadata, options);
-            byte[] out = PdfVersionConverter.forceVersion(
-                    metadata.saveBytes(), versionFor(standard));
+            byte[] finalPdf = pageBoxesChanged ? metadata.saveBytes() : converted;
+            if (!pageBoxesChanged) enforceSaveResultCap(finalPdf.length);
+            byte[] out = PdfVersionConverter.forceVersion(finalPdf, versionFor(standard));
             return PdfDocument.open(out);
         }
     }
@@ -110,8 +114,9 @@ public final class PdfXConverter {
             try (PdfDocument source = PdfDocument.open(input)) {
                 pages = source.pageCount();
                 prepare(source, options);
+                applyPageBoxes(source);
                 applyDocumentInfo(source, options);
-                source.save(staging);
+                source.saveTo(staging, SaveOptions.ephemeral());
             }
             nativePrepare(staging, options);
             PdfXStandard standard = options.standard();
@@ -125,13 +130,18 @@ public final class PdfXConverter {
                 applyFontData(metadata, options);
             }
             embedMissingFonts(metadata, options);
+            boolean pageBoxesChanged;
             try (PdfDocument document = PdfDocument.open(metadata)) {
                 requireSamePageCount(pages, document.pageCount());
-                applyPageBoxes(document);
+                pageBoxesChanged = applyPageBoxes(document);
                 requireEmbeddedFonts(document, options);
-                document.save(staging);
+                if (pageBoxesChanged) {
+                    document.saveTo(staging, SaveOptions.ephemeral());
+                }
             }
-            if (!PdfVersionConverter.forceVersion(staging, output, versionFor(standard))) {
+            Path versionInput = pageBoxesChanged ? staging : metadata;
+            if (!pageBoxesChanged) enforceSaveResultCap(Files.size(metadata));
+            if (!PdfVersionConverter.forceVersion(versionInput, output, versionFor(standard))) {
                 throw new JPDFiumException("PDF/X version rewrite failed");
             }
         } finally {
@@ -350,7 +360,8 @@ public final class PdfXConverter {
         }
     }
 
-    private static void applyPageBoxes(PdfDocument document) {
+    private static boolean applyPageBoxes(PdfDocument document) {
+        boolean changed = false;
         for (int i = 0; i < document.pageCount(); i++) {
             try (PdfPage page = document.page(i)) {
                 // ISO 15930 forbids having both TrimBox and ArtBox.
@@ -359,8 +370,10 @@ public final class PdfXConverter {
                 }
                 Rect fallback = page.getCropBox().orElseGet(page::getMediaBox);
                 page.setTrimBox(fallback);
+                changed = true;
             }
         }
+        return changed;
     }
 
     private static void requireEmbeddedFonts(PdfDocument document, PdfXOptions options) {
@@ -387,6 +400,7 @@ public final class PdfXConverter {
         requireSupported(options);
         try (PdfDocument source = PdfDocument.open(input)) {
             prepare(source, options);
+            applyPageBoxes(source);
             applyDocumentInfo(source, options);
             PdfXStandard standard = options.standard();
             byte[] converted = PdfOutputIntent.applyPdfxMetadata(nativePrepare(source.saveBytes(), options),
@@ -399,11 +413,20 @@ public final class PdfXConverter {
             converted = embedMissingFonts(converted, options);
             try (PdfDocument metadata = PdfDocument.open(converted)) {
                 requireSamePageCount(source.pageCount(), metadata.pageCount());
-                applyPageBoxes(metadata);
+                boolean pageBoxesChanged = applyPageBoxes(metadata);
                 requireEmbeddedFonts(metadata, options);
-                return PdfVersionConverter.forceVersion(
-                        metadata.saveBytes(), versionFor(standard));
+                byte[] finalPdf = pageBoxesChanged ? metadata.saveBytes() : converted;
+                if (!pageBoxesChanged) enforceSaveResultCap(finalPdf.length);
+                return PdfVersionConverter.forceVersion(finalPdf, versionFor(standard));
             }
+        }
+    }
+
+    private static void enforceSaveResultCap(long size) {
+        long cap = JpdfiumLib.maxSaveResultBytes();
+        if (cap > 0 && size > cap) {
+            throw new JPDFiumException("save output " + size
+                    + " bytes exceeds limit " + cap, JpdfiumLib.ERR_TOO_LARGE);
         }
     }
 
