@@ -278,6 +278,15 @@ publishing workflows, not library releases, so they are not listed here.
   keep cached dimensions and must be reopened. An 800-page vector document
   rotated in 23 ms instead of 76 ms in the Stirling-PDF endpoint.
 
+- Full-document flatten streams pages through the native JPEG path and reuses
+  one scratch frame instead of retaining every page's JPEG bytes on the Java
+  heap. A 120-page vector fixture at 150 DPI flattened in 5.8 s instead of
+  10.7 s in the Stirling-PDF endpoint, and Java heap in use after the pass fell
+  from 168 MB to 38 MB. Full-document flatten defaults to JPEG quality 85 when
+  `JPDFIUM_FLATTEN_JPEG_QUALITY` is unset; setting it to 0 keeps lossless raw
+  bitmaps. `flattenPage(..., FULL)` and `convertPageToImage` remain lossless by
+  default and use the environment quality only when set to 1-100.
+
 ### Fixed
 
 - Page object mark names are read through the four-argument

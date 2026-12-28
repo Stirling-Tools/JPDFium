@@ -5,6 +5,7 @@
 //   - lossless document merge (qpdf_merge)
 //   - hard crop / content removal, including the margin variant
 //   - absolute and additive bulk page rotation
+//   - full-document raster flatten with explicit annotation flags and pixel budget
 //   - qpdf sanitize over attacker-controlled flags
 //
 // The input is a complete PDF. Derived page indices and crop rectangles are
@@ -147,6 +148,24 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 jpdfium_doc_rotate_pages(rotateDoc, quarterTurns, additive);
             }
             jpdfium_doc_close(rotateDoc);
+        }
+    }
+
+    // Full-document raster flatten on a separate copy: exercise both annotation
+    // flag selections, a small bounded DPI, and two bounded pixel budgets.
+    {
+        int64_t flatDoc = 0;
+        if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &flatDoc) == JPDFIUM_OK) {
+            int32_t flattenPages = 0;
+            if (jpdfium_doc_page_count(flatDoc, &flattenPages) == JPDFIUM_OK && flattenPages > 0 &&
+                flattenPages <= kMaxPages) {
+                const uint8_t selector = data[15];
+                const int32_t renderFlags = (selector & 1) ? (0x01 | 0x800) : 0x01;
+                const int32_t dpi = 1 + static_cast<int32_t>((selector >> 1) & 0x03);
+                const int64_t maxPixels = (selector & 0x08) ? 4096 : 64;
+                jpdfium_doc_flatten_to_images_ex(flatDoc, dpi, renderFlags, maxPixels);
+            }
+            jpdfium_doc_close(flatDoc);
         }
     }
 
