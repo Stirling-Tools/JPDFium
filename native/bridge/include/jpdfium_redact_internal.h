@@ -130,13 +130,7 @@ struct PatternCache {
 };
 #endif  // JPDFIUM_HAS_PCRE2
 
-#ifdef JPDFIUM_HAS_FREETYPE
-extern FT_Library g_ft_lib;
-extern std::once_flag g_ft_once;
-#endif
-
 void ensureIcuInit();
-void ensureFreeTypeInit();
 bool loadFontDataWithFallback(FPDF_FONT font, std::vector<uint8_t>& outData);
 std::u32string utf8_to_u32(const char* utf8);
 std::vector<uint16_t> u32_to_utf16le(const std::u32string& us);

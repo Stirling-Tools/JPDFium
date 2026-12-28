@@ -832,11 +832,13 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
 // for backward compatibility with pre-PDF-2.0 viewers.
 
 // Decompress a Brotli-compressed stream.
+// Expanded output is capped at 64 MiB; larger streams return JPDFIUM_ERR_INVALID.
 // Returns decompressed bytes via *output. Caller must free with jpdfium_free_buffer.
 JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t compressedLen,
                                              uint8_t** output, int64_t* outputLen);
 
 // Transcode Brotli -> FlateDecode (decompress + zlib recompress).
+// Expanded intermediate output is capped at 64 MiB; larger streams return JPDFIUM_ERR_INVALID.
 // Returns flate-compressed bytes via *flateOutput. Caller must free with jpdfium_free_buffer.
 JPDFIUM_EXPORT int32_t jpdfium_brotli_to_flate(const uint8_t* compressed, int64_t compressedLen,
                                                uint8_t** flateOutput, int64_t* flateLen);

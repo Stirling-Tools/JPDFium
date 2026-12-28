@@ -23,6 +23,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -57,15 +58,15 @@ bool isPdfiumImageFilter(const std::string& f) {
 
 // Only JPEG XL, HEIF and AVIF bytes reach the external decoder. Anything else
 // (a PDF, an SVG) never does: libvips can load those through its own PDFium.
-bool hasExternalImageSignature(const std::vector<uint8_t>& d) {
-    if (d.size() >= 2 && d[0] == 0xFF && d[1] == 0x0A) return true;  // JPEG XL codestream
+bool hasExternalImageSignature(const uint8_t* d, size_t size) {
+    if (size >= 2 && d[0] == 0xFF && d[1] == 0x0A) return true;  // JPEG XL codestream
     static const uint8_t kJxlBox[12] = {0, 0, 0, 0x0C, 'J', 'X', 'L', ' ', 0x0D, 0x0A, 0x87, 0x0A};
-    if (d.size() >= 12 && std::memcmp(d.data(), kJxlBox, 12) == 0) return true;
-    if (d.size() >= 12 && std::memcmp(d.data() + 4, "ftyp", 4) == 0) {
+    if (size >= 12 && std::memcmp(d, kJxlBox, 12) == 0) return true;
+    if (size >= 12 && std::memcmp(d + 4, "ftyp", 4) == 0) {
         static const char* const kBrands[] = {"heic", "heix", "hevc", "hevx", "heim", "heis",
                                               "hevm", "hevs", "mif1", "msf1", "avif", "avis"};
         for (const char* brand : kBrands) {
-            if (std::memcmp(d.data() + 8, brand, 4) == 0) return true;
+            if (std::memcmp(d + 8, brand, 4) == 0) return true;
         }
     }
     return false;
@@ -108,26 +109,29 @@ FPDF_BITMAP decodeWithExternalDecoder(FPDF_PAGEOBJECT imageObj, unsigned int src
     const uint64_t pixels = static_cast<uint64_t>(srcW) * srcH;
     if (pixels > kMaxExternalDecodePixels) return nullptr;
     const uint64_t pixelBytes = pixels * 4u;
-    std::vector<uint8_t> data;
-    std::vector<uint8_t> frame;
+    const size_t frameSize = static_cast<size_t>(pixelBytes) + 8u;
+    std::unique_ptr<uint8_t[]> data;
+    std::unique_ptr<uint8_t[]> frame;
+    size_t dataSize = 0;
     try {
         unsigned long len = FPDFImageObj_GetImageDataDecoded(imageObj, nullptr, 0);
         // Encoded data never needs more room than the raw frame (plus slack
         // for container headers on tiny images); larger is not a real image.
         if (len == 0 || len > pixelBytes + 65536u) return nullptr;
-        data.resize(len);
-        if (FPDFImageObj_GetImageDataDecoded(imageObj, data.data(), len) != len) return nullptr;
-        if (!hasExternalImageSignature(data)) return nullptr;
-        frame.resize(static_cast<size_t>(pixelBytes) + 8u);
+        dataSize = static_cast<size_t>(len);
+        data = std::make_unique_for_overwrite<uint8_t[]>(dataSize);
+        if (FPDFImageObj_GetImageDataDecoded(imageObj, data.get(), len) != len) return nullptr;
+        if (!hasExternalImageSignature(data.get(), dataSize)) return nullptr;
+        frame = std::make_unique_for_overwrite<uint8_t[]>(frameSize);
     } catch (const std::bad_alloc&) {
         return nullptr;
     }
-    if (decoder(data.data(), static_cast<int64_t>(data.size()), frame.data(),
-                static_cast<int64_t>(frame.size())) != 1) {
-        return nullptr;
-    }
+    const int decodeResult = decoder(data.get(), static_cast<int64_t>(dataSize), frame.get(),
+                                     static_cast<int64_t>(frameSize));
+    data.reset();  // Release the encoded buffer before creating the bitmap.
+    if (decodeResult != 1) return nullptr;
     // A frame of other dimensions would put the erase on the wrong pixels.
-    if (readLe32(frame.data()) != srcW || readLe32(frame.data() + 4) != srcH) return nullptr;
+    if (readLe32(frame.get()) != srcW || readLe32(frame.get() + 4) != srcH) return nullptr;
     FPDF_BITMAP bmp = FPDFBitmap_Create(static_cast<int>(srcW), static_cast<int>(srcH), 1);
     if (!bmp) return nullptr;
     auto* dst = static_cast<uint8_t*>(FPDFBitmap_GetBuffer(bmp));
@@ -136,7 +140,7 @@ FPDF_BITMAP decodeWithExternalDecoder(FPDF_PAGEOBJECT imageObj, unsigned int src
         FPDFBitmap_Destroy(bmp);
         return nullptr;
     }
-    const uint8_t* src = frame.data() + 8;
+    const uint8_t* src = frame.get() + 8;
     for (unsigned int y = 0; y < srcH; y++) {
         uint8_t* row = dst + static_cast<size_t>(y) * stride;
         for (unsigned int x = 0; x < srcW; x++, src += 4) {

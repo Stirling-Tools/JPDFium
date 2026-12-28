@@ -218,9 +218,15 @@ public final class RepairLib {
     /**
      * Decompress a /BrotliDecode stream.
      *
+     * <p>Native bridges built with the Brotli output ceiling reject expanded
+     * payloads above 64 MiB and return {@code null} on policy refusal,
+     * unavailable Brotli support, or decode failure (older ABI-compatible
+     * bridges may allow larger outputs). Callers cannot distinguish a size
+     * refusal from other failures.
+     *
      * @param compressed Brotli-compressed bytes
-     * @return decompressed bytes, or null if Brotli is unavailable or decompression
-     *         fails
+     * @return decompressed bytes, or {@code null} if Brotli is unavailable,
+     *         the expanded output exceeds 64 MiB, or decompression fails
      */
     public static byte[] brotliDecode(byte[] compressed) {
         if (compressed == null || compressed.length == 0)
@@ -252,8 +258,15 @@ public final class RepairLib {
     /**
      * Transcode Brotli - FlateDecode (decompress + zlib recompress).
      *
+     * <p>Native bridges built with the Brotli output ceiling reject expanded
+     * payloads above 64 MiB and return {@code null} on policy refusal,
+     * unavailable Brotli support, or transcode failure (older ABI-compatible
+     * bridges may allow larger outputs). Callers cannot distinguish a size
+     * refusal from other failures.
+     *
      * @param compressed Brotli-compressed bytes
-     * @return FlateDecode-compressed bytes, or null if unavailable
+     * @return FlateDecode-compressed bytes, or {@code null} if unavailable,
+     *         the expanded output exceeds 64 MiB, or transcoding fails
      */
     public static byte[] brotliToFlate(byte[] compressed) {
         if (compressed == null || compressed.length == 0)
