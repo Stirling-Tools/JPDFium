@@ -36,6 +36,7 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
+#include "jpdfium_staging.h"
 
 namespace {
 
@@ -161,7 +162,7 @@ static int sanitizeFile(const char* in_path, const char* out_path, int32_t flags
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
     try {
         auto qpdf = QPDF::create();
-        qpdf->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*qpdf, in_path);
         applySanitize(*qpdf, flags);
 
         // Java-created staging: truncate is correct, but refuse a symlink
@@ -178,21 +179,22 @@ static int sanitizeFile(const char* in_path, const char* out_path, int32_t flags
         }
 #endif
         if (!out) return -1;
-        bool writerOwnsFile = false;
+        jpdfium_staging::ConfigureStdioBuffer(out);
+        jpdfium_qpdf_io::UniqueFile outGuard{out};
         try {
             QPDFWriter w(*qpdf);
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
+            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+            buffered.attach(w);
             WriterLock lock{-1};
             w.write();
+            buffered.finish();
+            if (!outGuard.close()) return -1;
             return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "jpdfium qpdf sanitize file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         } catch (...) {
             std::fprintf(stderr, "jpdfium qpdf sanitize file: unknown error\n");
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         }
         // NOLINTEND(clang-analyzer-unix.Stream)

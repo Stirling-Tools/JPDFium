@@ -1,5 +1,12 @@
 package stirling.software.jpdfium.doc;
 
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.PdfDocument;
@@ -275,5 +282,56 @@ class QpdfIntegrationTest {
                 0,
                 bareEndstreamCount(Files.readAllBytes(out)),
                 "every endstream must be preceded by an EOL marker (PDF/A 6.1.7.1-2)");
+    }
+
+    @Test
+    void testBufferedQpdfFileIoHandlesLargeStreamsAndLinearize(@TempDir Path tempDir)
+            throws Exception {
+        assumeTrue(PdfStreamOptimizer.isSupported(), "native qpdf optimize unavailable");
+        assumeTrue(NativeRuntime.isFull(), "needs real native qpdf");
+        // Build a PDF with a >128 KiB uncompressed stream so PreadInputSource exercises
+        // its direct (>64 KiB) read branch and advances pos_ accurately before trailer/xref.
+        byte[] bigPayload = new byte[160 * 1024];
+        for (int i = 0; i < bigPayload.length; i++) {
+            bigPayload[i] = (byte) ('A' + (i % 26));
+        }
+        byte[] pdfBytes;
+        try (var doc = new PDDocument();
+             var baos = new ByteArrayOutputStream()) {
+            var page = new PDPage();
+            doc.addPage(page);
+            try (var cs = new PDPageContentStream(doc, page)) {
+                cs.beginText();
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                cs.newLineAtOffset(50, 700);
+                cs.showText("Large stream test");
+                cs.endText();
+            }
+            var extra = new COSStream();
+            try (var os = extra.createRawOutputStream()) {
+                os.write(bigPayload);
+            }
+            page.getCOSObject().setItem(COSName.getPDFName("JpdfiumBigPayload"), extra);
+            doc.save(baos);
+            pdfBytes = baos.toByteArray();
+        }
+        assertTrue(pdfBytes.length > 160 * 1024);
+
+        Path in = tempDir.resolve("large.pdf");
+        Path outDefault = tempDir.resolve("large-opt.pdf");
+        Path outLinear = tempDir.resolve("large-lin.pdf");
+        Files.write(in, pdfBytes);
+
+        PdfStreamOptimizer.optimize(in, outDefault);
+        assertTrue(Files.size(outDefault) > 0);
+        try (var d = PdfDocument.open(outDefault)) {
+            assertEquals(1, d.pageCount());
+        }
+
+        PdfLinearizer.linearize(in, outLinear);
+        assertTrue(Files.size(outLinear) > 0);
+        try (var d = PdfDocument.open(outLinear)) {
+            assertEquals(1, d.pageCount());
+        }
     }
 }

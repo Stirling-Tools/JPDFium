@@ -180,6 +180,7 @@ bool publish_staged(const std::string& staging, const char* destination) {
 #include <qpdf/QPDFWriter.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
+#include "jpdfium_staging.h"
 
 // Helper: serialize qpdf warnings to JSON array
 static std::string warnings_to_json(const std::vector<QPDFExc>& warnings) {
@@ -274,11 +275,11 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
         {
             QPDF pdf;
             pdf.setSuppressWarnings(true);
-            pdf.processFile(inputPath);
+            jpdfium_qpdf_io::ProcessFileBuffered(pdf, inputPath);
 
             QPDFWriter writer(pdf);
-            // qpdf writes to the fd and leaves closure to the caller (close_file=false).
-            writer.setOutputFile(staging.c_str(), probe, false);
+            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", probe};
+            buffered.attach(writer);
 
             if (flags & JPDFIUM_REPAIR_NORMALIZE_XREF) {
                 writer.setObjectStreamMode(qpdf_o_disable);
@@ -291,6 +292,7 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
 
             jpdfium_qpdf_internal::WriterLock lock{-1};
             writer.write();
+            buffered.finish();
             const bool closed = std::fclose(probe) == 0;
             probe = nullptr;
             result = !closed                     ? JPDFIUM_REPAIR_FAILED
