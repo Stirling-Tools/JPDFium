@@ -419,6 +419,44 @@ class PdfMergeSplitFilesTest {
     }
 
     @Test
+    void manyRangesExtractIntoSingleAndMultipleDirectories(@TempDir Path tmp) throws Exception {
+        Path source = tmp.resolve("source.pdf");
+        byte[] sourceBytes = SyntheticPdfFactory.createDiverse(6);
+        Files.write(source, sourceBytes);
+        List<int[]> ranges = List.of(
+                new int[] {0, 1}, new int[] {2, 3}, new int[] {4, 5});
+        int[] firsts = ranges.stream().mapToInt(r -> r[0]).toArray();
+        int[] lasts = ranges.stream().mapToInt(r -> r[1]).toArray();
+        Path singleDir = Files.createDirectory(tmp.resolve("single"));
+        Path multiDir = Files.createDirectory(tmp.resolve("multi"));
+        Path multiA = Files.createDirectory(multiDir.resolve("a"));
+        Path multiB = Files.createDirectory(multiDir.resolve("b"));
+        Map<String, List<Path>> layouts = Map.of(
+                "single", List.of(singleDir.resolve("part0.pdf"),
+                        singleDir.resolve("part1.pdf"), singleDir.resolve("part2.pdf")),
+                "multi", List.of(multiA.resolve("part0.pdf"),
+                        multiB.resolve("part1.pdf"), multiA.resolve("part2.pdf")));
+
+        for (Map.Entry<String, List<Path>> layout : layouts.entrySet()) {
+            List<Path> outputs = layout.getValue();
+            PdfSplit.extractPageRangesToFiles(source, ranges, outputs, StorageOptions.defaults());
+            for (int i = 0; i < ranges.size(); i++) {
+                byte[] out = Files.readAllBytes(outputs.get(i));
+                assertEquals(lasts[i] - firsts[i] + 1,
+                        PdfVerifier.pageCount(out, "range " + i + " in " + layout.getKey()));
+                for (int p = 0; p < lasts[i] - firsts[i] + 1; p++) {
+                    assertEquals(
+                            PdfVerifier.pageText(sourceBytes, firsts[i] + p, "source"),
+                            PdfVerifier.pageText(out, p, "range " + i + " page " + p));
+                }
+            }
+        }
+        for (Path dir : List.of(singleDir, multiDir, multiA, multiB)) {
+            assertNoStagingFiles(dir);
+        }
+    }
+
+    @Test
     void nativeFallbackSkipsOnlyTheRangeTheBatchFailedOn() {
         // -1 means the batched path is unsupported: every range may try natively.
         assertTrue(PdfSplit.allowNativeFileForRange(0, true, -1));

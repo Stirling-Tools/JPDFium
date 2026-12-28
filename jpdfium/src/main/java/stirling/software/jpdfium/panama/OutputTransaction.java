@@ -23,6 +23,8 @@ import java.nio.file.attribute.PosixFilePermissions;
  */
 public final class OutputTransaction implements AutoCloseable {
 
+    private static final ThreadLocal<int[]> PARENT_SYNC_DEPTH = new ThreadLocal<>();
+
     private final Path destination;
     private final Path staging;
     private final boolean durable;
@@ -114,9 +116,18 @@ public final class OutputTransaction implements AutoCloseable {
 
     /** Validate size/cap and move into place; never leaves a partial destination. */
     public void publish(SaveOptions options) throws IOException {
+        publish(options, durable);
+    }
+
+    /**
+     * As {@link #publish(SaveOptions)}, optionally deferring the parent-directory
+     * fsync when several outputs in the same directory are published together.
+     * File content is still flushed before the atomic rename when {@code durable}.
+     */
+    public void publish(SaveOptions options, boolean syncParentDir) throws IOException {
         if (published) return;
         validateStaged(staging, options);
-        publishStaged(staging, destination, durable);
+        publishStaged(staging, destination, durable, syncParentDir);
         published = true;
     }
 
@@ -149,14 +160,25 @@ public final class OutputTransaction implements AutoCloseable {
      */
     public static void publishStaged(Path staging, Path destination, boolean durable)
             throws IOException {
+        publishStaged(staging, destination, durable, durable);
+    }
+
+    /**
+     * As {@link #publishStaged(Path, Path, boolean)}, optionally deferring the
+     * parent-directory fsync so a caller publishing many files into the same
+     * directory can flush that directory once after all renames.
+     */
+    public static void publishStaged(Path staging, Path destination, boolean durable,
+                                     boolean syncParentDir) throws IOException {
         if (durable) {
-            publishDurable(staging, destination);
+            publishDurable(staging, destination, syncParentDir);
             return;
         }
         moveIntoPlace(staging, resolveSymlinks(destination));
     }
 
-    private static void publishDurable(Path staging, Path destination) throws IOException {
+    private static void publishDurable(Path staging, Path destination, boolean syncParentDir)
+            throws IOException {
         Path target = resolveSymlinks(destination);
         applyDestinationPermissions(staging, target);
         // Flush file content before the rename: without this a power loss can
@@ -168,14 +190,62 @@ public final class OutputTransaction implements AutoCloseable {
         moveIntoPlace(staging, target);
         // Flush the directory entry so the rename itself survives a crash.
         // Windows cannot open directories: NTFS journals renames, so skip there.
-        Path dir = target.getParent();
-        if (dir != null) {
-            try (FileChannel dirChannel = FileChannel.open(dir, StandardOpenOption.READ)) {
-                dirChannel.force(true);
-            } catch (IOException | UnsupportedOperationException ignored) {
-                // Best effort durability only; the bytes are already correct.
+        if (syncParentDir && !parentSyncDeferred()) {
+            syncDirectory(target.getParent());
+        }
+    }
+
+    /**
+     * Flush a directory entry after one or more renames into it. Best effort:
+     * Windows cannot open directories (NTFS journals renames), and the file
+     * bytes are already flushed before the rename.
+     */
+    public static void syncDirectory(Path dir) {
+        if (dir == null) return;
+        try (FileChannel dirChannel = FileChannel.open(dir, StandardOpenOption.READ)) {
+            dirChannel.force(true);
+        } catch (IOException | UnsupportedOperationException ignored) {
+            // Best effort durability only; the bytes are already correct.
+        }
+    }
+
+    /**
+     * Defer parent-directory fsyncs for publications on this thread until the
+     * returned scope is closed. Used when a batch publisher (such as qpdf's
+     * multi-range extract) owns the per-file transactions and cannot itself
+     * pass {@code syncParentDir=false}; the caller flushes the unique parent
+     * directories once in its own finally block.
+     */
+    public static ParentSyncScope deferParentSync() {
+        int[] depth = PARENT_SYNC_DEPTH.get();
+        if (depth == null) {
+            depth = new int[1];
+            PARENT_SYNC_DEPTH.set(depth);
+        }
+        depth[0]++;
+        return new ParentSyncScope();
+    }
+
+    /** Closeable token returned by {@link #deferParentSync()}. */
+    public static final class ParentSyncScope implements AutoCloseable {
+        private boolean closed;
+
+        private ParentSyncScope() {}
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            int[] depth = PARENT_SYNC_DEPTH.get();
+            if (depth != null && --depth[0] <= 0) {
+                PARENT_SYNC_DEPTH.remove();
             }
         }
+    }
+
+    private static boolean parentSyncDeferred() {
+        int[] depth = PARENT_SYNC_DEPTH.get();
+        return depth != null && depth[0] > 0;
     }
 
     private static void moveIntoPlace(Path staging, Path target) throws IOException {

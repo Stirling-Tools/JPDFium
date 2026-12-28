@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -465,7 +466,7 @@ public final class PdfSplit {
      */
     public static void extractPageRangeToFile(Path input, int fromPage, int toPage,
                                               Path output, StorageOptions options) throws IOException {
-        extractPageRangeToFile(input, fromPage, toPage, output, options, -1, true);
+        extractPageRangeToFile(input, fromPage, toPage, output, options, -1, true, true);
     }
 
     /**
@@ -479,7 +480,8 @@ public final class PdfSplit {
     private static boolean extractPageRangeToFile(Path input, int fromPage, int toPage,
                                                   Path output, StorageOptions options,
                                                   int knownTotalPages,
-                                                  boolean allowNativeFile) throws IOException {
+                                                  boolean allowNativeFile,
+                                                  boolean syncParentDir) throws IOException {
         if (input == null) throw new IllegalArgumentException("input must not be null");
         if (output == null) throw new IllegalArgumentException("output must not be null");
         if (fromPage < 0 || toPage < fromPage) {
@@ -503,7 +505,8 @@ public final class PdfSplit {
         }
         if (allowNativeFile && options.mode() != StorageOptions.Mode.MEMORY
                 && QpdfLib.isExtractFileSupported()
-                && stageNativeExtract(input, pageIndices, count, output, options)) {
+                && stageNativeExtract(input, pageIndices, count, output, options,
+                        syncParentDir)) {
             return true;
         }
         if (options.mode() == StorageOptions.Mode.FILE) {
@@ -521,7 +524,7 @@ public final class PdfSplit {
                  PdfDocument part = extractPageRange(doc, fromPage, toPage, options, false)) {
                 part.saveTo(tx.staging(), SaveOptions.ephemeral());
             }
-            tx.publish(SaveOptions.ephemeral());
+            tx.publish(SaveOptions.ephemeral(), syncParentDir);
         }
         return false;
     }
@@ -553,29 +556,60 @@ public final class PdfSplit {
             lastPages[i] = range[1];
         }
         rejectSharedOutputs(input, outputs);
-        boolean batchAttempted = false;
-        int batchResult = -1;
-        if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isExtractRangesFilesSupported()) {
-            batchAttempted = true;
-            batchResult = QpdfLib.extractRangesToFiles(
-                    input, firstPages, lastPages, outputs, options.durable());
-        }
-        boolean batchSupported = batchResult >= 0;
-        int written = batchSupported ? batchResult : 0;
-        if (batchSupported && !sourceBookmarks.isEmpty()) {
-            for (int i = 0; i < written; i++) {
-                restoreBookmarks(outputs.get(i), sourceBookmarks, firstPages[i], lastPages[i], options);
+        boolean durable = options.durable();
+        Set<Path> dirsToSync = new LinkedHashSet<>();
+        try {
+            boolean batchAttempted = false;
+            int batchResult = -1;
+            if (options.mode() != StorageOptions.Mode.MEMORY
+                    && QpdfLib.isExtractRangesFilesSupported()) {
+                batchAttempted = true;
+                if (durable) {
+                    for (Path output : outputs) {
+                        addParentDirectory(dirsToSync, output);
+                    }
+                    OutputTransaction.ParentSyncScope parentSync =
+                            OutputTransaction.deferParentSync();
+                    try {
+                        batchResult = QpdfLib.extractRangesToFiles(
+                                input, firstPages, lastPages, outputs, true);
+                    } finally {
+                        parentSync.close();
+                    }
+                } else {
+                    batchResult = QpdfLib.extractRangesToFiles(
+                            input, firstPages, lastPages, outputs, false);
+                }
+            }
+            boolean batchSupported = batchResult >= 0;
+            int written = batchSupported ? batchResult : 0;
+            if (batchSupported && !sourceBookmarks.isEmpty()) {
+                for (int i = 0; i < written; i++) {
+                    restoreBookmarks(outputs.get(i), sourceBookmarks, firstPages[i],
+                            lastPages[i], options, false);
+                }
+            }
+            dispatchFallbackRanges(ranges.size(), batchAttempted, batchResult,
+                    (i, allowNativeFile) -> {
+                        Path output = outputs.get(i);
+                        if (durable) {
+                            addParentDirectory(dirsToSync, output);
+                        }
+                        boolean nativeFileUsed = extractPageRangeToFile(input, firstPages[i],
+                                lastPages[i], output, options, totalPages, allowNativeFile,
+                                false);
+                        if (nativeFileUsed && !sourceBookmarks.isEmpty()) {
+                            restoreBookmarks(output, sourceBookmarks, firstPages[i],
+                                    lastPages[i], options, false);
+                        }
+                    });
+        } finally {
+            if (durable) {
+                for (Path dir : dirsToSync) {
+                    OutputTransaction.syncDirectory(dir);
+                }
             }
         }
-        dispatchFallbackRanges(ranges.size(), batchAttempted, batchResult,
-                (i, allowNativeFile) -> {
-                    boolean nativeFileUsed = extractPageRangeToFile(input, firstPages[i],
-                            lastPages[i], outputs.get(i), options, totalPages, allowNativeFile);
-                    if (nativeFileUsed && !sourceBookmarks.isEmpty()) {
-                        restoreBookmarks(outputs.get(i), sourceBookmarks, firstPages[i],
-                                lastPages[i], options);
-                    }
-                });
     }
 
     @FunctionalInterface
@@ -613,15 +647,23 @@ public final class PdfSplit {
      * extracted PDF intact.
      */
     private static void restoreBookmarks(Path output, List<Bookmark> sourceBookmarks,
-                                         int fromPage, int toPage, StorageOptions options)
-            throws IOException {
+                                         int fromPage, int toPage, StorageOptions options,
+                                         boolean syncParentDir) throws IOException {
         List<Bookmark> remapped = filterBookmarksForRange(sourceBookmarks, fromPage, toPage);
         if (remapped.isEmpty()) return;
         try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
             try (PdfDocument part = PdfDocument.open(output)) {
                 PdfBookmarkEditor.setBookmarks(part, remapped, tx.staging(), false);
             }
-            tx.publish(SaveOptions.ephemeral());
+            tx.publish(SaveOptions.ephemeral(), syncParentDir);
+        }
+    }
+
+    /** Add the resolved output's parent directory to the batch durability set. */
+    private static void addParentDirectory(Set<Path> dirsToSync, Path output) throws IOException {
+        Path parent = canonical(output).getParent();
+        if (parent != null) {
+            dirsToSync.add(parent);
         }
     }
 
@@ -663,7 +705,8 @@ public final class PdfSplit {
      * unavailable or fails; the caller then falls back or fails in FILE mode.
      */
     private static boolean stageNativeExtract(Path input, int[] pageIndices, int expectedPages,
-                                              Path output, StorageOptions options) throws IOException {
+                                              Path output, StorageOptions options,
+                                              boolean syncParentDir) throws IOException {
         OutputTransaction tx;
         try {
             tx = OutputTransaction.begin(output, options.durable());
@@ -683,7 +726,7 @@ public final class PdfSplit {
                             + expectedPages + " requested pages");
                 }
             }
-            tx.publish(SaveOptions.ephemeral());
+            tx.publish(SaveOptions.ephemeral(), syncParentDir);
             return true;
         }
     }
