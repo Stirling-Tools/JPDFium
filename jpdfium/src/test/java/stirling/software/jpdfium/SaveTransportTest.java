@@ -8,6 +8,8 @@ import org.junit.jupiter.api.condition.OS;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.panama.BridgeAlloc;
+import stirling.software.jpdfium.panama.JpdfiumLib;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.OutputTransaction;
 
 import java.io.ByteArrayOutputStream;
@@ -38,6 +40,7 @@ import static org.junit.jupiter.api.Assumptions.abort;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Transactional file saves and bounded-memory channel spooling.
@@ -357,5 +360,43 @@ class SaveTransportTest {
         // all; a present but malformed /ID is a broken trailer, not a mask.
         assertFalse(text.contains("/ID"), "malformed trailer /ID");
         return text;
+    }
+
+    @Test
+    @Timeout(30)
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void directStagingFailureRollsBackNativeFileAndFifoDoesNotBlock(@TempDir Path dir)
+            throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "native rollback requires real PDFium bridge");
+        Path staging = Files.createTempFile(dir, "jpdfium-save-", ".pdf");
+        Files.setPosixFilePermissions(staging, PosixFilePermissions.fromString("rw-------"));
+        Path ordinary = Files.createFile(dir.resolve("ordinary-empty.pdf"));
+        Files.setPosixFilePermissions(ordinary, PosixFilePermissions.fromString("rw-------"));
+        try (PdfDocument doc = PdfDocument.open(pdfBytes())) {
+            // Invoke docSaveNative directly on the empty 0600 staging file with a small
+            // budget so PDFium writes initial bytes and then fails, proving native
+            // ftruncate rolls the exact inode back to 0 bytes.
+            JPDFiumException ex = assertThrows(JPDFiumException.class,
+                    () -> JpdfiumLib.docSaveNative(
+                            doc.nativeHandle(), staging.toAbsolutePath().toString(), 64));
+            assertEquals(JpdfiumLib.ERR_TOO_LARGE, ex.nativeCode());
+            assertEquals(0L, Files.size(staging),
+                    "failed direct save into empty 0600 staging file must truncate it back to 0");
+
+            // Ordinary empty 0600 file must succeed cleanly via sibling staging.
+            doc.save(ordinary);
+            assertTrue(Files.size(ordinary) > 0L);
+
+            // Readerless FIFO named with staging prefix must not block open() in docSaveNative.
+            Path fifo = dir.resolve("jpdfium-save-fifo.pdf");
+            Process mkfifo = new ProcessBuilder("mkfifo", "-m", "0600", fifo.toString())
+                    .redirectErrorStream(true)
+                    .start();
+            if (mkfifo.waitFor() == 0 && Files.exists(fifo)) {
+                JpdfiumLib.docSaveNative(doc.nativeHandle(), fifo.toAbsolutePath().toString(), 0);
+                assertTrue(Files.isRegularFile(fifo) && Files.size(fifo) > 0L,
+                        "native save must reject FIFO via O_NONBLOCK and replace it atomically");
+            }
+        }
     }
 }

@@ -75,6 +75,7 @@ inline void OpenUniqueSibling(const std::string& out_path, StagedFile* staged) {
             continue;
         }
 #endif
+        (void)std::setvbuf(file, nullptr, _IOFBF, static_cast<size_t>(256) * 1024);
         staged->path = Utf8(candidate);
         staged->file = file;
         return;
