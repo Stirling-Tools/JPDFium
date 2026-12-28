@@ -985,19 +985,7 @@ public final class JpdfiumLib {
     private static void checkRenderBounds(long page, int dpi) {
         long maxPixels = maxRenderPixels();
         if (maxPixels <= 0) return;
-        double scale = dpi / 72.0;
-        float pw = pageWidth0(page);
-        float ph = pageHeight0(page);
-        long w = Math.max(1, (long) Math.floor(pw * scale));
-        long h = Math.max(1, (long) Math.floor(ph * scale));
-        long pixels = w * h;
-        if (pixels > maxPixels) {
-            throw new JPDFiumException(String.format(
-                    "refusing to render %dx%d pixels (page %.1fx%.1f pt at %d dpi) - "
-                            + "exceeds jpdfium.maxRenderPixels=%d. Reduce the DPI or raise "
-                            + "-Djpdfium.maxRenderPixels (0 disables the bound)",
-                    w, h, pw, ph, dpi, maxPixels));
-        }
+        RenderBounds.check(pageWidth0(page), pageHeight0(page), dpi, maxPixels);
     }
 
     /**
@@ -1160,6 +1148,8 @@ public final class JpdfiumLib {
         });
     }
 
+    private record RenderGeometry(int width, int height, int effective) {}
+
     /**
      * Render a page straight into a new {@link BufferedImage}'s raster, skipping the RGBA
      * {@code byte[]} pack loop of {@link #renderPage}. Real native only; the stub falls back.
@@ -1170,41 +1160,58 @@ public final class JpdfiumLib {
             // Stub or older native without the direct render entry point.
             return renderPage(page, dpi, transparent, flags).toBufferedImage(transparent);
         }
-        return PdfiumRuntime.execute(() -> {
+        PdfiumRuntime.Admitted<RenderGeometry> admitted = PdfiumRuntime.admitAndExecute(() -> {
             checkRenderBounds(page, dpi);
             // Same truncation and one-pixel floor as jpdfium_render_page_flags. Compute in long
             // first: without a pixel cap a huge page at high dpi would overflow int unchecked.
             long lw = Math.max(1L, (long) Math.floor(pageWidth0(page) * (double) dpi / 72.0));
             long lh = Math.max(1L, (long) Math.floor(pageHeight0(page) * (double) dpi / 72.0));
-            if (lw > Integer.MAX_VALUE / 4 || lw * lh > Integer.MAX_VALUE - 8) {
+            if (lw > Integer.MAX_VALUE / 4 || lh > Integer.MAX_VALUE / 4
+                    || lw > (Integer.MAX_VALUE - 8) / lh) {
                 throw new JPDFiumException("render too large: " + lw + "x" + lh);
             }
-            int w = (int) lw;
-            int h = (int) lh;
-            int type = transparent ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB;
-            BufferedImage image = new BufferedImage(w, h, type);
-            int[] raster = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
             int effective = flags != 0
                     ? flags
                     : (transparent ? RenderBindings.FPDF_ANNOT
                                    : RenderBindings.FPDF_ANNOT | RenderBindings.FPDF_LCD_TEXT);
             // Straight BGRA (no byte swap) maps directly onto the int raster.
             effective &= ~RenderBindings.FPDF_REVERSE_BYTE_ORDER;
-            long byteLen = (long) w * h * 4;
-            // Renders into native memory, so a plain downcall; pixels are bulk-copied into
-            // the raster, skipping renderPage's intermediate RGBA byte[] and per-pixel pack loop.
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment nativeTarget = arena.allocate(byteLen);
-                if (!transparent) {
-                    // Match jpdfium_render_page_flags, which fills the bitmap opaque white
-                    // before drawing so uncovered pixels are white rather than transparent.
-                    nativeTarget.fill((byte) 0xFF);
-                }
-                doRenderIntoNative(pageRawHandle0(page), nativeTarget, w, h, effective);
-                MemorySegment.copy(nativeTarget, 0, MemorySegment.ofArray(raster), 0, byteLen);
-            }
-            return image;
+            return new RenderGeometry((int) lw, (int) lh, effective);
         });
+        RenderGeometry geometry = admitted.value();
+        int w = geometry.width();
+        int h = geometry.height();
+        int effective = geometry.effective();
+        long byteLen = (long) w * h * 4;
+        // Image allocation, native buffer allocation/fill, and the native->heap copy stay
+        // outside the PDFium domain; per-call confined arenas avoid retaining off-heap buffers.
+        int type = transparent ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB;
+        BufferedImage image = new BufferedImage(w, h, type);
+        int[] raster = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment nativeTarget = arena.allocate(byteLen);
+            if (!transparent) {
+                // Match jpdfium_render_page_flags, which fills the bitmap opaque white
+                // before drawing; fresh confined allocations are already zeroed for transparent.
+                nativeTarget.fill((byte) 0xFF);
+            }
+            // Renders into native memory, so a plain downcall; the pixel copy back into the
+            // raster skips renderPage's intermediate RGBA byte[] and per-pixel pack loop.
+            // Geometry was already admitted under RUNNING, so allow completion if quiesce()
+            // ran while the detached BufferedImage/native buffer were allocated.
+            PdfiumRuntime.executeContinuation(admitted.admission(), () -> {
+                long curW = Math.max(1L, (long) Math.floor(pageWidth0(page) * (double) dpi / 72.0));
+                long curH = Math.max(1L, (long) Math.floor(pageHeight0(page) * (double) dpi / 72.0));
+                if (curW != w || curH != h) {
+                    throw new JPDFiumException(
+                            "page geometry changed during render setup: " + w + "x" + h + " -> " + curW + "x" + curH);
+                }
+                MemorySegment rawPage = pageRawHandle0(page);
+                doRenderIntoNative(rawPage, nativeTarget, w, h, effective);
+            });
+            MemorySegment.copy(nativeTarget, 0, MemorySegment.ofArray(raster), 0, byteLen);
+        }
+        return image;
     }
 
     public static int renderPageProgressiveStart(MemorySegment rawPage, MemorySegment targetBitmap,
