@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.SaveOptions;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
@@ -11,6 +12,8 @@ import stirling.software.jpdfium.text.TextChar;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
+import java.nio.channels.NonWritableChannelException;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -130,15 +133,32 @@ public final class PdfBookmarkEditor {
      * @return PDF bytes of the document with bookmarks
      */
     public static byte[] setBookmarks(PdfDocument doc, List<Bookmark> bookmarks) {
-        Path tempPdf = null;
+        if (bookmarks == null || bookmarks.isEmpty()) {
+            return doc.saveBytes();
+        }
         try {
-            tempPdf = Files.createTempFile("jpdfium-bookmarks-", ".pdf");
-            setBookmarks(doc, bookmarks, tempPdf, false);
-            return Files.readAllBytes(tempPdf);
+            byte[] base = doc.saveBytes();
+            OutlineMetadata metadata = readOutlineMetadata(base);
+            byte[] appendix = buildOutlineAppendix(bookmarks, doc.pageCount(), metadata, base.length);
+            if (appendix.length == 0) {
+                return base;
+            }
+            long totalLength = (long) base.length + appendix.length;
+            long cap = JpdfiumLib.maxSaveResultBytes();
+            if (cap > 0 && totalLength > cap) {
+                throw new JPDFiumException("save output " + totalLength
+                        + " bytes exceeds limit " + cap, JpdfiumLib.ERR_TOO_LARGE);
+            }
+            if (totalLength > Integer.MAX_VALUE) {
+                throw new JPDFiumException("bookmark output exceeds maximum array size",
+                        JpdfiumLib.ERR_TOO_LARGE);
+            }
+            byte[] result = new byte[(int) totalLength];
+            System.arraycopy(base, 0, result, 0, base.length);
+            System.arraycopy(appendix, 0, result, base.length, appendix.length);
+            return result;
         } catch (IOException e) {
-            throw new JPDFiumException("Failed to write temporary PDF with bookmarks", e);
-        } finally {
-            deleteQuietly(tempPdf);
+            throw new JPDFiumException("Failed to set bookmarks in memory", e);
         }
     }
 
@@ -156,17 +176,8 @@ public final class PdfBookmarkEditor {
         if (pdfBytes == null || pdfBytes.length == 0 || bookmarks == null || bookmarks.isEmpty()) {
             return pdfBytes;
         }
-        Path tempPdf = null;
-        try {
-            tempPdf = Files.createTempFile("jpdfium-bookmarks-bytes-", ".pdf");
-            Files.write(tempPdf, pdfBytes);
-            try (PdfDocument doc = PdfDocument.open(tempPdf)) {
-                return setBookmarks(doc, bookmarks);
-            }
-        } catch (IOException e) {
-            throw new JPDFiumException("Failed to set bookmarks on PDF bytes", e);
-        } finally {
-            deleteQuietly(tempPdf);
+        try (PdfDocument doc = PdfDocument.open(pdfBytes)) {
+            return setBookmarks(doc, bookmarks);
         }
     }
 
@@ -224,21 +235,34 @@ public final class PdfBookmarkEditor {
      * table is supported; anything else fails instead of writing a catalog without pages.
      */
     private static OutlineMetadata readOutlineMetadata(Path file) throws IOException {
-        long fileSize = Files.size(file);
+        try (SeekableByteChannel channel = Files.newByteChannel(file, StandardOpenOption.READ)) {
+            return readOutlineMetadata(channel, Files.size(file));
+        }
+    }
+
+    private static OutlineMetadata readOutlineMetadata(byte[] pdf) throws IOException {
+        try (SeekableByteChannel channel = new ByteArraySeekableChannel(pdf)) {
+            return readOutlineMetadata(channel, pdf.length);
+        }
+    }
+
+    private static OutlineMetadata readOutlineMetadata(SeekableByteChannel channel, long fileSize) throws IOException {
         int tailLen = (int) Math.min(fileSize, 8192L);
-        String tail = readWindow(file, fileSize - tailLen, tailLen);
+        String tail = readWindow(channel, fileSize - tailLen, tailLen);
 
         long prevXrefStart = findPreviousXref(tail);
         int trailerSize = findTrailerSize(tail);
         int rootObjNum = findRootObjectNumber(tail);
 
-        long rootOffset = readXrefEntryOffset(file, prevXrefStart, rootObjNum);
+        long rootOffset = readXrefEntryOffset(channel, fileSize, prevXrefStart, rootObjNum);
         if (rootOffset < 0) {
             throw new JPDFiumException("Catalog object " + rootObjNum + " not found in a classic xref table");
         }
-        String rootDict = extractDictFromWindow(readWindow(file, rootOffset, (int) Math.min(fileSize - rootOffset, 8192L)));
+        String rootDict = extractDictFromWindow(
+                readWindow(channel, rootOffset, (int) Math.min(fileSize - rootOffset, 8192L)));
         if (rootDict == null) {
-            rootDict = extractDictFromWindow(readWindow(file, rootOffset, (int) Math.min(fileSize - rootOffset, 1L << 20)));
+            rootDict = extractDictFromWindow(
+                    readWindow(channel, rootOffset, (int) Math.min(fileSize - rootOffset, 1L << 20)));
         }
         if (rootDict == null) {
             throw new JPDFiumException("Catalog object " + rootObjNum + " is not a readable dictionary");
@@ -246,24 +270,23 @@ public final class PdfBookmarkEditor {
         return new OutlineMetadata(prevXrefStart, trailerSize, rootObjNum, rootDict);
     }
 
-    private static String readWindow(Path file, long offset, int len) throws IOException {
+    private static String readWindow(SeekableByteChannel channel, long offset, int len) throws IOException {
+        if (len <= 0) return "";
         byte[] buf = new byte[len];
-        try (SeekableByteChannel channel = Files.newByteChannel(file, StandardOpenOption.READ)) {
-            channel.position(offset);
-            ByteBuffer byteBuffer = ByteBuffer.wrap(buf);
-            while (byteBuffer.hasRemaining() && channel.read(byteBuffer) > 0) {
-                // Drain until buffer filled or EOF reached
-            }
+        channel.position(offset);
+        ByteBuffer byteBuffer = ByteBuffer.wrap(buf);
+        while (byteBuffer.hasRemaining() && channel.read(byteBuffer) > 0) {
+            // Drain until buffer filled or EOF reached
         }
-        return new String(buf, StandardCharsets.ISO_8859_1);
+        return new String(buf, 0, byteBuffer.position(), StandardCharsets.ISO_8859_1);
     }
 
-    private static long readXrefEntryOffset(Path file, long xrefStart, int wantedObj) throws IOException {
-        long fileSize = Files.size(file);
+    private static long readXrefEntryOffset(
+            SeekableByteChannel channel, long fileSize, long xrefStart, int wantedObj) throws IOException {
         if (xrefStart <= 0 || xrefStart >= fileSize) return -1;
 
         int firstChunkLen = (int) Math.min(fileSize - xrefStart, 65536L);
-        String chunk = readWindow(file, xrefStart, firstChunkLen);
+        String chunk = readWindow(channel, xrefStart, firstChunkLen);
         if (!chunk.startsWith("xref")) {
             return -1;
         }
@@ -295,7 +318,7 @@ public final class PdfBookmarkEditor {
             if (pos + needed > chunk.length()) {
                 long subStart = xrefStart + pos;
                 int extendedLen = needed + 64;
-                chunk = readWindow(file, subStart, (int) Math.min(fileSize - subStart, extendedLen));
+                chunk = readWindow(channel, subStart, (int) Math.min(fileSize - subStart, extendedLen));
                 pos = 0;
             }
             if (wantedObj >= startObj && wantedObj < startObj + count) {
@@ -664,9 +687,64 @@ public final class PdfBookmarkEditor {
         return sb.toString();
     }
 
-    private static void deleteQuietly(Path path) {
-        if (path != null) {
-            try { Files.deleteIfExists(path); } catch (IOException _) { /* best-effort temp cleanup */ }
+    /** Read-only {@link SeekableByteChannel} view over an in-memory PDF byte array. */
+    private static final class ByteArraySeekableChannel implements SeekableByteChannel {
+        private final byte[] data;
+        private int position;
+        private boolean open = true;
+
+        ByteArraySeekableChannel(byte[] data) {
+            this.data = data;
+        }
+
+        @Override
+        public int read(ByteBuffer dst) throws IOException {
+            if (!open) throw new ClosedChannelException();
+            if (position >= data.length) return -1;
+            int n = Math.min(dst.remaining(), data.length - position);
+            dst.put(data, position, n);
+            position += n;
+            return n;
+        }
+
+        @Override
+        public int write(ByteBuffer src) throws IOException {
+            throw new NonWritableChannelException();
+        }
+
+        @Override
+        public long position() throws IOException {
+            if (!open) throw new ClosedChannelException();
+            return position;
+        }
+
+        @Override
+        public SeekableByteChannel position(long newPosition) throws IOException {
+            if (!open) throw new ClosedChannelException();
+            if (newPosition < 0) throw new IllegalArgumentException("Negative position");
+            position = (int) Math.min(newPosition, data.length);
+            return this;
+        }
+
+        @Override
+        public long size() throws IOException {
+            if (!open) throw new ClosedChannelException();
+            return data.length;
+        }
+
+        @Override
+        public SeekableByteChannel truncate(long size) throws IOException {
+            throw new NonWritableChannelException();
+        }
+
+        @Override
+        public boolean isOpen() {
+            return open;
+        }
+
+        @Override
+        public void close() {
+            open = false;
         }
     }
 

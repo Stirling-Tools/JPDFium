@@ -16,7 +16,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfMerge;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.StorageOptions;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeLoader;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.QpdfLib;
@@ -25,11 +27,14 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -183,6 +188,127 @@ class PdfBookmarkEditorTest {
             assertEquals(3, doc.pageCount());
             assertEquals("Title A", doc.metadata("Title").orElse(null));
             assertEquals("Only", doc.bookmarks().getFirst().title());
+        }
+    }
+
+    @Test
+    void inMemoryOverloadsAgreeAndWorkOnQpdfXrefStreamOutput() throws Exception {
+        assumeTrue(QpdfLib.isMergeSupported(), "QPDF merge unavailable");
+        byte[] merged = QpdfLib.merge(List.of(bookmarkedPdf("A", 3), bookmarkedPdf("B", 2)));
+        assertTrue(usesXrefStream(merged), "QPDF output must exercise the xref stream path");
+
+        byte[] fromBytes = PdfBookmarkEditor.setBookmarks(merged, mergedOutline());
+        byte[] fromDoc;
+        try (PdfDocument doc = PdfDocument.open(merged)) {
+            fromDoc = PdfBookmarkEditor.setBookmarks(doc, mergedOutline());
+        }
+
+        for (byte[] result : List.of(fromBytes, fromDoc)) {
+            try (PdfDocument doc = PdfDocument.open(result)) {
+                assertEquals(5, doc.pageCount());
+                assertOutline(doc.bookmarks());
+            }
+        }
+
+        // Empty/null bookmarks return the document bytes unchanged in memory.
+        byte[] plain = bookmarkedPdf("A", 3);
+        try (PdfDocument doc = PdfDocument.open(plain)) {
+            assertEquals(3, doc.pageCount());
+            assertTrue(PdfBookmarkEditor.setBookmarks(doc, List.of()).length > 0);
+        }
+        assertEquals(PdfBookmarkEditor.setBookmarks(plain, List.of()).length, plain.length);
+        assertEquals(PdfBookmarkEditor.setBookmarks((byte[]) null, mergedOutline()), null);
+    }
+
+    @Test
+    void inMemoryOverloadsCreateNoTempFiles() throws Exception {
+        byte[] pdf = bookmarkedPdf("T", 5);
+        Path inputFile = write("in-mem-probe.pdf", pdf);
+        Path readOnlyTmp = Files.createDirectories(tmp.resolve("ro-tmp"));
+        Path probeLog = tmp.resolve("probe.log");
+        boolean posix = Files.getFileStore(readOnlyTmp).supportsFileAttributeView("posix");
+        assumeTrue(posix, "read-only tmpdir probe requires POSIX permissions");
+        Files.setPosixFilePermissions(readOnlyTmp, PosixFilePermissions.fromString("r-x------"));
+        Process proc = null;
+        try {
+            // Launch a child JVM with java.io.tmpdir fixed to a non-writable directory at
+            // startup (JDK caches java.io.tmpdir in StaticProperty), so any call to
+            // Files.createTempFile fails immediately with AccessDeniedException.
+            String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            ProcessBuilder pb = new ProcessBuilder(
+                    javaBin,
+                    "--enable-native-access=ALL-UNNAMED",
+                    "-Djava.io.tmpdir=" + readOnlyTmp,
+                    "-Djpdfium.native.sweep=false",
+                    "-cp", System.getProperty("java.class.path"),
+                    NoTempProbe.class.getName(),
+                    inputFile.toString());
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(probeLog.toFile());
+            proc = pb.start();
+            assertTrue(proc.waitFor(60, TimeUnit.SECONDS), "no-temp probe timed out");
+            String output = Files.readString(probeLog, StandardCharsets.UTF_8);
+            assertEquals(0, proc.exitValue(),
+                    "in-memory overloads attempted to create a temp file:\n" + output);
+        } finally {
+            if (proc != null && proc.isAlive()) {
+                proc.destroyForcibly();
+                proc.waitFor(5, TimeUnit.SECONDS);
+            }
+            Files.setPosixFilePermissions(
+                    readOnlyTmp, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @SuppressWarnings("PMD.PublicMemberInNonPublicType") // entry point for child JVM probe
+    public static final class NoTempProbe {
+        private NoTempProbe() {}
+
+        public static void main(String[] args) throws Exception {
+            byte[] pdf = Files.readAllBytes(Path.of(args[0]));
+            List<Bookmark> outline = mergedOutline();
+            byte[] fromBytes = PdfBookmarkEditor.setBookmarks(pdf, outline);
+            byte[] fromDoc;
+            try (PdfDocument doc = PdfDocument.open(pdf)) {
+                fromDoc = PdfBookmarkEditor.setBookmarks(doc, outline);
+            }
+            for (byte[] result : List.of(fromBytes, fromDoc)) {
+                try (PdfDocument doc = PdfDocument.open(result)) {
+                    if (doc.pageCount() != 5 || doc.bookmarks().size() != 2) {
+                        throw new AssertionError("unexpected bookmark result");
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void inMemoryOverloadsEnforceMaxSaveResultBytesOnCombinedOutput() throws Exception {
+        byte[] pdf = bookmarkedPdf("T", 5);
+        int baseLen;
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            baseLen = doc.saveBytes().length;
+        }
+        int fullLen = PdfBookmarkEditor.setBookmarks(pdf, mergedOutline()).length;
+        assertTrue(fullLen > baseLen, "bookmark appendix must increase output size");
+        long midCap = baseLen + Math.max(1L, (fullLen - baseLen) / 2L);
+        String prevCap = System.getProperty("jpdfium.maxSaveResultBytes");
+        try {
+            System.setProperty("jpdfium.maxSaveResultBytes", String.valueOf(midCap));
+            JPDFiumException bytesEx = assertThrows(JPDFiumException.class,
+                    () -> PdfBookmarkEditor.setBookmarks(pdf, mergedOutline()));
+            assertEquals(JpdfiumLib.ERR_TOO_LARGE, bytesEx.nativeCode());
+            try (PdfDocument doc = PdfDocument.open(pdf)) {
+                JPDFiumException docEx = assertThrows(JPDFiumException.class,
+                        () -> PdfBookmarkEditor.setBookmarks(doc, mergedOutline()));
+                assertEquals(JpdfiumLib.ERR_TOO_LARGE, docEx.nativeCode());
+            }
+        } finally {
+            if (prevCap == null) {
+                System.clearProperty("jpdfium.maxSaveResultBytes");
+            } else {
+                System.setProperty("jpdfium.maxSaveResultBytes", prevCap);
+            }
         }
     }
 
