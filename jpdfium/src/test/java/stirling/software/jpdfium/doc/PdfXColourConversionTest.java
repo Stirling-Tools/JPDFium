@@ -35,6 +35,7 @@ import org.junit.jupiter.api.io.TempDir;
 import javax.imageio.ImageIO;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.WritableRaster;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -85,6 +86,83 @@ class PdfXColourConversionTest {
         try (PDDocument doc = Loader.loadPDF(out)) {
             List<Float> black = operands(tokens(doc.getPage(0).getContents().readAllBytes()), "k").getFirst();
             assertTrue(black.get(0) > 0f, "rich black expected when neutralsToBlack is off");
+        }
+    }
+
+    @Test
+    void jpegImageConvertsToCmykJpegWithExpectedColors() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        final int red = 200;
+        final int green = 60;
+        final int blue = 30;
+        final int secondRed = 40;
+        final int secondGreen = 80;
+        final int secondBlue = 200;
+        BufferedImage rgb = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < rgb.getHeight(); y++) {
+            for (int x = 0; x < rgb.getWidth(); x++) {
+                int colour = x < 48
+                        ? (red << 16 | green << 8 | blue)
+                        : (secondRed << 16 | secondGreen << 8 | secondBlue);
+                rgb.setRGB(x, y, colour);
+            }
+        }
+        ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(rgb, "jpeg", jpeg), "JPEG writer missing");
+        byte[] input;
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(new PDRectangle(64, 64));
+            doc.addPage(page);
+            PDImageXObject image = PDImageXObject.createFromByteArray(
+                    doc, jpeg.toByteArray(), "solid");
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.drawImage(image, 0, 0, 64, 64);
+            }
+            input = save(doc);
+        }
+
+        byte[] out = convert(input, PdfXStandard.PDF_X_4);
+        IccCmykTransform transform = new IccCmykTransform(PdfIccProfiles.compactCmyk());
+        int[] expected = new int[4];
+        transform.toCmyk(red, green, blue, expected);
+        int[] expectedSecond = new int[4];
+        transform.toCmyk(secondRed, secondGreen, secondBlue, expectedSecond);
+        try (PDDocument doc = Loader.loadPDF(out)) {
+            PDResources resources = doc.getPage(0).getResources();
+            PDImageXObject converted = null;
+            for (COSName name : resources.getXObjectNames()) {
+                if (resources.getXObject(name) instanceof PDImageXObject image) {
+                    converted = image;
+                    break;
+                }
+            }
+            assertNotNull(converted, "converted image missing");
+            assertEquals(COSName.DEVICECMYK, converted.getCOSObject()
+                    .getDictionaryObject(COSName.COLORSPACE), "image must become DeviceCMYK");
+            assertTrue(String.valueOf(converted.getCOSObject()
+                    .getDictionaryObject(COSName.FILTER)).contains("DCT"),
+                    "JPEG source must stay a DCTDecode image");
+            byte[] jpegBytes;
+            try (var rawIn = converted.getCOSObject().createRawInputStream()) {
+                jpegBytes = rawIn.readAllBytes();
+            }
+            assertTrue(hasSubsampledSof(jpegBytes),
+                    "default quality conversion should write a subsampled JPEG");
+            WritableRaster raster = converted.getRawRaster();
+            int[] actual = raster.getPixel(
+                    raster.getWidth() / 2, raster.getHeight() / 2, (int[]) null);
+            for (int channel = 0; channel < 4; channel++) {
+                assertTrue(Math.abs(actual[channel] - expected[channel]) <= 25,
+                        "converted JPEG channel " + channel + " was " + actual[channel]
+                                + " expected " + expected[channel]);
+            }
+            int[] actualSecond = raster.getPixel(
+                    raster.getWidth() - 4, raster.getHeight() / 2, (int[]) null);
+            for (int channel = 0; channel < 4; channel++) {
+                assertTrue(Math.abs(actualSecond[channel] - expectedSecond[channel]) <= 25,
+                        "second region channel " + channel + " was " + actualSecond[channel]
+                                + " expected " + expectedSecond[channel]);
+            }
         }
     }
 
@@ -651,5 +729,39 @@ class PdfXColourConversionTest {
             }
         }
         return out;
+    }
+
+    /** True when the JPEG SOF marker contains at least one subsampled component (not 4:4:4). */
+    private static boolean hasSubsampledSof(byte[] jpeg) {
+        int i = 0;
+        while (i + 1 < jpeg.length) {
+            if ((jpeg[i] & 0xFF) != 0xFF) {
+                i++;
+                continue;
+            }
+            while (i + 1 < jpeg.length && (jpeg[i + 1] & 0xFF) == 0xFF) {
+                i++;
+            }
+            if (i + 1 >= jpeg.length) break;
+            int marker = jpeg[i + 1] & 0xFF;
+            i += 2;
+            if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+            if (marker == 0xD9 || marker == 0xDA) break;
+            if (i + 2 > jpeg.length) break;
+            int len = ((jpeg[i] & 0xFF) << 8) | (jpeg[i + 1] & 0xFF);
+            if (len < 2 || i + len > jpeg.length) break;
+            if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
+                if (len < 8) return false;
+                int components = jpeg[i + 7] & 0xFF;
+                if (8 + components * 3 > len) return false;
+                for (int c = 0; c < components; c++) {
+                    int hv = jpeg[i + 8 + c * 3 + 1] & 0xFF;
+                    if (hv != 0x11) return true;
+                }
+                return false;
+            }
+            i += len;
+        }
+        return false;
     }
 }

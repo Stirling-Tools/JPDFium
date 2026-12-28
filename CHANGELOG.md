@@ -278,6 +278,12 @@ publishing workflows, not library releases, so they are not listed here.
   keep cached dimensions and must be reopened. An 800-page vector document
   rotated in 23 ms instead of 76 ms in the Stirling-PDF endpoint.
 
+- PDF/X image conversion reuses one CMYK scratch buffer, drops stream copy
+  buffering, and encodes JPEG sources with subsampled CMYK (Rust) or YCCK
+  (libjpeg-turbo) below quality 95 (4:4:4 at quality 95 and above). On a
+  24-page image-heavy PDF/X-4 request, conversion time fell from 3.9 s to 1.5 s
+  and output fell from 65 MB to 49 MB.
+
 ### Fixed
 
 - Page object mark names are read through the four-argument
