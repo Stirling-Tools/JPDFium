@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -42,6 +43,7 @@ import stirling.software.jpdfium.model.PdfVersion;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.exception.RedactIncompleteException;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.transform.PdfPageGeometry;
 
@@ -1127,6 +1129,70 @@ class PdfXConverterTest {
             }
             pdfbox.save(out);
             return out.toByteArray();
+        }
+    }
+
+    @Test
+    void fileConversionEnforcesMaxSaveResultBytesWhenPageBoxesUnchanged() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        Path dir = Files.createTempDirectory("jpdfium-pdfx-cap-");
+        String prevCap = System.getProperty("jpdfium.maxSaveResultBytes");
+        try {
+            Path in = dir.resolve("in.pdf");
+            Path outOk = dir.resolve("ok.pdf");
+            Path outFail = dir.resolve("fail.pdf");
+            byte[] src = Files.readAllBytes(resource("/pdfs/general/minimal.pdf"));
+            Files.write(in, src);
+            PdfXOptions opts = PdfXOptions.builder()
+                    .standard(PdfXStandard.PDF_X_4)
+                    .useCompactCmyk()
+                    .title("cap")
+                    .build();
+            PdfXConverter.applyMetadata(in, outOk, opts);
+            long initialSize;
+            try (PdfDocument doc = PdfDocument.open(in)) {
+                try (PdfPage page = doc.page(0)) {
+                    if (page.getTrimBox().isEmpty() && page.getArtBox().isEmpty()) {
+                        page.setTrimBox(page.getCropBox().orElseGet(page::getMediaBox));
+                    }
+                }
+                doc.setMetadata("Title", "cap");
+                initialSize = doc.saveBytes().length;
+            }
+            long convertedSize = Files.size(outOk);
+            assumeTrue(convertedSize > initialSize + 512,
+                    "converted PDF/X output must grow past initial save size");
+            long midCap = initialSize + 256;
+            System.setProperty("jpdfium.maxSaveResultBytes", String.valueOf(midCap));
+            JPDFiumException ex = assertThrows(JPDFiumException.class,
+                    () -> PdfXConverter.applyMetadata(in, outFail, opts));
+            assertEquals(JpdfiumLib.ERR_TOO_LARGE, ex.nativeCode());
+            assertFalse(Files.exists(outFail));
+
+            // Both in-memory overloads must enforce the same cap when page boxes are unchanged.
+            JPDFiumException bytesEx = assertThrows(JPDFiumException.class,
+                    () -> PdfXConverter.applyMetadata(src, opts));
+            assertEquals(JpdfiumLib.ERR_TOO_LARGE, bytesEx.nativeCode());
+            try (PdfDocument doc = PdfDocument.open(src)) {
+                JPDFiumException docEx = assertThrows(JPDFiumException.class,
+                        () -> PdfXConverter.applyMetadata(doc, opts));
+                assertEquals(JpdfiumLib.ERR_TOO_LARGE, docEx.nativeCode());
+            }
+        } finally {
+            if (prevCap == null) {
+                System.clearProperty("jpdfium.maxSaveResultBytes");
+            } else {
+                System.setProperty("jpdfium.maxSaveResultBytes", prevCap);
+            }
+            try (Stream<Path> s = Files.walk(dir)) {
+                s.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (IOException ignored) {
+                        // Best-effort temp directory cleanup in test teardown.
+                    }
+                });
+            }
         }
     }
 }
