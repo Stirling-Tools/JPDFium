@@ -61,14 +61,18 @@ class HandleRegistry {
             // CAS, not load-then-store: two concurrent adds could otherwise
             // claim the same slot and the second store would overwrite (leak)
             // the first handle. Costs almost nothing on this cold path.
-            if ((cur == nullptr || cur == tombstone()) &&
-                slots_[idx].compare_exchange_strong(cur, w, std::memory_order_acq_rel)) {
-                count_.fetch_add(1, std::memory_order_relaxed);
-                return;
+            while (cur == nullptr || cur == tombstone()) {
+                if (slots_[idx].compare_exchange_weak(cur, w, std::memory_order_acq_rel,
+                                                      std::memory_order_acquire)) {
+                    count_.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
             }
         }
         std::lock_guard<std::mutex> lock(overflow_mutex_);
-        overflow_.insert(w);
+        if (overflow_.insert(w).second) {
+            overflow_count_.fetch_add(1, std::memory_order_release);
+        }
     }
 
     void remove(const void* w) {
@@ -79,13 +83,17 @@ class HandleRegistry {
             size_t idx = (i + hash(w)) % kSlots;
             const void* cur = slots_[idx].load(std::memory_order_acquire);
             if (cur == nullptr) break;
-            if (cur == w) {
-                slots_[idx].store(tombstone(), std::memory_order_release);
+            if (cur == w &&
+                slots_[idx].compare_exchange_strong(cur, tombstone(), std::memory_order_acq_rel,
+                                                    std::memory_order_acquire)) {
                 count_.fetch_sub(1, std::memory_order_relaxed);
             }
         }
+        if (overflow_count_.load(std::memory_order_acquire) == 0) return;
         std::lock_guard<std::mutex> lock(overflow_mutex_);
-        overflow_.erase(w);
+        if (overflow_.erase(w) > 0) {
+            overflow_count_.fetch_sub(1, std::memory_order_release);
+        }
     }
 
     void snapshot(std::vector<const void*>& out) const {
@@ -107,6 +115,7 @@ class HandleRegistry {
             if (cur == w) return true;
             // tombstone: keep probing, a later slot may still hold it.
         }
+        if (overflow_count_.load(std::memory_order_acquire) == 0) return false;
         std::lock_guard<std::mutex> lock(overflow_mutex_);
         return overflow_.find(w) != overflow_.end();
     }
@@ -134,6 +143,7 @@ class HandleRegistry {
 
     mutable std::atomic<const void*> slots_[kSlots]{};
     mutable std::atomic<size_t> count_{0};
+    mutable std::atomic<size_t> overflow_count_{0};
     mutable std::mutex overflow_mutex_;
     std::unordered_set<const void*> overflow_;
 };

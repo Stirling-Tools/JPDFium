@@ -187,6 +187,11 @@ struct DocCore {
     // later redaction commit cannot clear this: only a full strict-crop audit
     // that passes on the same page may remove the entry.
     std::set<int32_t> strictCropIncompletePages{};
+    // Pages whose native crop failed after mutating content (or on an
+    // unverifiable fallback failure). Kept separate from
+    // strictCropIncompletePages so Java's rect-tracked clear API cannot erase
+    // a failure whose original rectangle Java never recorded.
+    std::set<int32_t> strictCropMutatedFailedPages{};
     int32_t unappliedRedactMarksCount = 0;
     // Structural generation: bumped whenever native state is freed and
     // replaced (document reload, page raster replacement). Pages capture it
@@ -263,7 +268,8 @@ struct DocCore {
     // not resolved by a later successful commit on that same page - see
     // incompleteRedactPages.
     bool hasIncompleteRedaction() const {
-        return !incompleteRedactPages.empty() || !strictCropIncompletePages.empty();
+        return !incompleteRedactPages.empty() || !strictCropIncompletePages.empty() ||
+               !strictCropMutatedFailedPages.empty();
     }
 
     void addRedactLiteral(const char* s) {
@@ -590,6 +596,7 @@ inline DocWrapper* decodeDoc(int64_t h) {
 // freed PDFium state. jpdfium_page_close still deletes the wrapper, so the
 // stale check must not be duplicated there.
 inline PageWrapper* decodePage(int64_t h) {
+    if (h <= 0) return nullptr;
     PageWrapper* pw = reinterpret_cast<PageWrapper*>(static_cast<uintptr_t>(h));
     return pageAlive(pw) ? pw : nullptr;
 }

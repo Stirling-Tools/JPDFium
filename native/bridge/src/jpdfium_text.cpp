@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,11 +51,59 @@ static char* putJsonUint(char* cur, char* end, unsigned value) {
 }
 
 static char* putJsonDouble(char* cur, char* end, double value) {
+    if (cur >= end) return cur;
+    const size_t avail = static_cast<size_t>(end - cur);
+    if (!std::isfinite(value)) {
+        if (avail > 1) {
+            *cur++ = '0';
+        }
+        return cur;
+    }
     // Precision 6 general format matches the previous "%g" output.
     auto result = std::to_chars(cur, end, value, std::chars_format::general, 6);
     if (result.ec == std::errc()) return result.ptr;
-    int n = std::snprintf(cur, static_cast<size_t>(end - cur), "%g", value);
-    return n > 0 ? cur + n : cur;
+    int n = std::snprintf(cur, avail, "%g", value);
+    if (n <= 0) return cur;
+    return static_cast<size_t>(n) < avail ? cur + n : cur + avail - 1;
+}
+
+static void appendJsonEscapedStr(std::string& out, const char* s) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (const char* p = s; *p; ++p) {
+        const auto c = static_cast<unsigned char>(*p);
+        switch (c) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (c < 0x20) {
+                    out += "\\u00";
+                    out.push_back(kHex[(c >> 4) & 0x0F]);
+                    out.push_back(kHex[c & 0x0F]);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
 }
 
 // UTF-8 -> UTF-16LE for FPDFText_FindStart (PDFium expects UTF-16LE, not wchar_t).
@@ -216,7 +265,11 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
 
         int count = FPDFText_CountChars(tp.get());
         std::string out;
-        out.reserve(static_cast<size_t>(count > 0 ? count : 0) * 96 + 2);
+        if (count > 0) {
+            const size_t est = std::min<size_t>(static_cast<size_t>(count) * 96 + 2,
+                                                size_t{16} * size_t{1024} * size_t{1024});
+            out.reserve(est);
+        }
         out.push_back('[');
         bool first = true;
 
@@ -240,11 +293,10 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
             // JSON never carries uninitialised stack bytes.
             std::memset(fontbuf, 0, sizeof(fontbuf));
             FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
+            fontbuf[sizeof(fontbuf) - 1] = '\0';
             float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
 
-            // Worst case is about 660 bytes: 510 of escaped font name plus
-            // keys and numbers.
-            char tmp[768];
+            char tmp[256];
             char* cur = tmp;
             char* const tmpEnd = tmp + sizeof(tmp);
             if (!first) out.push_back(',');
@@ -262,10 +314,9 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
             cur = putJsonLit(cur, ",\"h\":");
             cur = putJsonDouble(cur, tmpEnd, t - b);
             cur = putJsonLit(cur, ",\"font\":\"");
-            for (const char* c = fontbuf; *c; ++c) {
-                if (*c == '"' || *c == '\\') *cur++ = '\\';
-                *cur++ = *c;
-            }
+            out.append(tmp, static_cast<size_t>(cur - tmp));
+            appendJsonEscapedStr(out, fontbuf);
+            cur = tmp;
             cur = putJsonLit(cur, "\",\"size\":");
             cur = putJsonDouble(cur, tmpEnd, static_cast<double>(size));
             *cur++ = '}';

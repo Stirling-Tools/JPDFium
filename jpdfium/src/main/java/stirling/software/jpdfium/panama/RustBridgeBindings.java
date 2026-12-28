@@ -120,7 +120,7 @@ public final class RustBridgeBindings {
      * compression than standard DEFLATE.
      *
      * @param pdfBytes         source PDF bytes
-     * @param zopfliIterations zopfli iteration count (5=fast, 15=default, 100=maximum)
+     * @param zopfliIterations zopfli iteration count (5=fast, 15=default, 50=maximum)
      * @return compressed PDF bytes, or {@code null} if Rust is unavailable or
      *         compression failed
      */

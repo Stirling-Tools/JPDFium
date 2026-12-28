@@ -221,4 +221,5 @@ FPDF_PAGEOBJECTMARK markRedactionCover(FPDF_PAGEOBJECT cover, const FS_RECTF& ar
                                        FPDF_PAGEOBJECTMARK shared);
 bool auditNoSurvivorsInRegion(FPDF_PAGE page, const std::vector<FS_RECTF>& regions,
                               const std::vector<FPDF_PAGEOBJECT>& exclude);
+bool pageSafeForEpdfRedact(FPDF_PAGE page) noexcept;
 void deletePatternCache(void* p);

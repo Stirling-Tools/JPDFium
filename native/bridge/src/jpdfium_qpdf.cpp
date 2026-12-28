@@ -325,10 +325,6 @@ void deduplicateImages(QPDF& pdf) {
     }
 }
 
-extern "C" int32_t jpdfium_rust_encode_ccitt_g4(const uint8_t*, int64_t, int32_t, int32_t, int32_t,
-                                                uint8_t**, int64_t*);
-extern "C" void jpdfium_rust_free(uint8_t*);
-
 struct RustBuffer {
     uint8_t* ptr = nullptr;
     ~RustBuffer() {
@@ -765,7 +761,8 @@ std::vector<OutlineNode> collectOutlines(std::vector<PageSelection> const& selec
 // Rebuilds one sibling chain and returns its first item, with `last` set for the parent's /Last.
 // Only GoTo page destinations are restored; URI and file actions keep their title and hierarchy
 // but lose the action.
-QPDFObjectHandle buildOutlineList(QPDF& doc, std::vector<OutlineNode> const& nodes,
+QPDFObjectHandle buildOutlineList(QPDF& doc, std::vector<QPDFObjectHandle> const& allPages,
+                                  std::vector<OutlineNode> const& nodes,
                                   QPDFObjectHandle const& parent, OutputPageMap const& outputPages,
                                   QPDFObjectHandle& last) {
     if (nodes.empty()) return QPDFObjectHandle::newNull();
@@ -784,8 +781,9 @@ QPDFObjectHandle buildOutlineList(QPDF& doc, std::vector<OutlineNode> const& nod
             auto pagesBySource = outputPages.find(node.source);
             if (pagesBySource != outputPages.end()) {
                 auto found = pagesBySource->second.find(node.page);
-                if (found != pagesBySource->second.end()) {
-                    QPDFObjectHandle page = doc.getAllPages()[static_cast<size_t>(found->second)];
+                if (found != pagesBySource->second.end() && found->second >= 0 &&
+                    static_cast<size_t>(found->second) < allPages.size()) {
+                    QPDFObjectHandle page = allPages[static_cast<size_t>(found->second)];
                     item.replaceKey("/Dest", QPDFObjectHandle::newArray(
                                                  {page, QPDFObjectHandle::newName("/Fit")}));
                 }
@@ -797,7 +795,7 @@ QPDFObjectHandle buildOutlineList(QPDF& doc, std::vector<OutlineNode> const& nod
 
         QPDFObjectHandle lastChild;
         QPDFObjectHandle firstChild =
-            buildOutlineList(doc, node.children, item, outputPages, lastChild);
+            buildOutlineList(doc, allPages, node.children, item, outputPages, lastChild);
         if (!firstChild.isNull()) {
             item.replaceKey("/First", firstChild);
             item.replaceKey("/Last", lastChild);
@@ -822,8 +820,10 @@ void installOutlines(QPDF& doc, std::vector<OutlineNode> const& outlines,
 
     QPDFObjectHandle outlineRoot = doc.makeIndirectObject(QPDFObjectHandle::newDictionary());
     outlineRoot.replaceKey("/Type", QPDFObjectHandle::newName("/Outlines"));
+    const std::vector<QPDFObjectHandle> allPages = doc.getAllPages();
     QPDFObjectHandle last;
-    QPDFObjectHandle first = buildOutlineList(doc, outlines, outlineRoot, outputPages, last);
+    QPDFObjectHandle first =
+        buildOutlineList(doc, allPages, outlines, outlineRoot, outputPages, last);
     outlineRoot.replaceKey("/First", first);
     outlineRoot.replaceKey("/Last", last);
     long long visible = 0;
@@ -1030,6 +1030,7 @@ QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int
             if (!in || len <= 0) continue;
 
             auto src = QPDF::create();
+            src->setSuppressWarnings(true);
             src->processMemoryFile("merge-src", reinterpret_cast<const char*>(in),
                                    static_cast<size_t>(len));
             sources.push_back(src);
@@ -1935,20 +1936,28 @@ void setToUnicode(QPDF& qpdf, QPDFObjectHandle font, std::map<uint32_t, FT_ULong
     std::string entries;
     size_t count = 0;
     for (auto [code, u] : codes) {
+        if (u > 0x10FFFFul) continue;
         char entry[40];
         int n = std::snprintf(entry, sizeof entry, twoByte ? "<%04X> " : "<%02X> ", code);
-        if (u > 0xFFFF)
-            std::snprintf(entry + n, sizeof entry - n, "<%04lX%04lX>\n",
-                          0xD800 + ((u - 0x10000) >> 10), 0xDC00 + ((u - 0x10000) & 0x3FF));
-        else
-            std::snprintf(entry + n, sizeof entry - n, "<%04lX>\n", u);
+        if (n < 0 || static_cast<size_t>(n) >= sizeof entry) continue;
+        const size_t rem = sizeof entry - static_cast<size_t>(n);
+        int m = 0;
+        if (u > 0xFFFFul) {
+            m = std::snprintf(entry + n, rem, "<%04lX%04lX>\n", 0xD800ul + ((u - 0x10000ul) >> 10),
+                              0xDC00ul + ((u - 0x10000ul) & 0x3FFul));
+        } else {
+            m = std::snprintf(entry + n, rem, "<%04lX>\n", u);
+        }
+        if (m < 0 || static_cast<size_t>(m) >= rem) continue;
         entries += entry;
         ++count;
-        if (count % 100 == 0 || count == codes.size()) {
-            cmap +=
-                std::to_string((count - 1) % 100 + 1) + " beginbfchar\n" + entries + "endbfchar\n";
+        if (count % 100 == 0) {
+            cmap += "100 beginbfchar\n" + entries + "endbfchar\n";
             entries.clear();
         }
+    }
+    if (!entries.empty()) {
+        cmap += std::to_string((count - 1) % 100 + 1) + " beginbfchar\n" + entries + "endbfchar\n";
     }
     cmap += "endcmap CMapName currentdict /CMap defineresource pop end end\n";
     font.replaceKey("/ToUnicode", QPDFObjectHandle::newStream(&qpdf, cmap));
@@ -2196,14 +2205,26 @@ void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool sy
         if (auto it = unicodeOf.find(gid); !u && gid && it != unicodeOf.end()) u = it->second;
         if (!symbolic && !enc.namedBase &&
             (differs || u != baseEncodingUnicode(BaseEncoding::WinAnsi, code))) {
-            char name[64] = ".notdef";
-            if (differs)
-                std::snprintf(name, sizeof name, "%s", enc.differences.at(code).c_str());
-            else if (!gid || !FT_HAS_GLYPH_NAMES(face) ||
-                     FT_Get_Glyph_Name(face, gid, name, sizeof name))
-                std::snprintf(name, sizeof name, u ? "uni%04lX" : ".notdef", u);
+            std::string glyphName;
+            if (differs) {
+                glyphName = enc.differences.at(code);
+            } else {
+                char name[64] = ".notdef";
+                if (gid && FT_HAS_GLYPH_NAMES(face) &&
+                    !FT_Get_Glyph_Name(face, gid, name, sizeof name) && name[0] != '\0') {
+                    glyphName = name;
+                } else if (u == 0) {
+                    glyphName = ".notdef";
+                } else if (u > 0xFFFFul) {
+                    std::snprintf(name, sizeof name, "u%lX", u);
+                    glyphName = name;
+                } else {
+                    std::snprintf(name, sizeof name, "uni%04lX", u);
+                    glyphName = name;
+                }
+            }
             differences.appendItem(QPDFObjectHandle::newInteger(code));
-            differences.appendItem(QPDFObjectHandle::newName(std::string("/") + name));
+            differences.appendItem(QPDFObjectHandle::newName("/" + glyphName));
         }
         if (gid && u) codes[code] = u;
     }
