@@ -224,15 +224,7 @@ int32_t EncodeSamplesToCmykJpeg(const uint8_t* samples, int64_t samples_len, int
     const int format = FPDFBitmap_GetFormat(bitmap);
     const uint8_t* buffer = static_cast<const uint8_t*>(FPDFBitmap_GetBuffer(bitmap));
     if (buffer && format == FPDFBitmap_BGRA && width > 0 && height > 0 && stride >= width * 4) {
-        for (int y = 0; y < height && !transparent; ++y) {
-            const uint8_t* row = buffer + static_cast<size_t>(y) * static_cast<size_t>(stride);
-            for (int x = 0; x < width; ++x) {
-                if (row[static_cast<size_t>(x) * 4u + 3u] != 255) {
-                    transparent = true;
-                    break;
-                }
-            }
-        }
+        transparent = jpdfium_pixel_ops::hasTransparentPixel(buffer, width, height, stride);
     }
     FPDFBitmap_Destroy(bitmap);
     return transparent;

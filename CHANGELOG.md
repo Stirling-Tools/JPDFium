@@ -186,13 +186,15 @@ publishing workflows, not library releases, so they are not listed here.
   `PatternEngine.validateCreditCard` now runs Luhn validation in Java instead
   of crossing FFM under the domain lock.
 
-- Native hot paths for Skia alpha unpremultiplication, padded BGRA channel
-  swapping, RGB-to-CMYK LUT interpolation, and packed text font lookup now use
-  smaller constexpr tables, ARM NEON vector paths, hoisted loop constants, and
-  transparent `string_view` lookup with bit-identical output on macOS arm64.
-  The macOS arm64 `libjpdfium.dylib` shrinks by 64.5 KiB (8,573,536 to
-  8,507,504 bytes) after replacing the 64 KiB runtime-initialized unpremul
-  table with a 1 KiB constexpr reciprocal table.
+- Native hot paths for Skia alpha unpremultiplication, BGRA/RGBA channel
+  swapping, RGB-to-CMYK LUT interpolation, transparency and grayscale/bilevel
+  image scans, 1-bit bilevel packing, ASCII lowercasing, JSON escape scanning,
+  UTF-8 to UTF-16LE ASCII widening, and packed text font lookup now use smaller
+  constexpr tables, portable ARM NEON and x86-64 SSE2/SSSE3 vector paths,
+  hoisted loop constants, and transparent `string_view` lookup with
+  bit-identical output. Java pixel scans in `PdfDiff`, `PdfAutoCrop`, and
+  `BlankPageDetector` now use bulk `Arrays.mismatch` skipping, inward edge
+  scanning, and single-pass variance accumulation.
 
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The

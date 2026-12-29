@@ -100,38 +100,69 @@ public final class BlankPageDetector {
         return isBlank(rawPage, pageWidth, pageHeight, 0.01);
     }
 
-    private static boolean isUniform(byte[] pixels, int width, int height, double threshold) {
+    static boolean isUniform(byte[] pixels, int width, int height, double threshold) {
         if (pixels.length < 4) return true;
 
-        // Calculate mean color
-        long sumR = 0;
-        long sumG = 0;
-        long sumB = 0;
         int count = width * height;
-        for (int i = 0; i < count && i * 4 + 2 < pixels.length; i++) {
-            sumR += pixels[i * 4] & 0xFF;
-            sumG += pixels[i * 4 + 1] & 0xFF;
-            sumB += pixels[i * 4 + 2] & 0xFF;
-        }
-        double meanR = (double) sumR / count;
-        double meanG = (double) sumG / count;
-        double meanB = (double) sumB / count;
+        // Original loop condition: i * 4 + 2 < pixels.length
+        int n = Math.min(count, (pixels.length + 1) / 4);
 
-        // Calculate variance
-        double varR = 0;
-        double varG = 0;
-        double varB = 0;
-        for (int i = 0; i < count && i * 4 + 2 < pixels.length; i++) {
-            double dr = (pixels[i * 4] & 0xFF) - meanR;
-            double dg = (pixels[i * 4 + 1] & 0xFF) - meanG;
-            double db = (pixels[i * 4 + 2] & 0xFF) - meanB;
-            varR += dr * dr;
-            varG += dg * dg;
-            varB += db * db;
+        double varR;
+        double varG;
+        double varB;
+        if (n == count) {
+            // Single-pass integer sums and sums of squares; bounds check hoisted.
+            long sumR = 0;
+            long sumG = 0;
+            long sumB = 0;
+            long sumSqR = 0;
+            long sumSqG = 0;
+            long sumSqB = 0;
+            for (int i = 0, off = 0; i < n; i++, off += 4) {
+                int r = pixels[off] & 0xFF;
+                int g = pixels[off + 1] & 0xFF;
+                int b = pixels[off + 2] & 0xFF;
+                sumR += r;
+                sumG += g;
+                sumB += b;
+                sumSqR += (long) r * r;
+                sumSqG += (long) g * g;
+                sumSqB += (long) b * b;
+            }
+            double meanR = (double) sumR / count;
+            double meanG = (double) sumG / count;
+            double meanB = (double) sumB / count;
+            varR = Math.max(0.0, (double) sumSqR / count - meanR * meanR);
+            varG = Math.max(0.0, (double) sumSqG / count - meanG * meanG);
+            varB = Math.max(0.0, (double) sumSqB / count - meanB * meanB);
+        } else {
+            // Truncated buffer: keep exact two-pass semantics.
+            long sumR = 0;
+            long sumG = 0;
+            long sumB = 0;
+            for (int i = 0, off = 0; i < n; i++, off += 4) {
+                sumR += pixels[off] & 0xFF;
+                sumG += pixels[off + 1] & 0xFF;
+                sumB += pixels[off + 2] & 0xFF;
+            }
+            double meanR = (double) sumR / count;
+            double meanG = (double) sumG / count;
+            double meanB = (double) sumB / count;
+            varR = 0;
+            varG = 0;
+            varB = 0;
+            for (int i = 0, off = 0; i < n; i++, off += 4) {
+                double dr = (pixels[off] & 0xFF) - meanR;
+                double dg = (pixels[off + 1] & 0xFF) - meanG;
+                double db = (pixels[off + 2] & 0xFF) - meanB;
+                varR += dr * dr;
+                varG += dg * dg;
+                varB += db * db;
+            }
+            varR /= count;
+            varG /= count;
+            varB /= count;
         }
-        varR /= count;
-        varG /= count;
-        varB /= count;
 
         // Normalize to 0-1 range (variance of 255^2 = max)
         double normalizedVariance = (varR + varG + varB) / (3.0 * 255.0 * 255.0);

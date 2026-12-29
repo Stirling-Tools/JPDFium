@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "jpdfium_pixel_ops.h"
@@ -446,6 +447,367 @@ void TestCmykLut() {
     }
 }
 
+constexpr size_t kWidths[] = {0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65};
+constexpr size_t kOffsets[] = {0, 1, 7, 15};
+
+void TestSwapBgraRowCopy() {
+    constexpr size_t kTailSentinel = 32;
+    constexpr uint8_t kSentinel = 0xC3;
+    for (size_t width : kWidths) {
+        for (size_t offset : kOffsets) {
+            const size_t bytes = width * 4;
+            std::vector<uint8_t> src_storage(offset + bytes + kTailSentinel, kSentinel);
+            FillPattern(src_storage.data() + offset, width, static_cast<unsigned>(offset + 1));
+            const std::vector<uint8_t> src_original = src_storage;
+            std::vector<uint8_t> got(offset + bytes + kTailSentinel, kSentinel);
+            std::vector<uint8_t> want(offset + bytes + kTailSentinel, kSentinel);
+            for (size_t i = 0; i < width; ++i) {
+                const uint8_t* s = src_storage.data() + offset + i * 4;
+                uint8_t* d = want.data() + offset + i * 4;
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+            jpdfium_pixel_ops::swapBgraRowCopy(src_storage.data() + offset, got.data() + offset,
+                                               width);
+            Check(got == want, "swapBgraRowCopy matches scalar reference");
+            Check(src_storage == src_original, "swapBgraRowCopy leaves source untouched");
+        }
+    }
+}
+
+void TestHasTransparentPixel() {
+    constexpr int kPads[] = {0, 1, 3, 7, 15};
+    constexpr uint8_t kBadAlphas[] = {0, 1, 127, 128, 254};
+    for (size_t width : kWidths) {
+        for (int pad : kPads) {
+            const int w = static_cast<int>(width);
+            const int h = 3;
+            const int stride = w * 4 + pad;
+            std::vector<uint8_t> base(static_cast<size_t>(stride) * static_cast<size_t>(h), 0x5A);
+            FillPattern(base.data(), width * static_cast<size_t>(h), 7);
+            for (size_t i = 0; i < width * static_cast<size_t>(h); ++i) {
+                base[i * 4 + 3] = 255;
+            }
+            // Repack rows to the padded stride.
+            std::vector<uint8_t> padded(static_cast<size_t>(stride) * static_cast<size_t>(h), 0x5A);
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(padded.data() + static_cast<size_t>(y) * stride,
+                            base.data() + static_cast<size_t>(y) * width * 4, width * 4);
+            }
+            Check(!jpdfium_pixel_ops::hasTransparentPixel(padded.data(), w, h, stride),
+                  "hasTransparentPixel all-opaque returns false");
+            if (w == 0) continue;
+            const size_t positions[3] = {0, width / 2, width - 1};
+            for (int row : {0, h / 2, h - 1}) {
+                for (size_t pos : positions) {
+                    for (uint8_t alpha : kBadAlphas) {
+                        std::vector<uint8_t> test = padded;
+                        test[static_cast<size_t>(row) * stride + pos * 4 + 3] = alpha;
+                        Check(jpdfium_pixel_ops::hasTransparentPixel(test.data(), w, h, stride),
+                              "hasTransparentPixel detects translucent pixel");
+                    }
+                }
+            }
+        }
+    }
+}
+
+void CheckOpaqueGrayBuffer(const std::vector<uint8_t>& buf, int w, int h, int stride, int bpp,
+                           bool hasAlpha, bool want_opaque, bool want_gray, const char* what) {
+    bool opaque = !want_opaque;
+    bool gray = !want_gray;
+    jpdfium_pixel_ops::scanOpaqueAndGray(buf.data(), w, h, stride, bpp, hasAlpha, opaque, gray);
+    Check(opaque == want_opaque && gray == want_gray, what);
+}
+
+void TestScanOpaqueAndGray() {
+    constexpr int kPads[] = {0, 1, 5};
+    for (size_t width : kWidths) {
+        for (int pad : kPads) {
+            const int w = static_cast<int>(width);
+            const int h = 3;
+            for (int bpp : {3, 4}) {
+                const int stride = w * bpp + pad;
+                const size_t total = static_cast<size_t>(stride) * static_cast<size_t>(h);
+                std::vector<uint8_t> base(total, 0x77);
+                for (int y = 0; y < h; ++y) {
+                    for (int x = 0; x < w; ++x) {
+                        uint8_t* p = base.data() + static_cast<size_t>(y) * stride + x * bpp;
+                        const uint8_t g = static_cast<uint8_t>((x * 37 + y * 13) & 0xFF);
+                        p[0] = g;
+                        p[1] = g;
+                        p[2] = g;
+                        if (bpp == 4) p[3] = 255;
+                    }
+                }
+                const bool alpha = bpp == 4;
+                CheckOpaqueGrayBuffer(base, w, h, stride, bpp, alpha, true, true,
+                                      "scanOpaqueAndGray all gray/opaque");
+                if (bpp == 4) {
+                    CheckOpaqueGrayBuffer(base, w, h, stride, bpp, false, true, true,
+                                          "scanOpaqueAndGray ignores alpha when hasAlpha=false");
+                }
+                if (w == 0) continue;
+                const int xs[3] = {0, w / 2, w - 1};
+                for (int y : {0, h / 2, h - 1}) {
+                    for (int x : xs) {
+                        uint8_t* p = base.data() + static_cast<size_t>(y) * stride + x * bpp;
+                        if (bpp == 4) {
+                            const uint8_t orig = p[3];
+                            p[3] = 128;
+                            CheckOpaqueGrayBuffer(base, w, h, stride, bpp, true, false, true,
+                                                  "scanOpaqueAndGray detects alpha");
+                            p[3] = orig;
+                        }
+                        const uint8_t o0 = p[0];
+                        const uint8_t o1 = p[1];
+                        const uint8_t o2 = p[2];
+                        p[0] = static_cast<uint8_t>(o0 + 1);
+                        CheckOpaqueGrayBuffer(base, w, h, stride, bpp, alpha, true, false,
+                                              "scanOpaqueAndGray detects color");
+                        if (bpp == 4) {
+                            p[3] = 0;
+                            CheckOpaqueGrayBuffer(base, w, h, stride, bpp, true, false, false,
+                                                  "scanOpaqueAndGray detects both");
+                            p[3] = 255;
+                        }
+                        p[0] = o0;
+                        p[1] = o1;
+                        p[2] = o2;
+                    }
+                }
+            }
+        }
+    }
+}
+
+void TestPackRows() {
+    constexpr size_t kTailSentinel = 32;
+    constexpr uint8_t kSentinel = 0x99;
+    for (size_t width : kWidths) {
+        for (size_t offset : kOffsets) {
+            const size_t src_bytes = width * 4;
+            std::vector<uint8_t> src(offset + src_bytes + kTailSentinel, kSentinel);
+            FillPattern(src.data() + offset, width, static_cast<unsigned>(offset + 3));
+
+            {
+                const size_t out_bytes = width;
+                std::vector<uint8_t> got(offset + out_bytes + kTailSentinel, kSentinel);
+                std::vector<uint8_t> want(offset + out_bytes + kTailSentinel, kSentinel);
+                for (size_t i = 0; i < width; ++i) {
+                    want[offset + i] = src[offset + i * 4];
+                }
+                jpdfium_pixel_ops::packBgraToGrayRow(src.data() + offset, got.data() + offset,
+                                                     width);
+                Check(got == want, "packBgraToGrayRow matches scalar reference");
+            }
+            {
+                const size_t out_bytes = width * 3;
+                std::vector<uint8_t> got(offset + out_bytes + kTailSentinel, kSentinel);
+                std::vector<uint8_t> want(offset + out_bytes + kTailSentinel, kSentinel);
+                for (size_t i = 0; i < width; ++i) {
+                    std::memcpy(want.data() + offset + i * 3, src.data() + offset + i * 4, 3);
+                }
+                jpdfium_pixel_ops::packBgraToBgrRow(src.data() + offset, got.data() + offset,
+                                                    width);
+                Check(got == want, "packBgraToBgrRow matches scalar reference");
+            }
+        }
+        for (size_t offset : kOffsets) {
+            const size_t src_bytes = width * 3;
+            std::vector<uint8_t> src(offset + src_bytes + kTailSentinel, kSentinel);
+            for (size_t i = 0; i < src_bytes; ++i) {
+                src[offset + i] = static_cast<uint8_t>((i * 53u + 17u) & 0xFFu);
+            }
+            const size_t out_bytes = width;
+            std::vector<uint8_t> got(offset + out_bytes + kTailSentinel, kSentinel);
+            std::vector<uint8_t> want(offset + out_bytes + kTailSentinel, kSentinel);
+            for (size_t i = 0; i < width; ++i) want[offset + i] = src[offset + i * 3];
+            jpdfium_pixel_ops::packBgrToGrayRow(src.data() + offset, got.data() + offset, width);
+            Check(got == want, "packBgrToGrayRow matches scalar reference");
+        }
+    }
+}
+
+void TestBilevelGray() {
+    constexpr uint8_t kNonBilevel[] = {1, 127, 128, 254};
+    for (size_t n : kWidths) {
+        std::vector<uint8_t> data(n);
+        for (size_t i = 0; i < n; ++i) data[i] = (i & 1u) ? 255 : 0;
+        Check(jpdfium_pixel_ops::isBilevelGray(data.data(), n), "isBilevelGray accepts 0/255 data");
+        if (n == 0) continue;
+        const size_t positions[3] = {0, n / 2, n - 1};
+        for (size_t pos : positions) {
+            for (uint8_t bad : kNonBilevel) {
+                std::vector<uint8_t> test = data;
+                test[pos] = bad;
+                Check(!jpdfium_pixel_ops::isBilevelGray(test.data(), n),
+                      "isBilevelGray rejects non-bilevel byte");
+            }
+        }
+    }
+    std::vector<uint8_t> all_bytes(256);
+    for (size_t i = 0; i < 256; ++i) all_bytes[i] = static_cast<uint8_t>(i);
+    Check(!jpdfium_pixel_ops::isBilevelGray(all_bytes.data(), all_bytes.size()),
+          "isBilevelGray rejects full byte range");
+}
+
+void RefPackBilevelRowMsb(const uint8_t* src, uint8_t* dst, size_t w) {
+    const size_t out_bytes = (w + 7u) / 8u;
+    std::memset(dst, 0, out_bytes);
+    for (size_t x = 0; x < w; ++x) {
+        if (src[x] != 0) dst[x >> 3] |= static_cast<uint8_t>(0x80u >> (x & 7u));
+    }
+}
+
+void CheckBilevelPack(const std::vector<uint8_t>& src, size_t w, const char* what) {
+    constexpr size_t kTailSentinel = 16;
+    constexpr uint8_t kSentinel = 0x55;
+    const size_t out_bytes = (w + 7u) / 8u;
+    for (size_t offset : {size_t{0}, size_t{1}, size_t{7}}) {
+        std::vector<uint8_t> got(offset + out_bytes + kTailSentinel, kSentinel);
+        std::vector<uint8_t> want(offset + out_bytes + kTailSentinel, kSentinel);
+        RefPackBilevelRowMsb(src.data(), want.data() + offset, w);
+        jpdfium_pixel_ops::packBilevelRowMsb(src.data(), got.data() + offset, w);
+        Check(got == want, what);
+    }
+}
+
+void TestPackBilevelRowMsb() {
+    for (size_t width : kWidths) {
+        std::vector<uint8_t> src(width);
+        for (size_t i = 0; i < width; ++i) src[i] = ((i * 7u + 3u) % 5u < 2u) ? 255 : 0;
+        CheckBilevelPack(src, width, "packBilevelRowMsb pattern matches scalar reference");
+        std::vector<uint8_t> zeros(width, 0);
+        CheckBilevelPack(zeros, width, "packBilevelRowMsb all-zero");
+        std::vector<uint8_t> ones(width, 255);
+        CheckBilevelPack(ones, width, "packBilevelRowMsb all-one");
+    }
+    for (size_t bit = 0; bit < 16; ++bit) {
+        std::vector<uint8_t> src(16, 0);
+        src[bit] = 255;
+        CheckBilevelPack(src, 16, "packBilevelRowMsb single bit 0..15");
+        std::vector<uint8_t> inv(16, 255);
+        inv[bit] = 0;
+        CheckBilevelPack(inv, 16, "packBilevelRowMsb single clear bit 0..15");
+    }
+}
+
+void TestAsciiLower() {
+    constexpr char kEdge[] = {
+        '@', 'A', 'Z', '[', 'a', 'z', 0x7F, static_cast<char>(0x80), static_cast<char>(0xFF),
+        '0', 'M', 'm'};
+    constexpr size_t kEdgeLen = sizeof(kEdge) / sizeof(kEdge[0]);
+    for (size_t len : kWidths) {
+        for (size_t offset : {size_t{0}, size_t{1}, size_t{15}}) {
+            constexpr uint8_t kSentinel = 0xA5;
+            std::vector<uint8_t> storage(offset + len + 16, kSentinel);
+            for (size_t i = 0; i < len; ++i) {
+                storage[offset + i] = static_cast<uint8_t>(kEdge[i % kEdgeLen]);
+            }
+            std::vector<uint8_t> want = storage;
+            for (size_t i = 0; i < len; ++i) {
+                uint8_t& c = want[offset + i];
+                if (c >= 'A' && c <= 'Z') c = static_cast<uint8_t>(c + 0x20u);
+            }
+            jpdfium_pixel_ops::asciiLowerInPlace(reinterpret_cast<char*>(storage.data() + offset),
+                                                 len);
+            Check(storage == want, "asciiLowerInPlace matches scalar reference");
+        }
+    }
+    std::vector<uint8_t> all_non_letters = {64, 65, 90, 91, 96, 97, 122, 123, 0x7F, 0x80, 0xFF};
+    std::vector<uint8_t> want = all_non_letters;
+    for (uint8_t& c : want) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<uint8_t>(c + 0x20u);
+    }
+    jpdfium_pixel_ops::asciiLowerInPlace(reinterpret_cast<char*>(all_non_letters.data()),
+                                         all_non_letters.size());
+    Check(all_non_letters == want, "asciiLowerInPlace leaves non-ASCII/edge bytes unchanged");
+}
+
+void TestFindJsonEscapePos() {
+    auto is_special = [](uint8_t c) { return c < 0x20u || c == '"' || c == '\\'; };
+    for (size_t len : kWidths) {
+        std::string clean(len, 'a');
+        Check(jpdfium_pixel_ops::findJsonEscapePos(clean.data(), len) == len,
+              "findJsonEscapePos clean string returns len");
+        for (size_t pos = 0; pos < len; ++pos) {
+            for (uint8_t special :
+                 {uint8_t{'"'}, uint8_t{'\\'}, uint8_t{0}, uint8_t{1}, uint8_t{0x1F}}) {
+                std::string probe = clean;
+                probe[pos] = static_cast<char>(special);
+                Check(jpdfium_pixel_ops::findJsonEscapePos(probe.data(), len) == pos,
+                      "findJsonEscapePos finds special at position");
+            }
+        }
+    }
+    for (uint32_t c = 0; c < 256; ++c) {
+        std::string one(1, static_cast<char>(c));
+        const size_t got = jpdfium_pixel_ops::findJsonEscapePos(one.data(), 1);
+        const size_t want = is_special(static_cast<uint8_t>(c)) ? 0u : 1u;
+        Check(got == want, "findJsonEscapePos single-byte classification");
+    }
+    for (size_t lane = 0; lane < 16; ++lane) {
+        for (size_t len : {size_t{16}, size_t{33}, size_t{65}}) {
+            std::string probe(len, 'x');
+            probe[lane] = '"';
+            Check(jpdfium_pixel_ops::findJsonEscapePos(probe.data(), len) == lane,
+                  "findJsonEscapePos lane 0..15");
+        }
+    }
+    std::string high = "\x80\xFFzz";
+    Check(jpdfium_pixel_ops::findJsonEscapePos(high.data(), high.size()) == high.size(),
+          "findJsonEscapePos ignores high bytes");
+}
+
+void TestWidenAsciiToUtf16le() {
+    constexpr uint16_t kSentinel = 0xBEEF;
+    for (size_t len : kWidths) {
+        for (size_t offset : {size_t{0}, size_t{1}, size_t{15}}) {
+            std::vector<uint8_t> src(offset + len + 16, 0x7F);
+            for (size_t i = 0; i < len; ++i) {
+                src[offset + i] = static_cast<uint8_t>(i == 0 ? 0x20u : (0x21u + (i % 90u)));
+            }
+            std::vector<uint16_t> dst(offset + len + 16, kSentinel);
+            const size_t n = jpdfium_pixel_ops::widenAsciiToUtf16le(src.data() + offset, len,
+                                                                    dst.data() + offset);
+            Check(n == len, "widenAsciiToUtf16le widens full ASCII length");
+            bool ok = true;
+            for (size_t i = 0; i < len; ++i) {
+                if (dst[offset + i] != src[offset + i]) ok = false;
+            }
+            for (size_t i = 0; i < offset; ++i) {
+                if (dst[i] != kSentinel) ok = false;
+            }
+            for (size_t i = offset + len; i < dst.size(); ++i) {
+                if (dst[i] != kSentinel) ok = false;
+            }
+            Check(ok, "widenAsciiToUtf16le pure ASCII + sentinels");
+        }
+        if (len == 0) continue;
+        std::vector<uint8_t> ascii(len, 'q');
+        for (size_t pos = 0; pos < len && pos < 16; ++pos) {
+            for (uint8_t high : {uint8_t{0x80}, uint8_t{0xC3}, uint8_t{0xFF}}) {
+                std::vector<uint8_t> mixed = ascii;
+                mixed[pos] = high;
+                std::vector<uint16_t> dst(len + 16, kSentinel);
+                const size_t n =
+                    jpdfium_pixel_ops::widenAsciiToUtf16le(mixed.data(), len, dst.data());
+                bool ok = n == pos;
+                for (size_t i = 0; i < n; ++i) {
+                    if (dst[i] != mixed[i]) ok = false;
+                }
+                for (size_t i = n; i < dst.size(); ++i) {
+                    if (dst[i] != kSentinel) ok = false;
+                }
+                Check(ok, "widenAsciiToUtf16le stops before non-ASCII");
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -455,6 +817,15 @@ int main() {
     TestUnpremulFullPairSweep();
     TestSwapBgra();
     TestCmykLut();
+    TestSwapBgraRowCopy();
+    TestHasTransparentPixel();
+    TestScanOpaqueAndGray();
+    TestPackRows();
+    TestBilevelGray();
+    TestPackBilevelRowMsb();
+    TestAsciiLower();
+    TestFindJsonEscapePos();
+    TestWidenAsciiToUtf16le();
     std::printf("pixel_ops: failures=%d\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
