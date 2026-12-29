@@ -8,6 +8,8 @@ import org.junit.jupiter.api.condition.OS;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.panama.BridgeAlloc;
+import stirling.software.jpdfium.panama.JpdfiumLib;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.OutputTransaction;
 
 import java.io.ByteArrayOutputStream;
@@ -22,6 +24,7 @@ import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -30,14 +33,19 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.abort;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Transactional file saves and bounded-memory channel spooling.
@@ -357,5 +365,111 @@ class SaveTransportTest {
         // all; a present but malformed /ID is a broken trailer, not a mask.
         assertFalse(text.contains("/ID"), "malformed trailer /ID");
         return text;
+    }
+
+    @Test
+    @Timeout(30)
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void directStagingFailureRollsBackNativeFileAndFifoDoesNotBlock(@TempDir Path dir)
+            throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "native rollback requires real PDFium bridge");
+        Path staging = Files.createTempFile(dir, "jpdfium-save-", ".pdf");
+        Files.setPosixFilePermissions(staging, PosixFilePermissions.fromString("rw-------"));
+        Path ordinary = Files.createFile(dir.resolve("ordinary-empty.pdf"));
+        Files.setPosixFilePermissions(ordinary, PosixFilePermissions.fromString("rw-------"));
+        try (PdfDocument doc = PdfDocument.open(pdfBytes())) {
+            // Invoke docSaveNative directly on the empty 0600 staging file with a small
+            // budget so PDFium writes initial bytes and then fails, proving native
+            // ftruncate rolls the exact inode back to 0 bytes.
+            JPDFiumException ex = assertThrows(JPDFiumException.class,
+                    () -> JpdfiumLib.docSaveNative(
+                            doc.nativeHandle(), staging.toAbsolutePath().toString(), 64));
+            assertEquals(JpdfiumLib.ERR_TOO_LARGE, ex.nativeCode());
+            assertEquals(0L, Files.size(staging),
+                    "failed direct save into empty 0600 staging file must truncate it back to 0");
+
+            // Public publication: an ordinary empty 0600 file must succeed
+            // cleanly through the transaction's staging file.
+            doc.save(ordinary);
+            assertTrue(Files.size(ordinary) > 0L);
+
+            // Exact-path native save on an ordinary filename must reject the
+            // private-staging fast path and fall back to sibling staging.
+            Path nativeOrdinary = Files.createFile(dir.resolve("ordinary-native-empty.pdf"));
+            Files.setPosixFilePermissions(nativeOrdinary, PosixFilePermissions.fromString("rw-------"));
+            Object beforeKey =
+                    Files.readAttributes(nativeOrdinary, BasicFileAttributes.class).fileKey();
+            assertNotNull(beforeKey, "POSIX fileKey must be available");
+            JpdfiumLib.docSaveNative(
+                    doc.nativeHandle(), nativeOrdinary.toAbsolutePath().toString(), 0);
+            Object afterKey =
+                    Files.readAttributes(nativeOrdinary, BasicFileAttributes.class).fileKey();
+            assertNotEquals(beforeKey, afterKey,
+                    "native save must replace ordinary filenames via sibling staging rather than"
+                            + " writing in place");
+            assertTrue(Files.isRegularFile(nativeOrdinary) && Files.size(nativeOrdinary) > 0L,
+                    "native save must route ordinary filenames through sibling staging");
+
+            // Readerless FIFO named with staging prefix must not block open() in
+            // docSaveNative; the native save rejects it and replaces it atomically.
+            Path fifo = dir.resolve("jpdfium-save-fifo.pdf");
+            Process mkfifo = new ProcessBuilder("mkfifo", "-m", "0600", fifo.toString())
+                    .redirectErrorStream(true)
+                    .start();
+            int mkfifoExit = mkfifo.waitFor();
+            String mkfifoOutput =
+                    new String(mkfifo.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(0, mkfifoExit, "mkfifo failed: " + mkfifoOutput);
+            assertTrue(Files.exists(fifo), "mkfifo must create the FIFO");
+            assertFalse(Files.isRegularFile(fifo), "mkfifo must create a FIFO, not a regular file");
+
+            Path fifoInput = dir.resolve("fifo-input.pdf");
+            Files.write(fifoInput, pdfBytes());
+            Path childLog = dir.resolve("fifo-child.log");
+            List<String> command = new ArrayList<>();
+            command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+            command.add("--enable-native-access=ALL-UNNAMED");
+            for (String name : System.getProperties().stringPropertyNames()) {
+                if (name.startsWith("jpdfium.")) {
+                    command.add("-D" + name + "=" + System.getProperty(name));
+                }
+            }
+            String libraryPath = System.getProperty("java.library.path");
+            if (libraryPath != null && !libraryPath.isEmpty()) {
+                command.add("-Djava.library.path=" + libraryPath);
+            }
+            command.add("-cp");
+            command.add(System.getProperty("java.class.path"));
+            command.add(FifoSaveChild.class.getName());
+            command.add(fifoInput.toAbsolutePath().toString());
+            command.add(fifo.toAbsolutePath().toString());
+            Process child = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(childLog.toFile())
+                    .start();
+            boolean finished = child.waitFor(15, TimeUnit.SECONDS);
+            if (!finished) {
+                child.destroyForcibly();
+                child.waitFor(5, TimeUnit.SECONDS);
+                fail("docSaveNative blocked on readerless FIFO beyond 15s: "
+                        + Files.readString(childLog, StandardCharsets.UTF_8));
+            }
+            assertEquals(0, child.exitValue(),
+                    "FIFO native save child failed: "
+                            + Files.readString(childLog, StandardCharsets.UTF_8));
+            assertTrue(Files.isRegularFile(fifo) && Files.size(fifo) > 0L,
+                    "native save must reject FIFO via O_NONBLOCK and replace it atomically");
+        }
+    }
+
+    @SuppressWarnings("PMD.PublicMemberInNonPublicType") // Child JVM entry point requires public main.
+    public static final class FifoSaveChild {
+        private FifoSaveChild() {}
+
+        public static void main(String[] args) throws Exception {
+            try (PdfDocument doc = PdfDocument.open(Path.of(args[0]))) {
+                JpdfiumLib.docSaveNative(doc.nativeHandle(), args[1], 0);
+            }
+        }
     }
 }
