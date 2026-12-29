@@ -1066,6 +1066,7 @@ int32_t jpdfium_doc_rebuild_clean(int64_t docHandle) JPDFIUM_NOEXCEPT {
         }
 
         FPDF_CloseDocument(dw->core->doc);
+        dw->core->preadReader.reset();
         dw->core->doc = clean;
         ++dw->core->generation;
         return JPDFIUM_OK;

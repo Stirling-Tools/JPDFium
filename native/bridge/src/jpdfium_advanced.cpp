@@ -1038,6 +1038,7 @@ static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newB
         retire_document_state(w);
         FPDF_CloseDocument(w->core->doc);
         w->core->doc = nullptr;
+        w->core->preadReader.reset();
         free(w->core->buf);
         w->core->buf = nullptr;
         if (!oldOwnedPath.empty()) {
@@ -1085,6 +1086,7 @@ static int32_t docwrapper_reload_file(DocWrapper* w, const std::string& path) {
         retire_document_state(w);
         FPDF_CloseDocument(w->core->doc);
         w->core->doc = nullptr;
+        w->core->preadReader.reset();
         free(w->core->buf);
         w->core->buf = nullptr;
         if (!oldOwnedPath.empty()) {

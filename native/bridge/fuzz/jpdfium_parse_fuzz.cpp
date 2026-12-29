@@ -5,7 +5,20 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <string>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#else
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <share.h>
+#include <sys/stat.h>
+#endif
 
 #include "jpdfium.h"
 
@@ -21,12 +34,69 @@ void ensureInit() {
     }
 }
 
+void exerciseFileOpen(const uint8_t* data, size_t size) {
+    std::string path;
+    int rawFd = -1;
+#ifndef _WIN32
+    path = (std::filesystem::temp_directory_path() / "jpdfium-parse-fuzz-XXXXXX").string();
+    rawFd = ::mkstemp(path.data());
+    if (rawFd < 0) return;
+#else
+    static const std::string windowsPath =
+        (std::filesystem::temp_directory_path() /
+         ("jpdfium-parse-fuzz-" + std::to_string(static_cast<long long>(::_getpid())) + ".pdf"))
+            .string();
+    path = windowsPath;
+    if (::_sopen_s(&rawFd, path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_NOINHERIT | _O_BINARY,
+                   _SH_DENYRW, _S_IREAD | _S_IWRITE) != 0 ||
+        rawFd < 0) {
+        return;
+    }
+#endif
+#ifndef _WIN32
+    FILE* f = ::fdopen(rawFd, "wb");
+#else
+    FILE* f = ::_fdopen(rawFd, "wb");
+#endif
+    if (!f) {
+#ifndef _WIN32
+        ::close(rawFd);
+#else
+        ::_close(rawFd);
+#endif
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        return;
+    }
+    const bool wrote = std::fwrite(data, 1, size, f) == size;
+    const bool closed = std::fclose(f) == 0;
+    if (wrote && closed) {
+        int64_t fdoc = 0;
+        if (jpdfium_doc_open(path.c_str(), &fdoc) == JPDFIUM_OK) {
+            int32_t count = 0;
+            if (jpdfium_doc_page_count(fdoc, &count) == JPDFIUM_OK && count > 0) {
+                int64_t page = 0;
+                if (jpdfium_page_open(fdoc, 0, &page) == JPDFIUM_OK) {
+                    jpdfium_page_close(page);
+                }
+            }
+            jpdfium_doc_close(fdoc);
+        }
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 2 || size > kMaxInputSize) return 0;
     ensureInit();
     const uint8_t selector = data[size - 1];
+
+    if ((selector & 0x10) != 0) {
+        exerciseFileOpen(data, size);
+    }
 
     int64_t doc = 0;
     if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &doc) != JPDFIUM_OK) return 0;
