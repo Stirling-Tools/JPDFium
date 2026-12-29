@@ -200,7 +200,8 @@ class ImageBulkLoopsTest {
                     int.class,
                     ImageCodec.class);
             encView.setAccessible(true);
-            byte[] encoded = (byte[]) encView.invoke(null, view, ImageFormat.PNG, 90, compactOnly);
+            // AVIF has no ImageIO writer, so success proves the codec, not the fallback, handled it.
+            byte[] encoded = (byte[]) encView.invoke(null, view, ImageFormat.AVIF, 90, compactOnly);
             assertArrayEquals(sentinel, encoded);
 
             Path out = dir.resolve("compact-retry.bin");
@@ -212,7 +213,7 @@ class ImageBulkLoopsTest {
                     int.class,
                     ImageCodec.class);
             encFile.setAccessible(true);
-            encFile.invoke(null, view, out, ImageFormat.PNG, 90, compactOnly);
+            encFile.invoke(null, view, out, ImageFormat.AVIF, 90, compactOnly);
             assertArrayEquals(sentinel, Files.readAllBytes(out));
         }
     }

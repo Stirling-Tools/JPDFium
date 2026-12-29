@@ -1,7 +1,6 @@
 package stirling.software.jpdfium.vips;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
@@ -24,6 +23,8 @@ import stirling.software.jpdfium.PdfImageIO;
 import stirling.software.jpdfium.internal.ImageCodecs;
 import stirling.software.jpdfium.internal.PixelFormat;
 import stirling.software.jpdfium.internal.RenderedPageView;
+import stirling.software.jpdfium.panama.NativeLoader;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
 
 import java.lang.foreign.Arena;
@@ -306,8 +307,8 @@ class VipsImageConverterTest {
     }
 
     @Test
-    @EnabledIfSystemProperty(named = "jpdfium.integration", matches = "true")
     void thumbnailClosesPageHandlesAndHonorsMaxDimPx() throws Exception {
+        requireFullNative();
         VipsAvailability.State state = VipsAvailability.probe();
         assumeTrue(state.available(), "libvips unavailable: " + VipsAvailability.installMessage(state));
         assumeTrue(VipsAvailability.isFormatAvailable(VipsFormat.PNG), "pngsave unavailable");
@@ -333,7 +334,26 @@ class VipsImageConverterTest {
             assertThrows(RuntimeException.class,
                     () -> VipsImageConverter.thumbnail(doc, 99, 200, VipsFormat.PNG));
             assertEquals(pagesBefore, PdfiumRuntime.liveResources().pages(),
-                    "failed thumbnail must leave live page count unchanged");
+                    "failed page lookup must leave live page count unchanged");
+
+            // Failure after the page handle and render view were acquired: the
+            // try-with-resources must still release both before propagating.
+            assertThrows(RuntimeException.class,
+                    () -> VipsImageConverter.thumbnail(doc, 0, 200, null));
+            assertEquals(pagesBefore, PdfiumRuntime.liveResources().pages(),
+                    "failed encode must leave live page count unchanged");
+        }
+    }
+
+    private static void requireFullNative() {
+        try {
+            NativeLoader.ensureLoaded();
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            assumeTrue(false, "native library unavailable: " + t);
+        }
+        if (NativeRuntime.isStub()) {
+            assumeTrue(false, "needs the full native PDFium library");
         }
     }
 
