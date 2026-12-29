@@ -1,5 +1,13 @@
 package stirling.software.jpdfium.doc;
 
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.PdfDocument;
@@ -8,11 +16,14 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -275,5 +286,74 @@ class QpdfIntegrationTest {
                 0,
                 bareEndstreamCount(Files.readAllBytes(out)),
                 "every endstream must be preceded by an EOL marker (PDF/A 6.1.7.1-2)");
+    }
+
+    @Test
+    void testBufferedQpdfFileIoHandlesLargeStreamsAndLinearize(@TempDir Path tempDir)
+            throws Exception {
+        assumeTrue(PdfStreamOptimizer.isSupported(), "native qpdf optimize unavailable");
+        assumeTrue(NativeRuntime.isFull(), "needs real native qpdf");
+        // Build a PDF with a >128 KiB uncompressed stream to exercise the buffered
+        // file-backed read/write paths across multiple IO blocks.
+        byte[] bigPayload = new byte[160 * 1024];
+        for (int i = 0; i < bigPayload.length; i++) {
+            bigPayload[i] = (byte) ('A' + (i % 26));
+        }
+        byte[] pdfBytes;
+        try (var doc = new PDDocument();
+             var baos = new ByteArrayOutputStream()) {
+            var page = new PDPage();
+            doc.addPage(page);
+            try (var cs = new PDPageContentStream(doc, page)) {
+                cs.beginText();
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                cs.newLineAtOffset(50, 700);
+                cs.showText("Large stream test");
+                cs.endText();
+            }
+            var extra = new COSStream();
+            try (var os = extra.createRawOutputStream()) {
+                os.write(bigPayload);
+            }
+            page.getCOSObject().setItem(COSName.getPDFName("JpdfiumBigPayload"), extra);
+            doc.save(baos);
+            pdfBytes = baos.toByteArray();
+        }
+        assertTrue(pdfBytes.length > 160 * 1024);
+
+        Path in = tempDir.resolve("large.pdf");
+        Path outDefault = tempDir.resolve("large-opt.pdf");
+        Path outLinear = tempDir.resolve("large-lin.pdf");
+        Files.write(in, pdfBytes);
+
+        assertTrue(
+                QpdfLib.optimizeFile(in, outDefault, 0,
+                        PdfOptimizer.OBJECT_STREAMS_GENERATE, PdfOptimizer.DEFAULT,
+                        PdfOptimizer.DEFAULT),
+                "file-backed optimize must succeed directly");
+        assertTrue(Files.size(outDefault) > 0);
+        assertArrayEquals(bigPayload, readBigPayload(outDefault));
+
+        assertTrue(
+                QpdfLib.optimizeFile(in, outLinear, PdfOptimizer.LINEARIZE,
+                        PdfOptimizer.OBJECT_STREAMS_GENERATE, PdfOptimizer.DEFAULT,
+                        PdfOptimizer.DEFAULT),
+                "file-backed linearize must succeed directly");
+        assertTrue(Files.size(outLinear) > 0);
+        assertTrue(PdfLinearizer.isLinearized(Files.readAllBytes(outLinear)),
+                "linearized output must contain a linearization dictionary");
+        assertArrayEquals(bigPayload, readBigPayload(outLinear));
+    }
+
+    private static byte[] readBigPayload(Path pdf) throws IOException {
+        try (PDDocument doc = Loader.loadPDF(Files.readAllBytes(pdf))) {
+            assertEquals(1, doc.getNumberOfPages());
+            COSStream stream = (COSStream) doc.getPage(0).getCOSObject()
+                    .getDictionaryObject(COSName.getPDFName("JpdfiumBigPayload"));
+            assertNotNull(stream, "JpdfiumBigPayload stream missing");
+            try (InputStream in = stream.createInputStream()) {
+                return in.readAllBytes();
+            }
+        }
     }
 }

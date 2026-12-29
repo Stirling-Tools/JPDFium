@@ -4,15 +4,26 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <vector>
+#ifdef JPDFIUM_HAS_QPDF
+#include <qpdf/InputSource.hh>
+#include <qpdf/Pipeline.hh>
+#include <qpdf/QPDF.hh>
+#include <qpdf/QPDFWriter.hh>
+#endif
+
 #if defined(_WIN32)
 #include <io.h>
 #include <share.h>
@@ -22,6 +33,13 @@
 #endif
 
 namespace jpdfium_staging {
+
+// Best-effort large stdio buffer; must be called before the first I/O on file.
+inline void ConfigureStdioBuffer(FILE* file) {
+    if (file) {
+        (void)std::setvbuf(file, nullptr, _IOFBF, static_cast<size_t>(256) * 1024);
+    }
+}
 
 inline std::filesystem::path NativePath(const std::string& utf8) {
     return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
@@ -64,6 +82,7 @@ inline void OpenUniqueSibling(const std::string& out_path, StagedFile* staged) {
             std::filesystem::remove(candidate, ec);
             continue;
         }
+        ConfigureStdioBuffer(file);
 #else
         const int fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
         if (fd < 0) continue;
@@ -74,6 +93,7 @@ inline void OpenUniqueSibling(const std::string& out_path, StagedFile* staged) {
             std::filesystem::remove(candidate, ec);
             continue;
         }
+        ConfigureStdioBuffer(file);
 #endif
         staged->path = Utf8(candidate);
         staged->file = file;
@@ -218,5 +238,330 @@ bool WriteAndPublish(const char* destination, Write&& write, std::string* error)
 }
 
 }  // namespace jpdfium_staging
+
+#ifdef JPDFIUM_HAS_QPDF
+
+namespace jpdfium_qpdf_io {
+
+// Large buffered stdio file descriptor. Ownership is explicit so call sites can
+// release the FILE* to QPDFWriter only after setOutputFile succeeds.
+class UniqueFile {
+   public:
+    explicit UniqueFile(FILE* file = nullptr) : file_(file) {}
+    ~UniqueFile() {
+        (void)close();
+    }
+    UniqueFile(const UniqueFile&) = delete;
+    UniqueFile& operator=(const UniqueFile&) = delete;
+
+    FILE* get() const {
+        return file_;
+    }
+
+    FILE* release() {
+        FILE* file = file_;
+        file_ = nullptr;
+        return file;
+    }
+
+    bool close() {
+        if (!file_) return true;
+        FILE* file = file_;
+        file_ = nullptr;
+        return std::fclose(file) == 0;
+    }
+
+   private:
+    FILE* file_;
+};
+
+// QPDF's Pl_StdioFile issues one fwrite per token. Coalesce tiny writes into a
+// 64 KiB buffer and flush straight through to the underlying FILE*.
+class Pl_BufferedFile final : public Pipeline {
+   public:
+    Pl_BufferedFile(char const* identifier, FILE* file, size_t capacity = 64 * 1024)
+        : Pipeline(identifier, nullptr), file_(file), buffer_(capacity) {}
+    Pl_BufferedFile(const Pl_BufferedFile&) = delete;
+    Pl_BufferedFile& operator=(const Pl_BufferedFile&) = delete;
+
+    void write(unsigned char const* data, size_t len) override {
+        if (len == 0) return;
+        if (len >= buffer_.size() - used_) {
+            Flush();
+            if (len >= buffer_.size()) {
+                WriteAll(data, len);
+                return;
+            }
+        }
+        std::memcpy(buffer_.data() + used_, data, len);
+        used_ += len;
+    }
+
+    void finish() override {
+        Flush();
+    }
+
+   private:
+    void Flush() {
+        if (used_ == 0) return;
+        const size_t count = used_;
+        used_ = 0;
+        WriteAll(buffer_.data(), count);
+    }
+
+    void WriteAll(unsigned char const* data, size_t len) {
+        while (len > 0) {
+            const size_t written = std::fwrite(data, 1, len, file_);
+            if (written == 0) {
+                throw std::runtime_error(std::string(getIdentifier()) +
+                                         ": failed writing buffered output");
+            }
+            data += written;
+            len -= written;
+        }
+    }
+
+    FILE* file_;
+    std::vector<unsigned char> buffer_;
+    size_t used_ = 0;
+};
+
+// Non-linearized writer output: QPDFWriter calls finish() on the pipeline, and
+// the caller retains ownership of the FILE*.
+class BufferedFileWriter {
+   public:
+    BufferedFileWriter(char const* identifier, FILE* file) : pipeline_(identifier, file) {}
+    BufferedFileWriter(const BufferedFileWriter&) = delete;
+    BufferedFileWriter& operator=(const BufferedFileWriter&) = delete;
+
+    void attach(QPDFWriter& writer) {
+        writer.setOutputPipeline(&pipeline_);
+    }
+
+    void finish() {
+        pipeline_.finish();
+    }
+
+   private:
+    Pl_BufferedFile pipeline_;
+};
+
+#if !defined(_WIN32)
+// QPDF InputSource backed by direct pread(). Four 64 KiB aligned cache slots
+// absorb QPDF's small reads with no lseek()/fread() calls; tell/seek/rewind/
+// unreadCh are pure memory operations. Reads larger than one slot go straight
+// through pread().
+class PreadInputSource final : public InputSource {
+   public:
+    static constexpr size_t kBlockSize = 64 * 1024;
+    static constexpr size_t kSlotCount = 4;
+
+    PreadInputSource(const char* path, int fd, qpdf_offset_t file_size)
+        : name_(path), fd_(fd), file_size_(file_size) {}
+    ~PreadInputSource() override {
+        if (fd_ >= 0) (void)::close(fd_);
+    }
+    PreadInputSource(const PreadInputSource&) = delete;
+    PreadInputSource& operator=(const PreadInputSource&) = delete;
+
+    std::string const& getName() const override {
+        return name_;
+    }
+
+    qpdf_offset_t tell() override {
+        return pos_;
+    }
+
+    void seek(qpdf_offset_t offset, int whence) override {
+        qpdf_offset_t target = 0;
+        switch (whence) {
+            case SEEK_SET:
+                target = offset;
+                break;
+            case SEEK_CUR:
+                target = pos_ + offset;
+                break;
+            case SEEK_END:
+                target = file_size_ + offset;
+                break;
+            default:
+                throw std::runtime_error(name_ + ": invalid argument to PreadInputSource::seek");
+        }
+        if (target < 0) {
+            throw std::runtime_error(name_ + ": seek before beginning of file");
+        }
+        pos_ = target;
+    }
+
+    void rewind() override {
+        pos_ = 0;
+    }
+
+    void unreadCh(char ch) override {
+        (void)ch;
+        if (pos_ > 0) --pos_;
+    }
+
+    qpdf_offset_t findAndSkipNextEOL() override {
+        if (pos_ >= file_size_) {
+            last_offset = file_size_;
+            pos_ = file_size_;
+            return file_size_;
+        }
+        last_offset = pos_;
+        qpdf_offset_t cursor = pos_;
+        while (cursor < file_size_) {
+            const Slot& slot = AcquireSlot(cursor);
+            const size_t offset_in_block = static_cast<size_t>(cursor - slot.start);
+            if (offset_in_block >= slot.len) {
+                throw std::runtime_error(name_ + ": file truncated while scanning for end of line");
+            }
+            const unsigned char* begin = slot.data.data() + offset_in_block;
+            const size_t available = slot.len - offset_in_block;
+            const void* cr = std::memchr(begin, '\r', available);
+            const void* lf = std::memchr(begin, '\n', available);
+            const unsigned char* hit = nullptr;
+            if (cr && lf) {
+                hit = std::min(static_cast<const unsigned char*>(cr),
+                               static_cast<const unsigned char*>(lf));
+            } else if (cr) {
+                hit = static_cast<const unsigned char*>(cr);
+            } else if (lf) {
+                hit = static_cast<const unsigned char*>(lf);
+            }
+            if (hit) {
+                const qpdf_offset_t result = cursor + static_cast<qpdf_offset_t>(hit - begin);
+                pos_ = result + 1;
+                while (pos_ < file_size_) {
+                    const unsigned char ch = ByteAt(pos_);
+                    if (ch != '\r' && ch != '\n') break;
+                    ++pos_;
+                }
+                return result;
+            }
+            cursor += static_cast<qpdf_offset_t>(available);
+        }
+        pos_ = file_size_;
+        return file_size_;
+    }
+
+    size_t read(char* buffer, size_t length) override {
+        last_offset = pos_;
+        if (length == 0 || pos_ >= file_size_) return 0;
+        const uint64_t remaining = static_cast<uint64_t>(file_size_ - pos_);
+        const size_t want =
+            remaining < static_cast<uint64_t>(length) ? static_cast<size_t>(remaining) : length;
+        if (want == 0) return 0;
+        size_t done = 0;
+        if (want > kBlockSize) {
+            done = PreadLoop(buffer, want, pos_);
+            pos_ += static_cast<qpdf_offset_t>(done);
+        } else {
+            while (done < want) {
+                const qpdf_offset_t at = pos_;
+                const Slot& slot = AcquireSlot(at);
+                const size_t offset_in_block = static_cast<size_t>(at - slot.start);
+                if (offset_in_block >= slot.len) {
+                    throw std::runtime_error(name_ + ": file truncated while reading");
+                }
+                const size_t chunk = std::min(want - done, slot.len - offset_in_block);
+                std::memcpy(buffer + done, slot.data.data() + offset_in_block, chunk);
+                done += chunk;
+                pos_ += static_cast<qpdf_offset_t>(chunk);
+            }
+        }
+        return done;
+    }
+
+   private:
+    struct Slot {
+        qpdf_offset_t start = -1;
+        size_t len = 0;
+        uint64_t last_use = 0;
+        std::array<unsigned char, kBlockSize> data{};
+    };
+
+    size_t PreadLoop(char* out, size_t length, qpdf_offset_t offset) const {
+        size_t total = 0;
+        while (total < length) {
+            const ssize_t got =
+                ::pread(fd_, out + total, length - total,
+                        static_cast<off_t>(offset + static_cast<qpdf_offset_t>(total)));
+            if (got < 0) {
+                if (errno == EINTR) continue;
+                throw std::runtime_error(name_ + ": pread failed: " + std::strerror(errno));
+            }
+            if (got == 0) break;
+            total += static_cast<size_t>(got);
+        }
+        return total;
+    }
+
+    Slot& AcquireSlot(qpdf_offset_t offset) {
+        const qpdf_offset_t start = (offset / static_cast<qpdf_offset_t>(kBlockSize)) *
+                                    static_cast<qpdf_offset_t>(kBlockSize);
+        Slot* victim = nullptr;
+        for (Slot& slot : slots_) {
+            if (slot.start == start) {
+                slot.last_use = ++tick_;
+                return slot;
+            }
+            if (victim == nullptr || (slot.start < 0 && victim->start >= 0) ||
+                (victim->start >= 0 && slot.last_use < victim->last_use)) {
+                victim = &slot;
+            }
+        }
+        victim->start = start;
+        victim->len = 0;
+        victim->last_use = ++tick_;
+        const qpdf_offset_t remaining = file_size_ - start;
+        const size_t to_read = static_cast<size_t>(
+            std::min<qpdf_offset_t>(remaining, static_cast<qpdf_offset_t>(kBlockSize)));
+        victim->len = PreadLoop(reinterpret_cast<char*>(victim->data.data()), to_read, start);
+        return *victim;
+    }
+
+    unsigned char ByteAt(qpdf_offset_t offset) {
+        const Slot& slot = AcquireSlot(offset);
+        const size_t offset_in_block = static_cast<size_t>(offset - slot.start);
+        if (offset_in_block >= slot.len) {
+            throw std::runtime_error(name_ + ": file truncated while scanning for end of line");
+        }
+        return slot.data[offset_in_block];
+    }
+
+    std::string name_;
+    int fd_ = -1;
+    qpdf_offset_t file_size_ = 0;
+    qpdf_offset_t pos_ = 0;
+    std::array<Slot, kSlotCount> slots_{};
+    uint64_t tick_ = 0;
+};
+#endif  // !defined(_WIN32)
+
+// Read a PDF from disk through PreadInputSource instead of stdio/FileInputSource.
+// On Windows keep QPDF's UTF-8 path handling.
+inline void ProcessFileBuffered(QPDF& qpdf, const char* path, const char* password = nullptr) {
+#if defined(_WIN32)
+    qpdf.processFile(path, password);
+#else
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    std::memset(&st, 0, sizeof(st));
+    if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        if (fd >= 0) (void)::close(fd);
+        // Let QPDF raise its usual error for the unreadable path.
+        qpdf.processFile(path, password);
+        return;
+    }
+    auto source =
+        std::make_shared<PreadInputSource>(path, fd, static_cast<qpdf_offset_t>(st.st_size));
+    qpdf.processInputSource(std::move(source), password);
+#endif
+}
+
+}  // namespace jpdfium_qpdf_io
+
+#endif  // JPDFIUM_HAS_QPDF
 
 #endif  // JPDFIUM_STAGING_H

@@ -60,6 +60,7 @@
 
 #include "jpdfium_qpdf_writer_lock.h"
 #include "jpdfium_rust.h"
+#include "jpdfium_staging.h"
 #include FT_FREETYPE_H
 #include FT_ADVANCES_H
 #include FT_FONT_FORMATS_H
@@ -79,12 +80,15 @@ static FILE* createOutputFile(const char* path) {
 #ifdef _WIN32
     const auto* utf8 = reinterpret_cast<const char8_t*>(path);
     std::filesystem::path p{std::u8string(utf8)};
-    return ::_wfopen(p.c_str(), L"wb");
+    FILE* file = ::_wfopen(p.c_str(), L"wb");
+    jpdfium_staging::ConfigureStdioBuffer(file);
+    return file;
 #else
     int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) return nullptr;
     FILE* file = ::fdopen(fd, "wb");
     if (!file) ::close(fd);
+    jpdfium_staging::ConfigureStdioBuffer(file);
     return file;
 #endif
 }
@@ -580,9 +584,9 @@ bool validCompressionLevel(int32_t level) {
     return level == -1 || level == 0 || (level >= 1 && level <= 9);
 }
 
-// Write an already-parsed document straight to a file. QPDFWriter takes
-// ownership of the FILE* once setOutputFile returns, so an exception before
-// that point closes it here rather than leaking the descriptor.
+// Write an already-parsed document straight to a file. The FILE* stays owned
+// by outGuard for both linearized and pipeline output, so errors on the final
+// flush/close are reported and exceptions never leak the descriptor.
 int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
                 const OptimizeOptions& options) {
     if (!validCompressionLevel(options.compressionLevel)) {
@@ -594,28 +598,45 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
     // NOLINTBEGIN(clang-analyzer-unix.Stream)
     FILE* out = createOutputFile(out_path);
     if (!out) return -1;
-    bool writerOwnsFile = false;
+    jpdfium_qpdf_io::UniqueFile outGuard{out};
     try {
         QPDFWriter w{*qpdf};
         // Encryption is deliberately preserved here: optimize, merge, and
         // extract are round-trip operations, and silently dropping the
         // source encryption would change the document's protection. QDF mode
         // opts out explicitly because readable output cannot stay encrypted.
-        w.setOutputFile("jpdfium-out", out, true);
-        writerOwnsFile = true;
+        // Linearized writes keep QPDF's own output file (two-pass writer);
+        // every other write coalesces tokens through the buffered pipeline.
+        // QPDFWriter never takes ownership of out: the guard flushes and closes
+        // it so final write errors are reported instead of dropped.
+        const bool linearized = (options.flags & JPDFIUM_QPDF_LINEARIZE) != 0;
+        std::optional<jpdfium_qpdf_io::BufferedFileWriter> buffered;
+        if (linearized) {
+            w.setOutputFile("jpdfium-out", out, false);
+        } else {
+            buffered.emplace("jpdfium-out", out);
+            buffered->attach(w);
+        }
         configureWriter(w, options, jbig2Replaced);
         WriterLock lock{options.compressionLevel};
         w.write();
+        if (buffered) buffered->finish();
+        if (std::fflush(out) != 0 || std::ferror(out) != 0) {
+            std::fprintf(stderr, "jpdfium qpdf file: failed writing output %s\n", out_path);
+            return -1;
+        }
+        if (!outGuard.close()) {
+            std::fprintf(stderr, "jpdfium qpdf file: failed closing output %s\n", out_path);
+            return -1;
+        }
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf file: %s\n", e.what());
-        if (!writerOwnsFile) std::fclose(out);
         return -1;
     } catch (...) {
         // Non-std throws (e.g. QPDF internal) must still close the descriptor
         // and never cross the C ABI (which would terminate the JVM).
         std::fprintf(stderr, "jpdfium qpdf file: unknown error\n");
-        if (!writerOwnsFile) std::fclose(out);
         return -1;
     }
     // NOLINTEND(clang-analyzer-unix.Stream)
@@ -1143,20 +1164,17 @@ int writeRange(RangeSource& source, int32_t first, int32_t last, const char* out
         std::fprintf(stderr, "jpdfium qpdf file: cannot open output %s\n", out_path);
         return -1;
     }
-    bool writerOwnsFile = false;
-    try {
-        QPDFWriter w{*dest};
-        w.setOutputFile("jpdfium-out", out, true);
-        writerOwnsFile = true;
-        configureAssembledWriter(w);
-        w.setMinimumPDFVersion(source.pdf.getPDFVersion(), source.pdf.getExtensionLevel());
-        WriterLock lock{-1};
-        w.write();
-        return 0;
-    } catch (...) {
-        if (!writerOwnsFile) std::fclose(out);
-        throw;
-    }
+    jpdfium_qpdf_io::UniqueFile outGuard{out};
+    QPDFWriter w{*dest};
+    jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+    buffered.attach(w);
+    configureAssembledWriter(w);
+    w.setMinimumPDFVersion(source.pdf.getPDFVersion(), source.pdf.getExtensionLevel());
+    WriterLock lock{-1};
+    w.write();
+    buffered.finish();
+    if (!outGuard.close()) return -1;
+    return 0;
     // NOLINTEND(clang-analyzer-unix.Stream)
 }
 
@@ -1417,11 +1435,8 @@ std::string inspectPdfFile(const char* path, const char* password) {
     try {
         QPDF pdf;
         pdf.setSuppressWarnings(false);
-        if (password && *password) {
-            pdf.processFile(path, password);
-        } else {
-            pdf.processFile(path);
-        }
+        jpdfium_qpdf_io::ProcessFileBuffered(pdf, path,
+                                             (password && *password) ? password : nullptr);
         return inspectLoadedPdf(pdf);
     } catch (std::exception const& e) {
         return inspectErrorJson(e);
@@ -1490,11 +1505,8 @@ int setDocInfoFile(const char* in_path, const char* out_path, const char* const*
     if (!in_path || !out_path) return -1;
     try {
         auto pdf = QPDF::create();
-        if (password && *password) {
-            pdf->processFile(in_path, password);
-        } else {
-            pdf->processFile(in_path);
-        }
+        jpdfium_qpdf_io::ProcessFileBuffered(*pdf, in_path,
+                                             (password && *password) ? password : nullptr);
         std::string error;
         if (!applyDocInfo(*pdf, keys, values, count, error)) {
             std::fprintf(stderr, "jpdfium qpdf docinfo file: %s\n", error.c_str());
@@ -1504,21 +1516,21 @@ int setDocInfoFile(const char* in_path, const char* out_path, const char* const*
         // NOLINTBEGIN(clang-analyzer-unix.Stream)
         FILE* out = createOutputFile(out_path);
         if (!out) return -1;
-        bool writerOwnsFile = false;
+        jpdfium_qpdf_io::UniqueFile outGuard{out};
         try {
             QPDFWriter writer{*pdf};
-            writer.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
+            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+            buffered.attach(writer);
             WriterLock lock{-1};
             writer.write();
+            buffered.finish();
+            if (!outGuard.close()) return -1;
             return 0;
         } catch (std::exception const& e) {
             std::fprintf(stderr, "jpdfium qpdf docinfo file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         } catch (...) {
             std::fprintf(stderr, "jpdfium qpdf docinfo file: unknown error\n");
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         }
         // NOLINTEND(clang-analyzer-unix.Stream)
@@ -1534,27 +1546,27 @@ int forceVersionFile(const char* in_path, const char* out_path, const char* vers
     if (!in_path || !out_path || !version || !*version) return -1;
     try {
         auto pdf = QPDF::create();
-        pdf->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*pdf, in_path);
         pdf->getRoot().removeKey("/Version");
 
         // NOLINTBEGIN(clang-analyzer-unix.Stream)
         FILE* out = createOutputFile(out_path);
         if (!out) return -1;
-        bool writerOwnsFile = false;
+        jpdfium_qpdf_io::UniqueFile outGuard{out};
         try {
             QPDFWriter writer{*pdf};
-            writer.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
+            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+            buffered.attach(writer);
             writer.forcePDFVersion(version);
             WriterLock lock{-1};
             writer.write();
+            buffered.finish();
+            if (!outGuard.close()) return -1;
             return 0;
         } catch (std::exception const& e) {
             std::fprintf(stderr, "jpdfium qpdf force version file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         } catch (...) {
-            if (!writerOwnsFile) std::fclose(out);
             return JPDFIUM_ERR_NATIVE;
         }
         // NOLINTEND(clang-analyzer-unix.Stream)
@@ -2567,6 +2579,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
 
         // Write once, after every matching font has been updated.
         QPDFWriter writer{*qpdf};
+        jpdfium_qpdf_io::BufferedFileWriter buffered{"font-out", out};
         writer.setCompressStreams(true);
         writer.setDecodeLevel(qpdf_dl_none);
         // PDF/A 6.1.7.1-2 requires an EOL before endstream. qpdf's default
@@ -2575,12 +2588,13 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
         writer.setNewlineBeforeEndstream(true);
         if (openType) writer.setMinimumPDFVersion("1.6");
         if (out) {
-            writer.setOutputFile("font-out", out, false);
+            buffered.attach(writer);
         } else {
             writer.setOutputMemory();
         }
         WriterLock lock{-1};
         writer.write();
+        if (out) buffered.finish();
         return {out ? nullptr : writer.getBufferSharedPointer(), "", 0};
     } catch (QPDFExc const& e) {
         if (e.getErrorCode() == qpdf_e_password) return {nullptr, "password protected", -2};
@@ -2960,7 +2974,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts_file(const char* in_path, char
     *json = nullptr;
     try {
         auto qpdf = QPDF::create();
-        qpdf->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*qpdf, in_path);
         auto result = inspectFonts(*qpdf);
         *json = strdup(result.c_str());
         return *json ? 0 : -1;
@@ -3068,8 +3082,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts_file(const char* in_path, const 
         // NOLINTBEGIN(clang-analyzer-unix.Stream)
         FILE* out = createOutputFile(out_path);
         if (!out) return -1;
-        auto result = embedFonts([&](QPDF& qpdf) { qpdf.processFile(in_path); }, sources,
-                                 embedMode(onlyMissing), out);
+        auto result =
+            embedFonts([&](QPDF& qpdf) { jpdfium_qpdf_io::ProcessFileBuffered(qpdf, in_path); },
+                       sources, embedMode(onlyMissing), out);
         const bool closed = std::fclose(out) == 0;
         if (result.rc != 0) {
             std::fprintf(stderr, "jpdfium qpdf embed fonts file: %s\n", result.error.c_str());
@@ -3250,7 +3265,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex_file(const char* in_path, const 
         options.jpegQuality = jpegQuality;
 
         auto qpdf = QPDF::create();
-        qpdf->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*qpdf, in_path);
         return writeToFile(qpdf, out_path, options);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf optimize file: %s\n", e.what());
@@ -3281,7 +3296,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_
             if (!path || !*path) continue;
 
             auto src = QPDF::create();
-            src->processFile(path);
+            jpdfium_qpdf_io::ProcessFileBuffered(*src, path);
             sources.push_back(src);
             selections.push_back({src.get(), allPageIndices(*src)});
         }
@@ -3298,22 +3313,16 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_
             std::fprintf(stderr, "jpdfium qpdf file: cannot open output %s\n", out_path);
             return -1;
         }
-        // QPDFWriter assumes ownership of the FILE* only once setOutputFile
-        // returns; if the constructor or setOutputFile throws first, close it
-        // here so a failed write does not leak the descriptor.
-        bool writerOwnsFile = false;
-        try {
-            QPDFWriter w{*dest};
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
-            configureAssembledWriter(w);
-            WriterLock lock{-1};
-            w.write();
-            return 0;
-        } catch (...) {
-            if (!writerOwnsFile) std::fclose(out);
-            throw;
-        }
+        jpdfium_qpdf_io::UniqueFile outGuard{out};
+        QPDFWriter w{*dest};
+        jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+        buffered.attach(w);
+        configureAssembledWriter(w);
+        WriterLock lock{-1};
+        w.write();
+        buffered.finish();
+        if (!outGuard.close()) return -1;
+        return 0;
         // NOLINTEND(clang-analyzer-unix.Stream)
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf merge files: %s\n", e.what());
@@ -3331,7 +3340,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
     if (!in_path || !pageIndices || pageCount <= 0 || !out_path) return -1;
     try {
         auto dest = QPDF::create();
-        dest->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*dest, in_path);
         assemblePages(*dest,
                       {{dest.get(), std::vector<int32_t>(pageIndices, pageIndices + pageCount)}});
 
@@ -3341,22 +3350,16 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
             std::fprintf(stderr, "jpdfium qpdf file: cannot open output %s\n", out_path);
             return -1;
         }
-        // QPDFWriter assumes ownership of the FILE* only once setOutputFile
-        // returns; if the constructor or setOutputFile throws first, close it
-        // here so a failed write does not leak the descriptor.
-        bool writerOwnsFile = false;
-        try {
-            QPDFWriter w{*dest};
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
-            configureAssembledWriter(w);
-            WriterLock lock{-1};
-            w.write();
-            return 0;
-        } catch (...) {
-            if (!writerOwnsFile) std::fclose(out);
-            throw;
-        }
+        jpdfium_qpdf_io::UniqueFile outGuard{out};
+        QPDFWriter w{*dest};
+        jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+        buffered.attach(w);
+        configureAssembledWriter(w);
+        WriterLock lock{-1};
+        w.write();
+        buffered.finish();
+        if (!outGuard.close()) return -1;
+        return 0;
         // NOLINTEND(clang-analyzer-unix.Stream)
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf extract file: %s\n", e.what());
@@ -3377,7 +3380,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
     std::shared_ptr<QPDF> src;
     try {
         src = QPDF::create();
-        src->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*src, in_path);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf extract ranges: %s\n", e.what());
         return -1;
@@ -3524,26 +3527,26 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt_file(const char* in_path, const char
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
     try {
         auto qpdf = QPDF::create();
-        qpdf->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*qpdf, in_path);
         // NOLINTBEGIN(clang-analyzer-unix.Stream)
         FILE* out = createOutputFile(out_path);
         if (!out) return -1;
-        bool writerOwnsFile = false;
+        jpdfium_qpdf_io::UniqueFile outGuard{out};
         try {
             QPDFWriter w{*qpdf};
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
+            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+            buffered.attach(w);
             applyEncryption(w, userPassword, ownerPassword, permissions, keyLength);
             WriterLock lock{-1};
             w.write();
+            buffered.finish();
+            if (!outGuard.close()) return -1;
             return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "jpdfium qpdf encrypt file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         } catch (...) {
             std::fprintf(stderr, "jpdfium qpdf encrypt file: unknown error\n");
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         }
         // NOLINTEND(clang-analyzer-unix.Stream)
@@ -3561,33 +3564,30 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt_file(const char* in_path, const char
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
     try {
         auto qpdf = QPDF::create();
-        if (password && *password) {
-            qpdf->processFile(in_path, password);
-        } else {
-            qpdf->processFile(in_path);
-        }
+        jpdfium_qpdf_io::ProcessFileBuffered(*qpdf, in_path,
+                                             (password && *password) ? password : nullptr);
         // NOLINTBEGIN(clang-analyzer-unix.Stream)
         FILE* out = createOutputFile(out_path);
         if (!out) return -1;
-        bool writerOwnsFile = false;
+        jpdfium_qpdf_io::UniqueFile outGuard{out};
         try {
             QPDFWriter w{*qpdf};
+            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+            buffered.attach(w);
             // See decryptPdf: QPDFWriter preserves the source encryption unless
             // it is told not to, so without this the output would still carry
             // /Encrypt and the caller would be told the decryption succeeded.
             w.setPreserveEncryption(false);
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
             WriterLock lock{-1};
             w.write();
+            buffered.finish();
+            if (!outGuard.close()) return -1;
             return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "jpdfium qpdf decrypt file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         } catch (...) {
             std::fprintf(stderr, "jpdfium qpdf decrypt file: unknown error\n");
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         }
         // NOLINTEND(clang-analyzer-unix.Stream)
@@ -3627,7 +3627,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
         for (auto iter = candidates.begin(); iter != candidates.end(); ++iter) {
             auto attempt = QPDF::create();
             try {
-                attempt->processFile(source_path, iter->c_str());
+                jpdfium_qpdf_io::ProcessFileBuffered(*attempt, source_path, iter->c_str());
                 source = std::move(attempt);
                 break;
             } catch (const std::exception&) {
@@ -3643,7 +3643,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
         if (!source->isEncrypted()) return -1;
 
         auto dest = QPDF::create();
-        dest->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*dest, in_path);
         // The working input must already be unencrypted: copying protection onto
         // an encrypted input would silently replace its existing protection.
         if (dest->isEncrypted()) return -1;
@@ -3651,11 +3651,11 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
         // NOLINTBEGIN(clang-analyzer-unix.Stream)
         FILE* out = createOutputFile(out_path);
         if (!out) return -1;
-        bool writerOwnsFile = false;
+        jpdfium_qpdf_io::UniqueFile outGuard{out};
         try {
             QPDFWriter w{*dest};
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
+            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
+            buffered.attach(w);
             // Verbatim copy of the source's O/U keys, permissions and revision:
             // the second password is retained without ever being known here, and
             // no fresh key is generated (callers wanting a new key use
@@ -3665,14 +3665,14 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
             w.setDecodeLevel(qpdf_dl_none);
             WriterLock lock{-1};
             w.write();
+            buffered.finish();
+            if (!outGuard.close()) return -1;
             return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "jpdfium qpdf copy encryption file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         } catch (...) {
             std::fprintf(stderr, "jpdfium qpdf copy encryption file: unknown error\n");
-            if (!writerOwnsFile) std::fclose(out);
             return -1;
         }
         // NOLINTEND(clang-analyzer-unix.Stream)
