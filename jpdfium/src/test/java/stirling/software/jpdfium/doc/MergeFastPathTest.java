@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import javax.imageio.ImageIO;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -171,5 +172,23 @@ class MergeFastPathTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ImageIO.write(image, "jpg", out);
         return out.toByteArray();
+    }
+
+    @Test
+    void mergeDocumentsPreservesPdfiumRepairedPagesOnDamagedInput() {
+        assumeTrue(NativeRuntime.isFull(), "Requires full native PDFium+QPDF bridge");
+        byte[] damaged = Base64.getDecoder().decode(
+                "JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PC9UeXBlIC9DYXRhbG9nIC9QYWdlcyAyIDAgUj4+CmVuZG9iagoyIDAgb2JqCjw8L1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUiA4IDAgUl0gL0NvdW50IDI+PgplbmRvYmoKMyAwIG9iago8PC9UeXBlIC9QYWdlIC9QYXJlbnQgMiAwIFIgL01lZGlhQm94IFswIDAgNjEyIDc5Ml0gL1Jlc291cmNlcyA8PC9Gb250IDw8L0YxIDYgMCBSPj4+PiAvQ29udGVudHMgNyAwIFIgPj4KZW5kb2JqejQgMCBvYmoKCmVuZG9iago1IDAgb2JqCgplbmRvYmoKNiAwIG9iago8PC9UeXBlIC9Gb250IC9TdWJ0eXBlIC9UeXBlMSAvQmFzZUZvbnQgL0hlbHZldGljYT4+CmVuZG9iago0IDAgb2JqCjw8L0xlbmd0aCA0Mj4+CnN0cmVhbQpCVCAvRjEgMTIgVGYgMTAwIDcwMCBUZCAoSGVsbG9Xb3JsZCkgVGogRVQKZW5kc3RyZWFtCmVuZG9iago4IDAgb2JqCjw8L1R5cGUgL1BhZ2VzIC9QYXJlbnQgMiAwIFI+PgplbmRvYmoKeHJlZgowIDkKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDE1IDAwMDAwIG4gCjAwMDAwMDAwNjIgMDAwMDAgbiAKMDAwMDAwMDEyMyAwMDAwMCBuIAowMDAwMDAwMjQ0IDAwMDAwIG4gCjAwMDAwMDAyNjAgMDAwMDAgbiAKMDAwMDAwMDI3NiAwMDAwMCBuIAowMDAwMDAwMzQ0IDAwMDAwIG4gCjAwMDAwMDA0MzQgMDAwMC0wIG4gCnRyYWlsZXIKPDwvU2l6ZSA5IC9Sb290IDEgMCBSPj4Kc3RhcnR4cmVmCjQ4MAolJUVPRgo=");
+        try (PdfDocument d1 = PdfDocument.open(damaged);
+                PdfDocument d2 = PdfDocument.open(damaged);
+                PdfDocument d3 = PdfDocument.open(damaged)) {
+            int expected = d1.pageCount() + d2.pageCount() + d3.pageCount();
+            assertEquals(6, expected);
+            byte[] merged = PdfMerger.mergeDocuments(d1, d2, d3);
+            assertNotNull(merged);
+            try (PdfDocument check = PdfDocument.open(merged)) {
+                assertEquals(expected, check.pageCount());
+            }
+        }
     }
 }
