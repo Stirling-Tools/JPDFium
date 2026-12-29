@@ -10,7 +10,14 @@
 #include <filesystem>
 #include <string>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <unistd.h>
+#else
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <share.h>
+#include <sys/stat.h>
 #endif
 
 #include "jpdfium.h"
@@ -28,17 +35,39 @@ void ensureInit() {
 }
 
 void exerciseFileOpen(const uint8_t* data, size_t size) {
-    static const std::string path = (std::filesystem::temp_directory_path() /
-                                     ("jpdfium-parse-fuzz-" +
+    std::string path;
+    int rawFd = -1;
 #ifndef _WIN32
-                                      std::to_string(static_cast<long long>(::getpid())) +
+    path = (std::filesystem::temp_directory_path() / "jpdfium-parse-fuzz-XXXXXX").string();
+    rawFd = ::mkstemp(path.data());
+    if (rawFd < 0) return;
 #else
-                                      std::string("win") +
+    static const std::string windowsPath =
+        (std::filesystem::temp_directory_path() /
+         ("jpdfium-parse-fuzz-" + std::to_string(static_cast<long long>(::_getpid())) + ".pdf"))
+            .string();
+    path = windowsPath;
+    if (::_sopen_s(&rawFd, path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_NOINHERIT | _O_BINARY,
+                   _SH_DENYRW, _S_IREAD | _S_IWRITE) != 0 ||
+        rawFd < 0) {
+        return;
+    }
 #endif
-                                      ".pdf"))
-                                        .string();
-    FILE* f = std::fopen(path.c_str(), "wb");
-    if (!f) return;
+#ifndef _WIN32
+    FILE* f = ::fdopen(rawFd, "wb");
+#else
+    FILE* f = ::_fdopen(rawFd, "wb");
+#endif
+    if (!f) {
+#ifndef _WIN32
+        ::close(rawFd);
+#else
+        ::_close(rawFd);
+#endif
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        return;
+    }
     const bool wrote = std::fwrite(data, 1, size, f) == size;
     const bool closed = std::fclose(f) == 0;
     if (wrote && closed) {

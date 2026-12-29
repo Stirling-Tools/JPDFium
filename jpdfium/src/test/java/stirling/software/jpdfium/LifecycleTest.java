@@ -539,17 +539,34 @@ class LifecycleTest {
         assertTrue(Files.size(file) > 256 * 1024, "fixture must exceed 4x64KiB pread cache");
 
         Path saved = dir.resolve("resaved.pdf");
-        try (PdfDocument doc = PdfDocument.open(file)) {
+        try (PdfDocument doc = PdfDocument.open(file);
+             PdfDocument baseline = PdfDocument.open(large)) {
             assertTrue(doc.pageCount() >= 10);
+            assertEquals(baseline.pageCount(), doc.pageCount());
             for (int i : new int[]{0, doc.pageCount() / 2, doc.pageCount() - 1, 0}) {
                 try (PdfPage page = doc.page(i)) {
                     assertTrue(page.size().width() > 0);
                 }
             }
+            assertSamePageText(baseline, doc);
             doc.save(saved);
         }
-        try (PdfDocument reopened = PdfDocument.open(saved)) {
+        try (PdfDocument reopened = PdfDocument.open(saved);
+             PdfDocument baseline = PdfDocument.open(large)) {
             assertTrue(reopened.pageCount() >= 10);
+            assertEquals(baseline.pageCount(), reopened.pageCount());
+            assertSamePageText(baseline, reopened);
+        }
+    }
+
+    private static void assertSamePageText(PdfDocument baseline, PdfDocument actual) {
+        int count = baseline.pageCount();
+        for (int i : new int[]{0, count / 2, count - 1}) {
+            try (PdfPage expected = baseline.page(i);
+                 PdfPage observed = actual.page(i)) {
+                assertEquals(expected.extractText(), observed.extractText(),
+                        "page " + i + " text differs");
+            }
         }
     }
 }

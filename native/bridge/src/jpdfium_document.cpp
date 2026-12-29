@@ -85,8 +85,7 @@ bool BufferedPreadReader::fillSlot(size_t slot, uint64_t alignedPos) noexcept {
     const size_t want = remaining < kBlockSize ? static_cast<size_t>(remaining) : kBlockSize;
     if (want == 0) return false;
     if (slots_[slot].capacity < want) {
-        const size_t allocSize =
-            fileLen_ < kBlockSize ? static_cast<size_t>(fileLen_) : kBlockSize;
+        const size_t allocSize = fileLen_ < kBlockSize ? static_cast<size_t>(fileLen_) : kBlockSize;
         unsigned char* raw = new (std::nothrow) unsigned char[allocSize];
         if (!raw) return false;
         slots_[slot].data.reset(raw);
@@ -177,7 +176,7 @@ int32_t openPdfDocument(const char* path, const char* password, FPDF_DOCUMENT& d
     docOut = FPDF_LoadDocument(path, password);
     return docOut ? JPDFIUM_OK : translatePdfiumError();
 #else
-    int flags = O_RDONLY;
+    int flags = O_RDONLY | O_NONBLOCK;
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
 #endif
