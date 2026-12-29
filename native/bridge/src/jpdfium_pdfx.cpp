@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_pixel_ops.h"
 #include "jpdfium_rust.h"
 #include "jpdfium_staging.h"
 
@@ -1137,6 +1138,11 @@ std::vector<uint8_t> Converter::RasterToCmyk(const Raster& raster, const ColourS
     std::vector<uint8_t> cmyk(static_cast<size_t>(raster.width * raster.height * 4));
     const double max = static_cast<double>((1 << raster.bpc) - 1);
     const bool use_cache = cs.kind == Kind::Rgb && raster.IsPlainRgb8();
+    const bool use_lut = use_cache && o_.lut != nullptr && o_.grid >= 2;
+    const int32_t lut_last = use_lut ? o_.grid - 1 : 0;
+    const float lut_scale = use_lut ? static_cast<float>(lut_last) / 255.0f : 0.0f;
+    const size_t lut_stride_g = use_lut ? static_cast<size_t>(o_.grid) * 4u : 0u;
+    const size_t lut_stride_r = use_lut ? static_cast<size_t>(o_.grid) * lut_stride_g : 0u;
     uint32_t last_key = 0xFFFFFFFFu;
     uint8_t last[4] = {0, 0, 0, 0};
     for (int64_t y = 0; y < raster.height; ++y) {
@@ -1146,10 +1152,15 @@ std::vector<uint8_t> Converter::RasterToCmyk(const Raster& raster, const ColourS
                 const uint8_t* src = raster.data + y * raster.row_bytes + x * 3;
                 const uint32_t key = static_cast<uint32_t>(src[0]) << 16 | src[1] << 8 | src[2];
                 if (key != last_key) {
-                    double out[4];
-                    RgbToCmyk(o_, src[0] / 255.0, src[1] / 255.0, src[2] / 255.0, false, out);
-                    for (int c = 0; c < 4; ++c)
-                        last[c] = static_cast<uint8_t>(std::lround(Clamp01(out[c]) * 255.0));
+                    if (use_lut) {
+                        jpdfium_pixel_ops::RgbToCmykLut(o_.lut, lut_last, lut_scale, lut_stride_g,
+                                                        lut_stride_r, src[0], src[1], src[2], last);
+                    } else {
+                        double out[4];
+                        RgbToCmyk(o_, src[0] / 255.0, src[1] / 255.0, src[2] / 255.0, false, out);
+                        for (int c = 0; c < 4; ++c)
+                            last[c] = static_cast<uint8_t>(std::lround(Clamp01(out[c]) * 255.0));
+                    }
                     last_key = key;
                 }
                 std::memcpy(dst, last, 4);

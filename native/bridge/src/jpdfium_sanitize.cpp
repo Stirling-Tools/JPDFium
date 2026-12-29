@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "jpdfium_internal.h"
+#include "jpdfium_pixel_ops.h"
 
 #ifdef JPDFIUM_HAS_QPDF
 
@@ -66,7 +67,7 @@ inline char foldAscii(char c) {
 }
 std::string asciiLower(const std::string& in) {
     std::string out = in;
-    for (char& c : out) c = foldAscii(c);
+    jpdfium_pixel_ops::asciiLowerInPlace(out.data(), out.size());
     return out;
 }
 bool containsAsciiIgnoreCase(const std::string& hay, const std::string& needle) {

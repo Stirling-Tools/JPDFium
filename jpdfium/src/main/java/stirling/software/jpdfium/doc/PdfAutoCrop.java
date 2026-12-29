@@ -13,6 +13,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 
@@ -200,34 +201,13 @@ public final class PdfAutoCrop {
 
                 // Scan for content bounds (non-white pixels)
                 int whiteVal = (int) (whiteThreshold * 255);
-                int minX = bmpW;
-                int minY = bmpH;
-                int maxX = -1;
-                int maxY = -1;
+                int[] bounds = findContentBounds(buffer, bmpW, bmpH, stride, whiteVal);
+                if (bounds == null) return null; // all white / blank page
 
-                // BGRx read as one 32-bit word; little-endian, since the masks assume the low byte is B.
-                ValueLayout.OfInt pixelLayout =
-                        ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
-                for (int y = 0; y < bmpH; y++) {
-                    long rowOffset = (long) y * stride;
-                    for (int x = 0; x < bmpW; x++) {
-                        // low byte = B, then G, then R. One access beats three.
-                        int pixel = buffer.get(pixelLayout, rowOffset + (long) x * 4);
-                        int b = pixel & 0xFF;
-                        int g = (pixel >>> 8) & 0xFF;
-                        int r = (pixel >>> 16) & 0xFF;
-
-                        // Quick luminance check
-                        if (r < whiteVal || g < whiteVal || b < whiteVal) {
-                            if (x < minX) minX = x;
-                            if (x > maxX) maxX = x;
-                            if (y < minY) minY = y;
-                            if (y > maxY) maxY = y;
-                        }
-                    }
-                }
-
-                if (maxX < 0) return null; // all white / blank page
+                int minX = bounds[0];
+                int minY = bounds[1];
+                int maxX = bounds[2];
+                int maxY = bounds[3];
 
                 // Convert pixel coordinates back to PDF points
                 float ptsPerPixel = 72.0f / dpi;
@@ -249,6 +229,97 @@ public final class PdfAutoCrop {
                 catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
         }
+    }
+
+    /**
+     * Find the tight pixel bounding box of content within a BGRx bitmap buffer.
+     * Returns {@code {minX, minY, maxX, maxY}} or {@code null} when the bitmap is
+     * entirely white. Package-private for direct parity tests.
+     */
+    static int[] findContentBounds(MemorySegment buffer, int bmpW, int bmpH,
+                                   int stride, int whiteVal) {
+        if (bmpW <= 0 || bmpH <= 0) return null;
+        // Every channel is at most 255: nothing can be non-white below 1, and
+        // everything is non-white above 255.
+        if (whiteVal <= 0) return null;
+        if (whiteVal > 255) return new int[]{0, 0, bmpW - 1, bmpH - 1};
+
+        ValueLayout.OfInt pixelLayout =
+                ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+        int[] row = new int[bmpW];
+        int[] whiteRow = new int[bmpW];
+        Arrays.fill(whiteRow, 0xFFFFFFFF);
+
+        int minY = -1;
+        for (int y = 0; y < bmpH; y++) {
+            copyRow(buffer, pixelLayout, stride, y, row, bmpW);
+            if (Arrays.mismatch(row, 0, bmpW, whiteRow, 0, bmpW) < 0) continue;
+            if (rowHasContent(row, bmpW, whiteVal)) {
+                minY = y;
+                break;
+            }
+        }
+        if (minY < 0) return null;
+
+        int maxY = minY;
+        for (int y = bmpH - 1; y > minY; y--) {
+            copyRow(buffer, pixelLayout, stride, y, row, bmpW);
+            if (Arrays.mismatch(row, 0, bmpW, whiteRow, 0, bmpW) < 0) continue;
+            if (rowHasContent(row, bmpW, whiteVal)) {
+                maxY = y;
+                break;
+            }
+        }
+
+        int minX = bmpW;
+        int maxX = -1;
+        for (int y = minY; y <= maxY; y++) {
+            copyRow(buffer, pixelLayout, stride, y, row, bmpW);
+            if (minX > 0) {
+                int mm = Arrays.mismatch(row, 0, minX, whiteRow, 0, minX);
+                if (mm >= 0) {
+                    for (int x = mm; x < minX; x++) {
+                        if (isNonWhite(row[x], whiteVal)) {
+                            minX = x;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (maxX < bmpW - 1) {
+                int from = maxX + 1;
+                if (Arrays.mismatch(row, from, bmpW, whiteRow, from, bmpW) >= 0) {
+                    for (int x = bmpW - 1; x > maxX; x--) {
+                        if (isNonWhite(row[x], whiteVal)) {
+                            maxX = x;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (minX == 0 && maxX == bmpW - 1) break;
+        }
+        return new int[]{minX, minY, maxX, maxY};
+    }
+
+    private static void copyRow(MemorySegment buffer, ValueLayout.OfInt pixelLayout,
+                                int stride, int y, int[] row, int bmpW) {
+        long rowOffset = (long) y * stride;
+        MemorySegment.copy(buffer, pixelLayout, rowOffset, row, 0, bmpW);
+    }
+
+    private static boolean rowHasContent(int[] row, int bmpW, int whiteVal) {
+        for (int x = 0; x < bmpW; x++) {
+            if (isNonWhite(row[x], whiteVal)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isNonWhite(int pixel, int whiteVal) {
+        int b = pixel & 0xFF;
+        int g = (pixel >>> 8) & 0xFF;
+        int r = (pixel >>> 16) & 0xFF;
+        return r < whiteVal || g < whiteVal || b < whiteVal;
     }
 
     /**

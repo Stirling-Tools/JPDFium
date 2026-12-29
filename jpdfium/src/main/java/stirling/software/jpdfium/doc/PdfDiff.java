@@ -75,6 +75,11 @@ public final class PdfDiff {
     ) {}
 
     /**
+     * Pixel-space bounds and count of visually differing pixels.
+     */
+    record DiffBounds(int minX, int minY, int maxX, int maxY, int diffCount) {}
+
+    /**
      * Complete diff result.
      */
     public record DiffResult(
@@ -233,22 +238,98 @@ public final class PdfDiff {
 
         if (pixels1 == null || pixels2 == null) return null;
 
-        // Find bounding box of different pixels
+        DiffBounds diff = diffPixels(pixels1, pixels2, bmpW, bmpH, threshold);
+        if (diff.maxX() < 0) return null; // identical
+
+        int totalPixels = (int) pixelCount;
+        float ptsPerPixel = 72.0f / dpi;
+        Rect bounds = new Rect(
+                diff.minX() * ptsPerPixel,
+                (bmpH - 1 - diff.maxY()) * ptsPerPixel,
+                (diff.maxX() - diff.minX() + 1) * ptsPerPixel,
+                (diff.maxY() - diff.minY() + 1) * ptsPerPixel
+        );
+        float pct = (float) diff.diffCount() / totalPixels * 100f;
+
+        return new VisualChange(pageIndex, bounds, pct);
+    }
+
+    /**
+     * Compare two BGRx pixel buffers and return the bounding box and count of
+     * pixels whose B, G, or R channel differs by more than {@code threshold}.
+     * Package-private for direct parity tests.
+     */
+    static DiffBounds diffPixels(byte[] pixels1, byte[] pixels2,
+                                 int bmpW, int bmpH, int threshold) {
         int minX = bmpW;
         int minY = bmpH;
         int maxX = -1;
         int maxY = -1;
         int diffCount = 0;
-        int totalPixels = (int) pixelCount;
 
+        if (bmpW <= 0 || bmpH <= 0) {
+            return new DiffBounds(minX, minY, maxX, maxY, diffCount);
+        }
+
+        long totalLong = (long) bmpW * bmpH * 4L;
+        if (totalLong <= Integer.MAX_VALUE
+                && pixels1.length >= totalLong && pixels2.length >= totalLong) {
+            int totalBytes = (int) totalLong;
+            // Fast path: identical pages are detected in one bulk SIMD compare.
+            if (Arrays.mismatch(pixels1, 0, totalBytes, pixels2, 0, totalBytes) < 0) {
+                return new DiffBounds(minX, minY, maxX, maxY, diffCount);
+            }
+            int rowBytes = bmpW * 4;
+            for (int y = 0; y < bmpH; y++) {
+                int rowOff = y * rowBytes;
+                int rowEnd = rowOff + rowBytes;
+                int pos = rowOff;
+                while (pos < rowEnd) {
+                    int mm = Arrays.mismatch(pixels1, pos, rowEnd, pixels2, pos, rowEnd);
+                    if (mm < 0) break;
+                    int x = (pos + mm - rowOff) >>> 2;
+                    // Scan consecutive differing pixels tightly before returning to
+                    // the bulk mismatch scan.
+                    for (; x < bmpW; x++) {
+                        int idx = rowOff + (x << 2);
+                        if (pixels1[idx] == pixels2[idx]
+                                && pixels1[idx + 1] == pixels2[idx + 1]
+                                && pixels1[idx + 2] == pixels2[idx + 2]
+                                && pixels1[idx + 3] == pixels2[idx + 3]) {
+                            break;
+                        }
+                        int db = Math.abs(Byte.toUnsignedInt(pixels1[idx])
+                                - Byte.toUnsignedInt(pixels2[idx]));
+                        int dg = Math.abs(Byte.toUnsignedInt(pixels1[idx + 1])
+                                - Byte.toUnsignedInt(pixels2[idx + 1]));
+                        int dr = Math.abs(Byte.toUnsignedInt(pixels1[idx + 2])
+                                - Byte.toUnsignedInt(pixels2[idx + 2]));
+                        if (db > threshold || dg > threshold || dr > threshold) {
+                            diffCount++;
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                    pos = rowOff + (x << 2);
+                }
+            }
+            return new DiffBounds(minX, minY, maxX, maxY, diffCount);
+        }
+
+        // Exact scalar fallback for unexpectedly short buffers.
         for (int y = 0; y < bmpH; y++) {
             for (int x = 0; x < bmpW; x++) {
                 int idx = (y * bmpW + x) * 4;
                 if (idx + 2 >= pixels1.length || idx + 2 >= pixels2.length) continue;
 
-                int db = Math.abs(Byte.toUnsignedInt(pixels1[idx]) - Byte.toUnsignedInt(pixels2[idx]));
-                int dg = Math.abs(Byte.toUnsignedInt(pixels1[idx + 1]) - Byte.toUnsignedInt(pixels2[idx + 1]));
-                int dr = Math.abs(Byte.toUnsignedInt(pixels1[idx + 2]) - Byte.toUnsignedInt(pixels2[idx + 2]));
+                int db = Math.abs(Byte.toUnsignedInt(pixels1[idx])
+                        - Byte.toUnsignedInt(pixels2[idx]));
+                int dg = Math.abs(Byte.toUnsignedInt(pixels1[idx + 1])
+                        - Byte.toUnsignedInt(pixels2[idx + 1]));
+                int dr = Math.abs(Byte.toUnsignedInt(pixels1[idx + 2])
+                        - Byte.toUnsignedInt(pixels2[idx + 2]));
 
                 if (db > threshold || dg > threshold || dr > threshold) {
                     diffCount++;
@@ -259,19 +340,7 @@ public final class PdfDiff {
                 }
             }
         }
-
-        if (maxX < 0) return null; // identical
-
-        float ptsPerPixel = 72.0f / dpi;
-        Rect bounds = new Rect(
-                minX * ptsPerPixel,
-                (bmpH - 1 - maxY) * ptsPerPixel,
-                (maxX - minX + 1) * ptsPerPixel,
-                (maxY - minY + 1) * ptsPerPixel
-        );
-        float pct = (float) diffCount / totalPixels * 100f;
-
-        return new VisualChange(pageIndex, bounds, pct);
+        return new DiffBounds(minX, minY, maxX, maxY, diffCount);
     }
 
     private static byte[] renderPage(PdfDocument doc, int pageIndex, int bmpW, int bmpH) {

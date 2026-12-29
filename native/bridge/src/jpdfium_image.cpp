@@ -13,6 +13,7 @@
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_pixel_ops.h"
 
 // Internal helpers
 
@@ -121,12 +122,7 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
         uint8_t* dst = static_cast<uint8_t*>(bmp_buf) + static_cast<std::ptrdiff_t>(row) * stride;
         const uint8_t* src = pixels + static_cast<std::ptrdiff_t>(row) * row_bytes;
         if (image_format == 3 && channels == 4) {
-            for (int x = 0; x < img_width; ++x) {
-                uint32_t px;
-                memcpy(&px, src + static_cast<std::ptrdiff_t>(x) * 4, sizeof(px));
-                px = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
-                memcpy(dst + static_cast<std::ptrdiff_t>(x) * 4, &px, sizeof(px));
-            }
+            jpdfium_pixel_ops::swapBgraRowCopy(src, dst, static_cast<size_t>(img_width));
         } else {
             memcpy(dst, src, static_cast<std::size_t>(row_bytes));
         }

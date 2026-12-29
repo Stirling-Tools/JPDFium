@@ -36,6 +36,7 @@
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_pixel_ops.h"
 #include "jpdfium_redact_internal.h"
 
 namespace {
@@ -139,12 +140,8 @@ FPDF_BITMAP decodeWithExternalDecoder(FPDF_PAGEOBJECT imageObj, unsigned int src
     const uint8_t* src = frame.data() + 8;
     for (unsigned int y = 0; y < srcH; y++) {
         uint8_t* row = dst + static_cast<size_t>(y) * stride;
-        for (unsigned int x = 0; x < srcW; x++, src += 4) {
-            row[x * 4 + 0] = src[2];
-            row[x * 4 + 1] = src[1];
-            row[x * 4 + 2] = src[0];
-            row[x * 4 + 3] = src[3];
-        }
+        jpdfium_pixel_ops::swapBgraRowCopy(src + static_cast<size_t>(y) * srcW * 4u, row,
+                                           static_cast<size_t>(srcW));
     }
     return bmp;
 }
@@ -189,13 +186,8 @@ bool setCompactBitmap(FPDF_PAGEOBJECT imageObj, FPDF_BITMAP bmp, int fmt, int w,
     }
     bool opaque = true;
     bool gray = true;
-    for (int y = 0; y < h && (opaque || gray); y++) {
-        const uint8_t* p = buf + static_cast<size_t>(y) * stride;
-        for (int x = 0; x < w && (opaque || gray); x++, p += bpp) {
-            if (fmt == FPDFBitmap_BGRA && p[3] != 255) opaque = false;
-            if (p[0] != p[1] || p[1] != p[2]) gray = false;
-        }
-    }
+    jpdfium_pixel_ops::scanOpaqueAndGray(buf, w, h, stride, bpp, fmt == FPDFBitmap_BGRA, opaque,
+                                         gray);
     if (!opaque || (!gray && fmt != FPDFBitmap_BGRA)) {
         return FPDFImageObj_SetBitmap(nullptr, 0, imageObj, bmp) != 0;
     }
@@ -212,8 +204,15 @@ bool setCompactBitmap(FPDF_PAGEOBJECT imageObj, FPDF_BITMAP bmp, int fmt, int w,
     for (int y = 0; y < h; y++) {
         const uint8_t* s = buf + static_cast<size_t>(y) * stride;
         uint8_t* d = dst + static_cast<size_t>(y) * dstStride;
-        for (int x = 0; x < w; x++, s += bpp, d += outBpp) {
-            std::memcpy(d, s, static_cast<size_t>(outBpp));
+        const size_t width = static_cast<size_t>(w);
+        if (gray) {
+            if (bpp == 4) {
+                jpdfium_pixel_ops::packBgraToGrayRow(s, d, width);
+            } else {
+                jpdfium_pixel_ops::packBgrToGrayRow(s, d, width);
+            }
+        } else if (bpp == 4) {
+            jpdfium_pixel_ops::packBgraToBgrRow(s, d, width);
         }
     }
     bool ok = FPDFImageObj_SetBitmap(nullptr, 0, imageObj, out) != 0;
@@ -516,8 +515,7 @@ bool rewriteErasedGrayImages(QPDF& q, const DocCore& core) {
         }
         if (!ours) continue;
 
-        bool bilevel = true;
-        for (size_t i = 0; i < n && bilevel; i++) bilevel = gray[i] == 0 || gray[i] == 255;
+        const bool bilevel = jpdfium_pixel_ops::isBilevelGray(gray, n);
         std::string samples;
         if (bilevel) {
             // DeviceGray at 1 bpc: 0 is black, 1 is white; rows pad to a byte.
@@ -526,10 +524,8 @@ bool rewriteErasedGrayImages(QPDF& q, const DocCore& core) {
             for (long long y = 0; y < h; y++) {
                 const uint8_t* row = gray + static_cast<size_t>(y) * w;
                 char* out = samples.data() + static_cast<size_t>(y) * rowBytes;
-                for (long long x = 0; x < w; x++) {
-                    // NOLINTNEXTLINE(bugprone-narrowing-conversions)
-                    if (row[x]) out[x >> 3] |= static_cast<char>(0x80 >> (x & 7));
-                }
+                jpdfium_pixel_ops::packBilevelRowMsb(row, reinterpret_cast<uint8_t*>(out),
+                                                     static_cast<size_t>(w));
             }
             dict.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(1));
         } else {

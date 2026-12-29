@@ -31,6 +31,7 @@
 #endif
 
 #include "jpdfium.h"
+#include "jpdfium_pixel_ops.h"
 
 #ifdef JPDFIUM_HAS_QPDF
 
@@ -1227,7 +1228,15 @@ QpdfResult encryptPdf(std::span<const uint8_t> input, const char* userPassword,
 std::string jsonEscape(std::string const& value) {
     std::string escaped;
     escaped.reserve(value.size() + 8);
-    for (unsigned char c : value) {
+    const char* data = value.data();
+    const size_t len = value.size();
+    size_t pos = 0;
+    while (pos < len) {
+        const size_t run = jpdfium_pixel_ops::findJsonEscapePos(data + pos, len - pos);
+        if (run > 0) escaped.append(data + pos, run);
+        pos += run;
+        if (pos >= len) break;
+        const unsigned char c = static_cast<unsigned char>(data[pos++]);
         switch (c) {
             case '"':
                 escaped += "\\\"";

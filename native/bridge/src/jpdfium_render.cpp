@@ -26,10 +26,8 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_staging.h"
-#if defined(__ARM_NEON) || defined(__aarch64__)
-#include <arm_neon.h>
-#elif defined(__x86_64__) || defined(_M_X64)
-#include <immintrin.h>
+#ifdef JPDFIUM_HAS_SKIA
+#include "jpdfium_pixel_ops.h"
 #endif
 
 #include <fpdf_progressive.h>
@@ -99,136 +97,8 @@ inline int bitmapFormatForRenderer() {
 }
 
 #ifdef JPDFIUM_HAS_SKIA
-static const auto kUnpremulTable = [] {
-    std::array<std::array<uint8_t, 256>, 256> table{};
-    for (uint32_t a = 1; a < 256; ++a) {
-        for (uint32_t v = 0; v <= a; ++v) {
-            table[a][v] = static_cast<uint8_t>((v * 255 + a / 2) / a);
-        }
-        for (uint32_t v = a + 1; v < 256; ++v) {
-            table[a][v] = 255;
-        }
-    }
-    return table;
-}();
-
-inline void bgraToRgbaInPlace(uint8_t* __restrict buf, int w, int h, int stride) {
-    if (stride == w * 4) {
-        int total = w * h;
-        int i = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
-        for (; i + 16 <= total; i += 16) {
-            uint8x16x4_t pixels = vld4q_u8(buf + static_cast<std::ptrdiff_t>(i) * 4);
-            uint8x16_t b = pixels.val[0];
-            pixels.val[0] = pixels.val[2];
-            pixels.val[2] = b;
-            vst4q_u8(buf + static_cast<std::ptrdiff_t>(i) * 4, pixels);
-        }
-#elif defined(__SSSE3__)
-        const __m128i mask = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
-        for (; i + 4 <= total; i += 4) {
-            __m128i p = _mm_loadu_si128(
-                reinterpret_cast<const __m128i*>(buf + static_cast<std::ptrdiff_t>(i) * 4));
-            p = _mm_shuffle_epi8(p, mask);
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(buf + static_cast<std::ptrdiff_t>(i) * 4),
-                             p);
-        }
-#endif
-        // Unaligned-safe: caller buffers only guarantee byte alignment.
-        for (; i < total; ++i) {
-            uint32_t px = 0;
-            std::memcpy(&px, buf + static_cast<std::ptrdiff_t>(i) * 4, sizeof(px));
-            uint32_t swapped =
-                (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
-            std::memcpy(buf + static_cast<std::ptrdiff_t>(i) * 4, &swapped, sizeof(swapped));
-        }
-        return;
-    }
-
-    for (int row = 0; row < h; ++row) {
-        uint8_t* r = buf + static_cast<std::ptrdiff_t>(row) * stride;
-        for (int col = 0; col < w; ++col) {
-            uint32_t px = 0;
-            std::memcpy(&px, r + static_cast<std::ptrdiff_t>(col) * 4, sizeof(px));
-            uint32_t swapped =
-                (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
-            std::memcpy(r + static_cast<std::ptrdiff_t>(col) * 4, &swapped, sizeof(swapped));
-        }
-    }
-}
-
-inline void unpremulAndSwapBgraInPlace(uint8_t* __restrict buf, int w, int h, int stride,
-                                       bool reverse_byte_order) {
-    if (stride == w * 4) {
-        int total = w * h;
-        uint8_t* __restrict r = buf;
-        for (int i = 0; i < total; ++i, r += 4) {
-            uint8_t a = r[3];
-            if (a == 255) {
-                if (reverse_byte_order) {
-                    uint8_t b = r[0];
-                    r[0] = r[2];
-                    r[2] = b;
-                }
-                continue;
-            }
-            if (a == 0) {
-                r[0] = 0;
-                r[1] = 0;
-                r[2] = 0;
-                continue;
-            }
-            const auto& row = kUnpremulTable[a];
-            uint8_t b = row[r[0]];
-            uint8_t g = row[r[1]];
-            uint8_t red = row[r[2]];
-            if (reverse_byte_order) {
-                r[0] = red;
-                r[1] = g;
-                r[2] = b;
-            } else {
-                r[0] = b;
-                r[1] = g;
-                r[2] = red;
-            }
-        }
-        return;
-    }
-
-    for (int row = 0; row < h; ++row) {
-        uint8_t* __restrict r = buf + static_cast<std::ptrdiff_t>(row) * stride;
-        for (int col = 0; col < w; ++col, r += 4) {
-            uint8_t a = r[3];
-            if (a == 255) {
-                if (reverse_byte_order) {
-                    uint8_t b = r[0];
-                    r[0] = r[2];
-                    r[2] = b;
-                }
-                continue;
-            }
-            if (a == 0) {
-                r[0] = 0;
-                r[1] = 0;
-                r[2] = 0;
-                continue;
-            }
-            const auto& row_tbl = kUnpremulTable[a];
-            uint8_t b = row_tbl[r[0]];
-            uint8_t g = row_tbl[r[1]];
-            uint8_t red = row_tbl[r[2]];
-            if (reverse_byte_order) {
-                r[0] = red;
-                r[1] = g;
-                r[2] = b;
-            } else {
-                r[0] = b;
-                r[1] = g;
-                r[2] = red;
-            }
-        }
-    }
-}
+using jpdfium_pixel_ops::bgraToRgbaInPlace;
+using jpdfium_pixel_ops::unpremulAndSwapBgraInPlace;
 #endif
 
 struct ProgressiveState {

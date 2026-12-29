@@ -18,11 +18,12 @@
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_pixel_ops.h"
 
 // Bound JSON text extraction output. Per-char JSON size varies with font
 // name length, so the loops below check the accumulated size periodically
 // and fail instead of growing the string without limit on hostile inputs.
-constexpr size_t kMaxTextJsonBytes = 256u * 1024u * 1024u;
+constexpr size_t kMaxTextJsonBytes = 256ULL * 1024ULL * 1024ULL;
 // Append JSON scalars without std::ostringstream, which formats through the
 // locale facet and allocates on every value.
 static void appendJsonInt(std::string& out, int value) {
@@ -62,11 +63,19 @@ static char* putJsonDouble(char* cur, char* end, double value) {
 // lead byte near the end of the buffer must not consume the NUL and keep
 // scanning arbitrary adjacent memory.
 static std::vector<uint16_t> utf8_to_utf16le(const char* utf8) {
-    std::vector<uint16_t> result;
     const size_t len = std::strlen(utf8);
     const auto* s = reinterpret_cast<const uint8_t*>(utf8);
+    std::vector<uint16_t> result(len + 1);
     size_t i = 0;
+    size_t out = 0;
     while (i < len) {
+        if (s[i] < 0x80) {
+            const size_t n =
+                jpdfium_pixel_ops::widenAsciiToUtf16le(s + i, len - i, result.data() + out);
+            i += n;
+            out += n;
+            continue;
+        }
         uint32_t cp;
         size_t extra;
         // Smallest value each length may legally encode. Without this an
@@ -75,11 +84,7 @@ static std::vector<uint16_t> utf8_to_utf16le(const char* utf8) {
         // FPDFText_FindStart receives.
         uint32_t minCp;
         uint8_t lead = s[i];
-        if (lead < 0x80) {
-            cp = lead;
-            extra = 0;
-            minCp = 0;
-        } else if ((lead & 0xE0) == 0xC0) {
+        if ((lead & 0xE0) == 0xC0) {
             cp = lead & 0x1Fu;
             extra = 1;
             minCp = 0x80;
@@ -94,12 +99,12 @@ static std::vector<uint16_t> utf8_to_utf16le(const char* utf8) {
         } else {
             // Continuation byte or invalid lead: resynchronise on U+FFFD.
             ++i;
-            result.push_back(0xFFFD);
+            result[out++] = 0xFFFD;
             continue;
         }
         if (i + extra >= len) {  // truncated sequence at the end of the buffer
             ++i;
-            result.push_back(0xFFFD);
+            result[out++] = 0xFFFD;
             continue;
         }
         bool ok = true;
@@ -113,20 +118,21 @@ static std::vector<uint16_t> utf8_to_utf16le(const char* utf8) {
         }
         if (!ok) {
             ++i;
-            result.push_back(0xFFFD);
+            result[out++] = 0xFFFD;
             continue;
         }
         i += extra + 1;
         if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
         if (cp <= 0xFFFF) {
-            result.push_back(static_cast<uint16_t>(cp));
+            result[out++] = static_cast<uint16_t>(cp);
         } else {
             cp -= 0x10000;
-            result.push_back(static_cast<uint16_t>(0xD800 | (cp >> 10)));
-            result.push_back(static_cast<uint16_t>(0xDC00 | (cp & 0x3FF)));
+            result[out++] = static_cast<uint16_t>(0xD800 | (cp >> 10));
+            result[out++] = static_cast<uint16_t>(0xDC00 | (cp & 0x3FF));
         }
     }
-    result.push_back(0);
+    result[out] = 0;
+    result.resize(out + 1);
     return result;
 }
 
@@ -325,7 +331,8 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
 
         uint8_t* cursor = buf.get() + 8;
         std::vector<std::string> fonts;
-        std::unordered_map<std::string, int32_t> fontIndex;
+        std::unordered_map<std::string, int32_t, TransparentStringHash, TransparentStringEqual>
+            fontIndex;
         int32_t lastFontId = -1;
         int32_t emitted = 0;
 
@@ -338,9 +345,14 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
             if (!FPDFText_GetCharBox(tp.get(), i, &l, &r, &b, &t)) {
                 l = r = b = t = 0.0;
             }
-            std::memset(fontbuf, 0, sizeof(fontbuf));
-            FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
-            fontbuf[sizeof(fontbuf) - 1] = '\0';
+            fontbuf[0] = '\0';
+            const unsigned long fontLen =
+                FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
+            if (fontLen == 0 || fontLen > sizeof(fontbuf)) {
+                fontbuf[0] = '\0';
+            } else {
+                fontbuf[fontLen - 1] = '\0';
+            }
             float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
 
             // Fonts repeat across long runs, so a last-font check avoids
@@ -351,7 +363,7 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
             const std::string_view fontName(fontbuf);
             int32_t fontId = lastFontId;
             if (fontId < 0 || fontName != fonts[static_cast<size_t>(fontId)]) {
-                auto it = fontIndex.find(std::string(fontName));
+                auto it = fontIndex.find(fontName);
                 if (it != fontIndex.end()) {
                     fontId = it->second;
                 } else {
