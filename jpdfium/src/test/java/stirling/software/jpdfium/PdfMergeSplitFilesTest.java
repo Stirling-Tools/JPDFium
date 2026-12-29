@@ -420,6 +420,7 @@ class PdfMergeSplitFilesTest {
 
     @Test
     void manyRangesExtractIntoSingleAndMultipleDirectories(@TempDir Path tmp) throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
         Path source = tmp.resolve("source.pdf");
         byte[] sourceBytes = SyntheticPdfFactory.createDiverse(6);
         Files.write(source, sourceBytes);

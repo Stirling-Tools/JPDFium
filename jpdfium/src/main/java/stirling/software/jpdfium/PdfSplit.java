@@ -568,13 +568,10 @@ public final class PdfSplit {
                     for (Path output : outputs) {
                         addParentDirectory(dirsToSync, output);
                     }
-                    OutputTransaction.ParentSyncScope parentSync =
-                            OutputTransaction.deferParentSync();
-                    try {
+                    try (OutputTransaction.ParentSyncScope _ =
+                            OutputTransaction.deferParentSync()) {
                         batchResult = QpdfLib.extractRangesToFiles(
                                 input, firstPages, lastPages, outputs, true);
-                    } finally {
-                        parentSync.close();
                     }
                 } else {
                     batchResult = QpdfLib.extractRangesToFiles(
