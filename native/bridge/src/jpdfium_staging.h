@@ -448,10 +448,9 @@ class PreadInputSource final : public InputSource {
     size_t read(char* buffer, size_t length) override {
         last_offset = pos_;
         if (length == 0 || pos_ >= file_size_) return 0;
-        const qpdf_offset_t remaining = file_size_ - pos_;
+        const uint64_t remaining = static_cast<uint64_t>(file_size_ - pos_);
         const size_t want =
-            std::min<size_t>(length, static_cast<size_t>(std::min<qpdf_offset_t>(
-                                         remaining, static_cast<qpdf_offset_t>(SIZE_MAX))));
+            remaining < static_cast<uint64_t>(length) ? static_cast<size_t>(remaining) : length;
         if (want == 0) return 0;
         size_t done = 0;
         if (want > kBlockSize) {
