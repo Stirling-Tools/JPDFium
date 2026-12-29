@@ -534,7 +534,8 @@ void TestScanOpaqueAndGray() {
                 std::vector<uint8_t> base(total, 0x77);
                 for (int y = 0; y < h; ++y) {
                     for (int x = 0; x < w; ++x) {
-                        uint8_t* p = base.data() + static_cast<size_t>(y) * stride + x * bpp;
+                        uint8_t* p = base.data() + static_cast<size_t>(y) * stride +
+                                     static_cast<size_t>(x) * static_cast<size_t>(bpp);
                         const uint8_t g = static_cast<uint8_t>((x * 37 + y * 13) & 0xFF);
                         p[0] = g;
                         p[1] = g;
@@ -553,7 +554,8 @@ void TestScanOpaqueAndGray() {
                 const int xs[3] = {0, w / 2, w - 1};
                 for (int y : {0, h / 2, h - 1}) {
                     for (int x : xs) {
-                        uint8_t* p = base.data() + static_cast<size_t>(y) * stride + x * bpp;
+                        uint8_t* p = base.data() + static_cast<size_t>(y) * stride +
+                                     static_cast<size_t>(x) * static_cast<size_t>(bpp);
                         if (bpp == 4) {
                             const uint8_t orig = p[3];
                             p[3] = 128;
@@ -811,21 +813,29 @@ void TestWidenAsciiToUtf16le() {
 }  // namespace
 
 int main() {
-    TestUnpremulTable();
-    TestUnpremulWidths();
-    TestUnpremulPaddedRows();
-    TestUnpremulFullPairSweep();
-    TestSwapBgra();
-    TestCmykLut();
-    TestSwapBgraRowCopy();
-    TestHasTransparentPixel();
-    TestScanOpaqueAndGray();
-    TestPackRows();
-    TestBilevelGray();
-    TestPackBilevelRowMsb();
-    TestAsciiLower();
-    TestFindJsonEscapePos();
-    TestWidenAsciiToUtf16le();
-    std::printf("pixel_ops: failures=%d\n", g_failures);
-    return g_failures == 0 ? 0 : 1;
+    try {
+        TestUnpremulTable();
+        TestUnpremulWidths();
+        TestUnpremulPaddedRows();
+        TestUnpremulFullPairSweep();
+        TestSwapBgra();
+        TestCmykLut();
+        TestSwapBgraRowCopy();
+        TestHasTransparentPixel();
+        TestScanOpaqueAndGray();
+        TestPackRows();
+        TestBilevelGray();
+        TestPackBilevelRowMsb();
+        TestAsciiLower();
+        TestFindJsonEscapePos();
+        TestWidenAsciiToUtf16le();
+        std::printf("pixel_ops: failures=%d\n", g_failures);
+        return g_failures == 0 ? 0 : 1;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "pixel_ops: unexpected exception: %s\n", e.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "pixel_ops: unexpected unknown exception\n");
+        return 1;
+    }
 }
