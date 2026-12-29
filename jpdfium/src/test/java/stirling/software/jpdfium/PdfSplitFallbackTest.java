@@ -17,6 +17,7 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -105,6 +106,41 @@ class PdfSplitFallbackTest {
                         "middle part");
             }
         }
+    }
+
+    @Test
+    void autoFallbackStagesThroughDiskAfterNativeFileExtractFailure(@TempDir Path tmp)
+            throws Exception {
+        assumeProtectedSplit();
+        ThreadMXBean tmx = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long tid = Thread.currentThread().threadId();
+        assumeTrue(tmx.isThreadAllocatedMemorySupported() && tmx.isThreadAllocatedMemoryEnabled(),
+                "thread allocation measurement is unavailable");
+        Path plain = tmp.resolve("plain.pdf");
+        writeFillerPdf(plain, 6, 1_000_000);
+        Path enc = protect(plain, tmp);
+        long sourceSize = Files.size(enc);
+        Path customTmp = tmp.resolve("auto-fallback-tmp");
+        StorageOptions auto = StorageOptions.builder().tempDir(customTmp).build();
+        Method helper = PdfSplit.class.getDeclaredMethod("extractPageRange",
+                PdfDocument.class, int.class, int.class, StorageOptions.class, boolean.class);
+        helper.setAccessible(true);
+        try (PdfDocument doc = PdfDocument.open(enc, PASSWORD)) {
+            drain(PdfSplit.extractPageRange(doc, 0, 0));
+            System.gc();
+            long before = tmx.getThreadAllocatedBytes(tid);
+            try (PdfDocument part = (PdfDocument) helper.invoke(null, doc, 1, 4, auto, false)) {
+                long after = tmx.getThreadAllocatedBytes(tid);
+                long allocated = after - before;
+                assertTrue(before >= 0 && after >= 0, "thread allocation measurement returned -1");
+                assertEquals(4, part.pageCount());
+                assertTrue(allocated < sourceSize / 4,
+                        "AUTO fallback allocated " + allocated + " B for a " + sourceSize
+                                + " B source - whole-source heap serialization occurred");
+            }
+        }
+        assertTrue(Files.isDirectory(customTmp),
+                "AUTO fallback must stage intermediates on disk instead of forcing MEMORY");
     }
 
     @Test

@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -346,6 +347,17 @@ public final class PdfSplit {
      * AUTO imports the pages through temp files instead of a heap copy.
      */
     public static PdfDocument extractPageRange(PdfDocument doc, int fromPage, int toPage, StorageOptions options) {
+        return extractPageRange(doc, fromPage, toPage, options, true);
+    }
+
+    /**
+     * Shared range extraction. {@code allowNativeFile = false} suppresses the
+     * file-backed qpdf attempt after it already failed for this range, while
+     * keeping the caller's storage mode so AUTO still stages intermediates on
+     * disk instead of forcing a heap copy.
+     */
+    private static PdfDocument extractPageRange(PdfDocument doc, int fromPage, int toPage,
+                                                StorageOptions options, boolean allowNativeFile) {
         if (fromPage < 0 || toPage < fromPage || toPage >= doc.pageCount()) {
             throw new IllegalArgumentException(
                     "Invalid range [%d..%d] for document with %d pages"
@@ -362,7 +374,8 @@ public final class PdfSplit {
         }
 
         boolean rejected = false;
-        if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isExtractFileSupported()) {
+        if (allowNativeFile && options.mode() != StorageOptions.Mode.MEMORY
+                && QpdfLib.isExtractFileSupported()) {
             Path materialized = null;
             try {
                 // The source file behind an open document may be stale after
@@ -390,9 +403,11 @@ public final class PdfSplit {
             throw new JPDFiumException("file-backed extract unavailable");
         }
 
-        // qpdf already refused this document's serialization; feeding it the
-        // same bytes from the heap cannot succeed and copies the whole source.
-        if (!rejected && QpdfLib.isExtractSupported()) {
+        // qpdf already refused this document's serialization (or the caller
+        // suppressed native file extraction in AUTO mode); feeding the same
+        // bytes from the heap cannot succeed or defeats disk staging.
+        boolean allowByteExtract = allowNativeFile || options.mode() == StorageOptions.Mode.MEMORY;
+        if (allowByteExtract && !rejected && QpdfLib.isExtractSupported()) {
             byte[] extractedBytes = QpdfLib.extractPages(doc.saveBytes(), pageIndices);
             if (extractedBytes != null) {
                 if (!remappedBookmarks.isEmpty()) {
@@ -451,14 +466,32 @@ public final class PdfSplit {
      */
     public static void extractPageRangeToFile(Path input, int fromPage, int toPage,
                                               Path output, StorageOptions options) throws IOException {
+        extractPageRangeToFile(input, fromPage, toPage, output, options, -1, true, true);
+    }
+
+    /**
+     * Shared range-to-file implementation. {@code knownTotalPages >= 0} avoids
+     * reopening the input just to validate the range, and {@code allowNativeFile}
+     * skips retrying the file-backed qpdf extract when it already failed for this
+     * range in {@link #extractPageRangesToFiles}.
+     *
+     * @return true when the native file-backed extract wrote the output
+     */
+    private static boolean extractPageRangeToFile(Path input, int fromPage, int toPage,
+                                                  Path output, StorageOptions options,
+                                                  int knownTotalPages,
+                                                  boolean allowNativeFile,
+                                                  boolean syncParentDir) throws IOException {
         if (input == null) throw new IllegalArgumentException("input must not be null");
         if (output == null) throw new IllegalArgumentException("output must not be null");
         if (fromPage < 0 || toPage < fromPage) {
             throw new IllegalArgumentException("Invalid range [%d..%d]".formatted(fromPage, toPage));
         }
-        int totalPages;
-        try (PdfDocument probe = PdfDocument.open(input)) {
-            totalPages = probe.pageCount();
+        int totalPages = knownTotalPages;
+        if (totalPages < 0) {
+            try (PdfDocument probe = PdfDocument.open(input)) {
+                totalPages = probe.pageCount();
+            }
         }
         if (fromPage >= totalPages || toPage >= totalPages) {
             throw new IllegalArgumentException(
@@ -470,23 +503,30 @@ public final class PdfSplit {
         for (int i = 0; i < count; i++) {
             pageIndices[i] = fromPage + i;
         }
-        if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isExtractFileSupported()
-                && stageNativeExtract(input, pageIndices, count, output, options)) {
-            return;
+        if (allowNativeFile && options.mode() != StorageOptions.Mode.MEMORY
+                && QpdfLib.isExtractFileSupported()
+                && stageNativeExtract(input, pageIndices, count, output, options,
+                        syncParentDir)) {
+            return true;
         }
         if (options.mode() == StorageOptions.Mode.FILE) {
             throw new JPDFiumException("file-backed extract unavailable or failed");
         }
-        try (PdfDocument doc = PdfDocument.open(input);
-             PdfDocument part = extractPageRange(doc, fromPage, toPage, options)) {
+        // The file-backed native extract already failed (or is not allowed here):
+        // suppress that attempt but keep the caller's storage mode so AUTO can
+        // still stage intermediates on disk rather than forcing a heap copy.
+        try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
             // Save to a staging file first, then atomically replace the output.
-            // A direct save to output would corrupt the file when output aliases input
-            // (the document is still open), and a failed save would leave a partial file.
-            try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
+            // Close the input and extracted documents before publishing so an
+            // output aliasing the input can be replaced even on Windows, where
+            // replacing an open file fails.
+            try (PdfDocument doc = PdfDocument.open(input);
+                 PdfDocument part = extractPageRange(doc, fromPage, toPage, options, false)) {
                 part.saveTo(tx.staging(), SaveOptions.ephemeral());
-                tx.publish(SaveOptions.ephemeral());
             }
+            tx.publish(SaveOptions.ephemeral(), syncParentDir);
         }
+        return false;
     }
 
     public static void extractPageRangesToFiles(Path input, List<int[]> ranges, List<Path> outputs,
@@ -497,8 +537,10 @@ public final class PdfSplit {
         }
         if (ranges.isEmpty()) return;
         int totalPages;
+        List<Bookmark> sourceBookmarks;
         try (PdfDocument probe = PdfDocument.open(input)) {
             totalPages = probe.pageCount();
+            sourceBookmarks = probe.bookmarks();
         }
         int[] firstPages = new int[ranges.size()];
         int[] lastPages = new int[ranges.size()];
@@ -514,13 +556,111 @@ public final class PdfSplit {
             lastPages[i] = range[1];
         }
         rejectSharedOutputs(input, outputs);
-        int written = 0;
-        if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isExtractRangesFilesSupported()) {
-            written = Math.max(0, QpdfLib.extractRangesToFiles(
-                    input, firstPages, lastPages, outputs, options.durable()));
+        boolean durable = options.durable();
+        Set<Path> dirsToSync = new LinkedHashSet<>();
+        try {
+            boolean batchAttempted = false;
+            int batchResult = -1;
+            if (options.mode() != StorageOptions.Mode.MEMORY
+                    && QpdfLib.isExtractRangesFilesSupported()) {
+                batchAttempted = true;
+                if (durable) {
+                    for (Path output : outputs) {
+                        addParentDirectory(dirsToSync, output);
+                    }
+                    try (OutputTransaction.ParentSyncScope _ =
+                            OutputTransaction.deferParentSync()) {
+                        batchResult = QpdfLib.extractRangesToFiles(
+                                input, firstPages, lastPages, outputs, true);
+                    }
+                } else {
+                    batchResult = QpdfLib.extractRangesToFiles(
+                            input, firstPages, lastPages, outputs, false);
+                }
+            }
+            boolean batchSupported = batchResult >= 0;
+            int written = batchSupported ? batchResult : 0;
+            if (batchSupported && !sourceBookmarks.isEmpty()) {
+                for (int i = 0; i < written; i++) {
+                    restoreBookmarks(outputs.get(i), sourceBookmarks, firstPages[i],
+                            lastPages[i], options, false);
+                }
+            }
+            dispatchFallbackRanges(ranges.size(), batchAttempted, batchResult,
+                    (i, allowNativeFile) -> {
+                        Path output = outputs.get(i);
+                        if (durable) {
+                            addParentDirectory(dirsToSync, output);
+                        }
+                        boolean nativeFileUsed = extractPageRangeToFile(input, firstPages[i],
+                                lastPages[i], output, options, totalPages, allowNativeFile,
+                                false);
+                        if (nativeFileUsed && !sourceBookmarks.isEmpty()) {
+                            restoreBookmarks(output, sourceBookmarks, firstPages[i],
+                                    lastPages[i], options, false);
+                        }
+                    });
+        } finally {
+            if (durable) {
+                for (Path dir : dirsToSync) {
+                    OutputTransaction.syncDirectory(dir);
+                }
+            }
         }
-        for (int i = written; i < ranges.size(); i++) {
-            extractPageRangeToFile(input, firstPages[i], lastPages[i], outputs.get(i), options);
+    }
+
+    @FunctionalInterface
+    interface FallbackRangeExtractor {
+        void extract(int index, boolean allowNativeFile) throws IOException;
+    }
+
+    static void dispatchFallbackRanges(int rangeCount, boolean batchAttempted, int batchResult,
+            FallbackRangeExtractor extractor) throws IOException {
+        int written = batchResult >= 0 ? batchResult : 0;
+        for (int i = written; i < rangeCount; i++) {
+            // A negative batch result means the batched path is unsupported, so
+            // every range may still try the single-range native extract. Otherwise
+            // range `written` is the one the batch failed on and must not retry
+            // natively; later ranges were not attempted and may still succeed.
+            extractor.extract(i, allowNativeFileForRange(i, batchAttempted, batchResult));
+        }
+    }
+
+    /**
+     * Whether range {@code index} may try the single-range native file extract
+     * after a multi-range batch attempt. A negative batch result means the batch
+     * path is unsupported and leaves every range eligible; otherwise only the
+     * range at {@code written} (the one the batch failed on) is suppressed.
+     */
+    static boolean allowNativeFileForRange(int index, boolean batchAttempted, int batchResult) {
+        boolean batchSupported = batchResult >= 0;
+        int written = batchSupported ? batchResult : 0;
+        return !batchAttempted || !batchSupported || index > written;
+    }
+
+    /**
+     * Replace an extracted output's outline with the source bookmarks remapped
+     * into its range, publishing through staging so a failed rewrite leaves the
+     * extracted PDF intact.
+     */
+    private static void restoreBookmarks(Path output, List<Bookmark> sourceBookmarks,
+                                         int fromPage, int toPage, StorageOptions options,
+                                         boolean syncParentDir) throws IOException {
+        List<Bookmark> remapped = filterBookmarksForRange(sourceBookmarks, fromPage, toPage);
+        if (remapped.isEmpty()) return;
+        try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
+            try (PdfDocument part = PdfDocument.open(output)) {
+                PdfBookmarkEditor.setBookmarks(part, remapped, tx.staging(), false);
+            }
+            tx.publish(SaveOptions.ephemeral(), syncParentDir);
+        }
+    }
+
+    /** Add the resolved output's parent directory to the batch durability set. */
+    private static void addParentDirectory(Set<Path> dirsToSync, Path output) throws IOException {
+        Path parent = canonical(output).getParent();
+        if (parent != null) {
+            dirsToSync.add(parent);
         }
     }
 
@@ -562,7 +702,8 @@ public final class PdfSplit {
      * unavailable or fails; the caller then falls back or fails in FILE mode.
      */
     private static boolean stageNativeExtract(Path input, int[] pageIndices, int expectedPages,
-                                              Path output, StorageOptions options) throws IOException {
+                                              Path output, StorageOptions options,
+                                              boolean syncParentDir) throws IOException {
         OutputTransaction tx;
         try {
             tx = OutputTransaction.begin(output, options.durable());
@@ -582,7 +723,7 @@ public final class PdfSplit {
                             + expectedPages + " requested pages");
                 }
             }
-            tx.publish(SaveOptions.ephemeral());
+            tx.publish(SaveOptions.ephemeral(), syncParentDir);
             return true;
         }
     }
@@ -666,12 +807,14 @@ public final class PdfSplit {
     }
 
     private static List<Bookmark> filterBookmarksForIndices(List<Bookmark> bookmarks, List<Integer> sortedIndices) {
+        // Callers pass the distinct sorted indices from a Set; binarySearch keeps
+        // bookmark filtering O(log n) per bookmark instead of linear.
         List<Bookmark> result = new ArrayList<>();
         for (Bookmark bookmark : bookmarks) {
             List<Bookmark> filteredChildren = bookmark.hasChildren()
                     ? filterBookmarksForIndices(bookmark.children(), sortedIndices)
                     : Collections.emptyList();
-            int matchingIndex = sortedIndices.indexOf(bookmark.pageIndex());
+            int matchingIndex = Collections.binarySearch(sortedIndices, bookmark.pageIndex());
             boolean inSet = matchingIndex >= 0;
             if (inSet || !filteredChildren.isEmpty()) {
                 int newPageIndex = inSet ? matchingIndex : (!filteredChildren.isEmpty() ? filteredChildren.getFirst().pageIndex() : 0);

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
+
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -160,8 +161,18 @@ public final class PdfMerge {
      * FILE mode fails loudly when the native file-backed merge is unavailable
      * or fails.
      */
-    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
     public static PdfDocument mergeFiles(List<Path> paths, StorageOptions options) {
+        return mergeFiles(paths, options, true);
+    }
+
+    /**
+     * Shared file-merge implementation. {@code allowNativeFile = false} is used by
+     * {@link #mergeFilesToFile} after the native file merge already failed, so the
+     * fallback neither re-probes every input nor retries qpdf a second time.
+     */
+    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
+    private static PdfDocument mergeFiles(List<Path> paths, StorageOptions options,
+                                          boolean allowNativeFile) {
         if (paths.isEmpty()) throw new IllegalArgumentException("At least one file path is required");
         if (paths.size() == 1) {
             try (PdfDocument singleDoc = PdfDocument.open(paths.getFirst())) {
@@ -169,7 +180,8 @@ public final class PdfMerge {
             }
         }
 
-        if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isMergeFilesSupported()) {
+        if (allowNativeFile && options.mode() != StorageOptions.Mode.MEMORY
+                && QpdfLib.isMergeFilesSupported()) {
             try {
                 int expectedPages = 0;
                 boolean allOpenable = true;
@@ -188,6 +200,9 @@ public final class PdfMerge {
                         if (QpdfLib.mergeFiles(paths, tmp, false)) {
                             try (PdfDocument verify = PdfDocument.open(tmp)) {
                                 if (verify.pageCount() == expectedPages) {
+                                    // PdfDocument has no adoption helper for the already-open
+                                    // verify handle, so reopen with openTemp(tmp) to make it own
+                                    // and delete the temp file on close.
                                     PdfDocument owned = PdfDocument.openTemp(tmp);
                                     done = true;
                                     return owned;
@@ -209,6 +224,11 @@ public final class PdfMerge {
             throw new JPDFiumException("file-backed merge unavailable or failed");
         }
 
+        // Always keep the bytes-based qpdf fallback eligible: a pathname open can
+        // fail for reasons unrelated to file content (Windows long/non-ASCII
+        // paths, non-default filesystems) while Files.readAllBytes + open(byte[])
+        // succeeds. The fallback checks that each input opens from bytes before
+        // invoking PdfMerger.mergeBytes, so truly corrupt content still skips it.
         if (PdfMerger.isSupported()) {
             try {
                 List<byte[]> inputBytes = new ArrayList<>(paths.size());
@@ -338,7 +358,7 @@ public final class PdfMerge {
         // Save through a staging file so the destination is replaced only after the
         // merge and the save both succeed; a failed save must not truncate it.
         try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
-            try (PdfDocument merged = mergeFiles(paths, options)) {
+            try (PdfDocument merged = mergeFiles(paths, options, false)) {
                 merged.saveTo(tx.staging(), SaveOptions.ephemeral());
             }
             tx.publish(SaveOptions.ephemeral());
