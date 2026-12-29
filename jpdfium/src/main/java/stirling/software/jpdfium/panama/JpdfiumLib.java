@@ -32,6 +32,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -94,6 +96,21 @@ public final class JpdfiumLib {
     private static final MemorySegment FLOAT_SCRATCH  = GLOBAL.allocate(JAVA_FLOAT);
     private static final MemorySegment FLOAT2_SCRATCH = GLOBAL.allocate(JAVA_FLOAT);
     private static final MemorySegment ADDR_SCRATCH   = GLOBAL.allocate(ADDRESS);
+
+    /** Maps live bridge page handles to their owning document handle. */
+    private static final ConcurrentHashMap<Long, Long> PAGE_TO_DOC = new ConcurrentHashMap<>();
+
+    /** Documents that must not use the direct in-memory save path. */
+    private static final Set<Long> UNSAFE_FOR_DIRECT_SAVE_DOCS = ConcurrentHashMap.newKeySet();
+
+    private static void markDocUnsafeForDirectSave(long doc) {
+        UNSAFE_FOR_DIRECT_SAVE_DOCS.add(doc);
+    }
+
+    private static void markPageDocUnsafeForDirectSave(long page) {
+        Long doc = PAGE_TO_DOC.get(page);
+        if (doc != null) UNSAFE_FOR_DIRECT_SAVE_DOCS.add(doc);
+    }
 
     /**
      * Unlimited by default. Set a finite budget for untrusted documents.
@@ -907,6 +924,7 @@ public final class JpdfiumLib {
 
     private static boolean canStreamSaveInMemory(long doc, SaveOptions opts,
                                                  long estimatedSourceBytes) {
+        if (UNSAFE_FOR_DIRECT_SAVE_DOCS.contains(doc)) return false;
         long limit = streamInMemoryMaxBytes();
         if (limit <= 0) return false;
         if (opts.verifyReopen()) return false;
@@ -946,15 +964,16 @@ public final class JpdfiumLib {
                 try {
                     BoundedFileWriteSink.Result result =
                             BoundedFileWriteSink.save(rawDoc, streamLimit, cap, arena);
+                    if (result.failure() != null) {
+                        NativeRuntime.rethrowFatal(result.failure());
+                        throw new JPDFiumException("save failed", result.failure());
+                    }
                     if (result.overflow() == BoundedFileWriteSink.Overflow.OUTPUT_CAP) {
                         throw new JPDFiumException(
                                 "save output exceeds limit " + cap, ERR_TOO_LARGE);
                     }
                     if (result.overflow() == BoundedFileWriteSink.Overflow.STREAM_LIMIT) {
                         return null;
-                    }
-                    if (result.failure() != null) {
-                        throw new JPDFiumException("save failed", result.failure());
                     }
                     if (!result.ok()) {
                         throw new JPDFiumException("docSaveTo failed");
@@ -1037,24 +1056,29 @@ public final class JpdfiumLib {
      */
     public static void docClose(long doc) {
         PdfiumRuntime.executeTeardown(() -> {
-            // Binding selected before invocation. A cleanup handle that threw
-            // and then fell back would risk closing the same native document
-            // twice - exactly the corruption this wrapper exists to prevent.
-            MethodHandle fast = FastLinks.DOC_CLOSE;
-            if (fast != null) {
-                try {
-                    fast.invokeExact(doc);
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    if (t instanceof JPDFiumException jpdfiumException) {
-                        throw jpdfiumException;
+            try {
+                // Binding selected before invocation. A cleanup handle that threw
+                // and then fell back would risk closing the same native document
+                // twice - exactly the corruption this wrapper exists to prevent.
+                MethodHandle fast = FastLinks.DOC_CLOSE;
+                if (fast != null) {
+                    try {
+                        fast.invokeExact(doc);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        if (t instanceof JPDFiumException jpdfiumException) {
+                            throw jpdfiumException;
+                        }
+                        throw new JPDFiumException("docClose fast-path invocation failed", t);
                     }
-                    throw new JPDFiumException("docClose fast-path invocation failed", t);
+                } else {
+                    JpdfiumH.jpdfium_doc_close(doc);
                 }
-            } else {
-                JpdfiumH.jpdfium_doc_close(doc);
+                PdfiumRuntime.documentClosed();
+            } finally {
+                UNSAFE_FOR_DIRECT_SAVE_DOCS.remove(doc);
+                if (!PAGE_TO_DOC.isEmpty()) PAGE_TO_DOC.values().removeIf(d -> d == doc);
             }
-            PdfiumRuntime.documentClosed();
         });
     }
 
@@ -1062,6 +1086,7 @@ public final class JpdfiumLib {
         return PdfiumRuntime.executeLong(() -> {
             check(JpdfiumH.jpdfium_page_open(doc, idx, LONG_SCRATCH), "pageOpen: " + idx);
             long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
+            PAGE_TO_DOC.put(handle, doc);
             PdfiumRuntime.pageOpened();
             return handle;
         });
@@ -1118,22 +1143,26 @@ public final class JpdfiumLib {
 
     public static void pageClose(long page) {
         PdfiumRuntime.executeTeardown(() -> {
-            // See docClose: no retry-on-throw, to avoid a double close.
-            MethodHandle fast = FastLinks.PAGE_CLOSE;
-            if (fast != null) {
-                try {
-                    fast.invokeExact(page);
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    if (t instanceof JPDFiumException jpdfiumException) {
-                        throw jpdfiumException;
+            try {
+                // See docClose: no retry-on-throw, to avoid a double close.
+                MethodHandle fast = FastLinks.PAGE_CLOSE;
+                if (fast != null) {
+                    try {
+                        fast.invokeExact(page);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        if (t instanceof JPDFiumException jpdfiumException) {
+                            throw jpdfiumException;
+                        }
+                        throw new JPDFiumException("pageClose fast-path invocation failed", t);
                     }
-                    throw new JPDFiumException("pageClose fast-path invocation failed", t);
+                } else {
+                    JpdfiumH.jpdfium_page_close(page);
                 }
-            } else {
-                JpdfiumH.jpdfium_page_close(page);
+                PdfiumRuntime.pageClosed();
+            } finally {
+                PAGE_TO_DOC.remove(page);
             }
-            PdfiumRuntime.pageClosed();
         });
     }
 
@@ -1633,6 +1662,7 @@ public final class JpdfiumLib {
 
     /** Enable or disable the QPDF sanitize pass when saving a redacted document. */
     public static void docSetSanitizeOnSave(long doc, boolean enable) {
+        markDocUnsafeForDirectSave(doc);
         PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_doc_set_sanitize_on_save(doc, enable ? 1 : 0), "docSetSanitizeOnSave");
         });
@@ -1699,6 +1729,7 @@ public final class JpdfiumLib {
 
     public static void redactRegion(long page, float x, float y, float w, float h, int argb, boolean removeContent) {
         PdfiumRuntime.execute(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_redact_region(page, x, y, w, h, argb, removeContent ? 1 : 0), "redactRegion");
         });
     }
@@ -1745,6 +1776,7 @@ public final class JpdfiumLib {
                                          float margin) {
         // Leaf admission: five captured arguments made this one of the hottest
         // allocating call sites (see docPageCount).
+        markPageDocUnsafeForDirectSave(page);
         PdfiumRuntime.enterLeaf();
         try {
             check(JpdfiumH.jpdfium_crop_remove_content_ex(page, x, y, w, h, margin),
@@ -1763,6 +1795,7 @@ public final class JpdfiumLib {
             throw new UnsupportedOperationException(
                     "jpdfium_page_mark_redacted is not supported by this native build");
         }
+        markPageDocUnsafeForDirectSave(page);
         try {
             int rc = (int) jpdfium_page_mark_redacted.invokeExact(page);
             check(rc, "pageMarkRedacted");
@@ -1781,6 +1814,7 @@ public final class JpdfiumLib {
             throw new UnsupportedOperationException(
                     "jpdfium_page_mark_redaction_incomplete is not supported by this native build");
         }
+        markPageDocUnsafeForDirectSave(page);
         try {
             int rc = (int) jpdfium_page_mark_redaction_incomplete.invokeExact(page);
             check(rc, "pageMarkRedactionIncomplete");
@@ -1821,6 +1855,7 @@ public final class JpdfiumLib {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment cPattern = a.allocateFrom(pattern);
             PdfiumRuntime.execute(() -> {
+                markPageDocUnsafeForDirectSave(page);
                 check(JpdfiumH.jpdfium_redact_pattern(page, cPattern, argb, removeContent ? 1 : 0), "redactPattern");
             });
         }
@@ -1836,6 +1871,7 @@ public final class JpdfiumLib {
                 ptrs.setAtIndex(ADDRESS, i, s);
             }
             PdfiumRuntime.execute(() -> {
+                markPageDocUnsafeForDirectSave(page);
                 check(JpdfiumH.jpdfium_redact_words(page, ptrs, words.length, argb, padding,
                         wholeWord ? 1 : 0, useRegex ? 1 : 0, removeContent ? 1 : 0), "redactWords");
             });
@@ -1856,6 +1892,7 @@ public final class JpdfiumLib {
                                      boolean caseSensitive) {
         if (wordsPtrs == null || wordsPtrs.equals(MemorySegment.NULL) || wordCount <= 0) return 0;
         return PdfiumRuntime.executeInt(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_redact_words_ex(page, wordsPtrs, wordCount, argb, padding,
                     wholeWord ? 1 : 0, useRegex ? 1 : 0, removeContent ? 1 : 0,
                     caseSensitive ? 1 : 0, INT_SCRATCH), "redactWordsEx");
@@ -2054,6 +2091,7 @@ public final class JpdfiumLib {
      */
     public static int annotCreateRedact(long page, float x, float y, float w, float h, int argb) {
         return PdfiumRuntime.executeInt(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_annot_create_redact(page, x, y, w, h, argb, INT_SCRATCH), "annotCreateRedact");
             return INT_SCRATCH.get(JAVA_INT, 0);
         });
@@ -2070,6 +2108,7 @@ public final class JpdfiumLib {
                                        boolean caseSensitive, int argb) {
         if (wordsPtrs == null || wordsPtrs.equals(MemorySegment.NULL) || wordCount <= 0) return 0;
         return PdfiumRuntime.executeInt(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_redact_mark_words(page, wordsPtrs, wordCount, padding,
                     wholeWord ? 1 : 0, useRegex ? 1 : 0, caseSensitive ? 1 : 0,
                     argb, INT_SCRATCH), "redactMarkWords");
@@ -2132,6 +2171,7 @@ public final class JpdfiumLib {
      */
     public static int redactCommit(long page, int argb, boolean removeContent) {
         return PdfiumRuntime.executeInt(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_redact_commit(page, argb, removeContent ? 1 : 0, INT_SCRATCH), "redactCommit");
             return INT_SCRATCH.get(JAVA_INT, 0);
         });

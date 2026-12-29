@@ -860,7 +860,12 @@ public final class PdfPage implements AutoCloseable {
 
     public void redactRegion(Rect rect, int argbColor) {
         ensureOpen();
-        JpdfiumLib.redactRegion(handle, rect.x(), rect.y(), rect.width(), rect.height(), argbColor, true);
+        try {
+            JpdfiumLib.redactRegion(handle, rect.x(), rect.y(), rect.width(), rect.height(), argbColor, true);
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete()) ownerDoc.markContentModified();
+            throw e;
+        }
         ownerDoc.markContentModified();
     }
 
@@ -875,13 +880,23 @@ public final class PdfPage implements AutoCloseable {
     public void redactRegion(Rect rect, int argbColor, boolean removeContent) {
         ensureOpen();
         requireContentRemoval(removeContent);
-        JpdfiumLib.redactRegion(handle, rect.x(), rect.y(), rect.width(), rect.height(), argbColor, true);
+        try {
+            JpdfiumLib.redactRegion(handle, rect.x(), rect.y(), rect.width(), rect.height(), argbColor, true);
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete()) ownerDoc.markContentModified();
+            throw e;
+        }
         ownerDoc.markContentModified();
     }
 
     public void redactPattern(String regexPattern, int argbColor) {
         ensureOpen();
-        JpdfiumLib.redactPattern(handle, regexPattern, argbColor, true);
+        try {
+            JpdfiumLib.redactPattern(handle, regexPattern, argbColor, true);
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete()) ownerDoc.markContentModified();
+            throw e;
+        }
         ownerDoc.markContentModified();
     }
 
@@ -894,7 +909,12 @@ public final class PdfPage implements AutoCloseable {
     public void redactPattern(String regexPattern, int argbColor, boolean removeContent) {
         ensureOpen();
         requireContentRemoval(removeContent);
-        JpdfiumLib.redactPattern(handle, regexPattern, argbColor, true);
+        try {
+            JpdfiumLib.redactPattern(handle, regexPattern, argbColor, true);
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete()) ownerDoc.markContentModified();
+            throw e;
+        }
         ownerDoc.markContentModified();
     }
 
@@ -914,7 +934,12 @@ public final class PdfPage implements AutoCloseable {
                              boolean wholeWord, boolean useRegex, boolean removeContent) {
         ensureOpen();
         requireContentRemoval(removeContent);
-        JpdfiumLib.redactWords(handle, words, argbColor, padding, wholeWord, useRegex, true);
+        try {
+            JpdfiumLib.redactWords(handle, words, argbColor, padding, wholeWord, useRegex, true);
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete()) ownerDoc.markContentModified();
+            throw e;
+        }
         ownerDoc.markContentModified();
     }
 
@@ -1096,7 +1121,13 @@ public final class PdfPage implements AutoCloseable {
     public int commitRedactions(int argbColor, boolean removeContent) {
         ensureOpen();
         requireContentRemoval(removeContent);
-        int committed = JpdfiumLib.redactCommit(handle, argbColor, removeContent);
+        int committed;
+        try {
+            committed = JpdfiumLib.redactCommit(handle, argbColor, removeContent);
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete()) ownerDoc.markContentModified();
+            throw e;
+        }
         if (committed > 0) ownerDoc.markContentModified();
         return committed;
     }

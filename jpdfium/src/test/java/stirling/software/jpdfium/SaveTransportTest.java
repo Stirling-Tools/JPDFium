@@ -6,9 +6,11 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.RedactIncompleteException;
 import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.panama.BridgeAlloc;
 import stirling.software.jpdfium.panama.JpdfiumLib;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.OutputTransaction;
 
 import java.io.ByteArrayOutputStream;
@@ -42,6 +44,7 @@ import static org.junit.jupiter.api.Assumptions.abort;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Transactional file saves and bounded-memory channel spooling.
@@ -367,14 +370,35 @@ class SaveTransportTest {
     @Test
     @Timeout(60)
     void inMemorySaveOutgrowingThresholdFallsBackCleanly() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "in-memory threshold fallback requires real PDFium bridge");
+        Path tmpdir = Path.of(System.getProperty("java.io.tmpdir"));
         String previous = System.getProperty("jpdfium.save.streamInMemoryMaxBytes");
         System.setProperty("jpdfium.save.streamInMemoryMaxBytes", "8");
         try {
+            Set<String> before = stagingNames(tmpdir);
+            Set<String> observedDuringWrite = new HashSet<>();
             ByteArrayOutputStream viaChannelBytes = new ByteArrayOutputStream();
+            OutputStream recordingOut = new OutputStream() {
+                private void observe() throws IOException {
+                    observedDuringWrite.addAll(stagingNames(tmpdir));
+                }
+
+                @Override
+                public void write(int b) throws IOException {
+                    observe();
+                    viaChannelBytes.write(b);
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    observe();
+                    viaChannelBytes.write(b, off, len);
+                }
+            };
             byte[] expected;
             try (PdfDocument doc = PdfDocument.open(pdfBytes())) {
                 expected = doc.saveBytes();
-                try (WritableByteChannel channel = Channels.newChannel(viaChannelBytes)) {
+                try (WritableByteChannel channel = Channels.newChannel(recordingOut)) {
                     // Lying about a tiny source size forces the in-memory attempt,
                     // then the real serialization outgrows the 8-byte threshold.
                     JpdfiumLib.docSaveTo(doc.nativeHandle(), channel, SaveOptions.fast(), 1L);
@@ -384,6 +408,60 @@ class SaveTransportTest {
             assertTrue(actual.length > 8, "fallback output must exceed the tiny threshold");
             assertEquals(maskDocumentId(expected), maskDocumentId(actual),
                     "threshold fallback must produce the same bytes as saveBytes");
+            observedDuringWrite.removeAll(before);
+            assertFalse(observedDuringWrite.isEmpty(),
+                    "threshold fallback must spool through a jpdfium-save temp file");
+            Set<String> leaked = stagingNames(tmpdir);
+            leaked.removeAll(before);
+            assertTrue(leaked.isEmpty(), "threshold fallback left staging files: " + leaked);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");
+            } else {
+                System.setProperty("jpdfium.save.streamInMemoryMaxBytes", previous);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void incompleteRedactionRefusesStreamAndChannelSaves() throws Exception {
+        String previous = System.getProperty("jpdfium.save.streamInMemoryMaxBytes");
+        System.setProperty("jpdfium.save.streamInMemoryMaxBytes",
+                String.valueOf(16L * 1024 * 1024));
+        try {
+            try (PdfDocument doc = PdfDocument.open(pdfBytes())) {
+                try (PdfPage page = doc.page(0)) {
+                    page.markRedactionIncomplete();
+                }
+                RedactIncompleteException bytesEx =
+                        assertThrows(RedactIncompleteException.class, doc::saveBytes);
+                assertTrue(bytesEx.isRedactIncomplete());
+                ByteArrayOutputStream streamBytes = new ByteArrayOutputStream();
+                RedactIncompleteException streamEx =
+                        assertThrows(RedactIncompleteException.class, () -> doc.saveTo(streamBytes));
+                assertTrue(streamEx.isRedactIncomplete());
+                assertEquals(0, streamBytes.size(),
+                        "incomplete redaction must write zero bytes to the stream");
+                ByteArrayOutputStream channelBytes = new ByteArrayOutputStream();
+                try (WritableByteChannel channel = Channels.newChannel(channelBytes)) {
+                    RedactIncompleteException channelEx =
+                            assertThrows(RedactIncompleteException.class, () -> doc.saveTo(channel));
+                    assertTrue(channelEx.isRedactIncomplete());
+                }
+                assertEquals(0, channelBytes.size(),
+                        "incomplete redaction must write zero bytes to the channel");
+                ByteArrayOutputStream directBytes = new ByteArrayOutputStream();
+                try (WritableByteChannel directChannel = Channels.newChannel(directBytes)) {
+                    RedactIncompleteException directEx = assertThrows(
+                            RedactIncompleteException.class,
+                            () -> JpdfiumLib.docSaveTo(doc.nativeHandle(), directChannel,
+                                    SaveOptions.fast(), 100L));
+                    assertTrue(directEx.isRedactIncomplete());
+                }
+                assertEquals(0, directBytes.size(),
+                        "incomplete redaction must write zero bytes to the direct channel");
+            }
         } finally {
             if (previous == null) {
                 System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");

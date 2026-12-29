@@ -33,7 +33,15 @@ final class BoundedFileWriteSink {
     }
 
     record Result(Overflow overflow, List<MemorySegment> chunks, long length,
-                  boolean ok, Throwable failure) {}
+                  boolean ok, Throwable failure, int writeCalls) {}
+
+    @FunctionalInterface
+    interface ChunkAllocator {
+        MemorySegment allocate(Arena arena, long size);
+    }
+
+    /** Matches FPDF_NO_INCREMENTAL in PDFium's fpdf_save.h. */
+    private static final int FPDF_NO_INCREMENTAL = 2;
 
     // FPDF_FILEWRITE struct: { int version; void* WriteBlock; }
     private static final StructLayout FPDF_FILEWRITE_LAYOUT = MemoryLayout.structLayout(
@@ -57,15 +65,18 @@ final class BoundedFileWriteSink {
         final Arena arena;
         final long streamLimit;
         final long outputCap;
+        final ChunkAllocator allocator;
         final List<MemorySegment> chunks = new ArrayList<>();
         long total;
+        int writeCalls;
         Overflow overflow = Overflow.NONE;
         Throwable failure;
 
-        State(Arena arena, long streamLimit, long outputCap) {
+        State(Arena arena, long streamLimit, long outputCap, ChunkAllocator allocator) {
             this.arena = arena;
             this.streamLimit = streamLimit;
             this.outputCap = outputCap;
+            this.allocator = allocator;
         }
     }
 
@@ -89,7 +100,12 @@ final class BoundedFileWriteSink {
      * into {@code arena} only while they fit within both budgets.
      */
     static Result save(MemorySegment rawDoc, long streamLimit, long outputCap, Arena arena) {
-        State state = new State(arena, streamLimit, outputCap);
+        return save(rawDoc, streamLimit, outputCap, arena, Arena::allocate);
+    }
+
+    static Result save(MemorySegment rawDoc, long streamLimit, long outputCap, Arena arena,
+                       ChunkAllocator allocator) {
+        State state = new State(arena, streamLimit, outputCap, allocator);
         STATE.set(state);
         try {
             MemorySegment stub = Linker.nativeLinker().upcallStub(CALLBACK, DESCRIPTOR, arena);
@@ -99,13 +115,17 @@ final class BoundedFileWriteSink {
                     MemoryLayout.PathElement.groupElement("WriteBlock")), stub);
             int ok;
             try {
-                ok = (int) DocBindings.FPDF_SaveAsCopy.invokeExact(rawDoc, fileWrite, 0);
+                ok = (int) DocBindings.FPDF_SaveAsCopy.invokeExact(
+                        rawDoc, fileWrite, FPDF_NO_INCREMENTAL);
             } catch (Throwable t) {
                 NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDF_SaveAsCopy failed", t);
             }
+            boolean succeeded = ok != 0
+                    && state.overflow == Overflow.NONE
+                    && state.failure == null;
             return new Result(state.overflow, List.copyOf(state.chunks), state.total,
-                    ok != 0, state.failure);
+                    succeeded, state.failure, state.writeCalls);
         } finally {
             STATE.remove();
         }
@@ -123,39 +143,46 @@ final class BoundedFileWriteSink {
     }
 
     private static int writeBlock(MemorySegment pThis, MemorySegment pData, long size) {
-        State state = STATE.get();
-        if (pThis == null || pThis.address() == 0 || state == null) {
-            return 0;
-        }
-        if (size == 0) {
-            return 1;
-        }
-        if (pData == null || size < 0) {
-            return 0;
-        }
-        long newTotal;
+        State state = null;
         try {
-            newTotal = Math.addExact(state.total, size);
-        } catch (ArithmeticException e) {
-            state.overflow = Overflow.OUTPUT_CAP;
-            return 0;
-        }
-        if (state.outputCap > 0 && newTotal > state.outputCap) {
-            state.overflow = Overflow.OUTPUT_CAP;
-            return 0;
-        }
-        if (state.streamLimit > 0 && newTotal > state.streamLimit) {
-            state.overflow = Overflow.STREAM_LIMIT;
-            return 0;
-        }
-        try {
-            MemorySegment target = state.arena.allocate(size);
+            state = STATE.get();
+            if (pThis == null || pThis.address() == 0 || state == null) {
+                return 0;
+            }
+            if (state.failure != null || state.overflow != Overflow.NONE) {
+                return 0;
+            }
+            if (size == 0) {
+                return 1;
+            }
+            if (pData == null || size < 0) {
+                return 0;
+            }
+            state.writeCalls++;
+            long newTotal;
+            try {
+                newTotal = Math.addExact(state.total, size);
+            } catch (ArithmeticException e) {
+                state.overflow = Overflow.OUTPUT_CAP;
+                return 0;
+            }
+            if (state.outputCap > 0 && newTotal > state.outputCap) {
+                state.overflow = Overflow.OUTPUT_CAP;
+                return 0;
+            }
+            if (state.streamLimit > 0 && newTotal > state.streamLimit) {
+                state.overflow = Overflow.STREAM_LIMIT;
+                return 0;
+            }
+            MemorySegment target = state.allocator.allocate(state.arena, size);
             MemorySegment.copy(pData.reinterpret(size), 0, target, 0, size);
             state.chunks.add(target);
             state.total = newTotal;
             return 1;
-        } catch (RuntimeException e) {
-            state.failure = e;
+        } catch (Throwable t) {
+            if (state != null) {
+                state.failure = t;
+            }
             return 0;
         }
     }
