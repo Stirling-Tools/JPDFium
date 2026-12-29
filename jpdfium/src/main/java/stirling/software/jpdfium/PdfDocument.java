@@ -1221,12 +1221,20 @@ public final class PdfDocument implements AutoCloseable {
     /**
      * Save the document to a {@link WritableByteChannel} with bounded memory.
      *
-     * <p>Documents estimated within {@code jpdfium.save.streamInMemoryMaxBytes}
-     * (default 16 MiB; {@code 0} disables) without {@code verifyReopen} are
-     * serialized into a native buffer while the PDFium guard is held, then
-     * streamed to the channel in bounded 256 KiB slices after releasing the
-     * guard so a slow channel never stalls unrelated PDFium work. Larger
-     * documents or saves with {@code verifyReopen} fall back to spooling
+     * <p>Unmodified documents whose known source size fits within
+     * {@code jpdfium.save.streamInMemoryMaxBytes} (default 16 MiB; {@code 0}
+     * disables the fast path) without {@code verifyReopen} use a bounded
+     * in-memory fast path: PDFium serializes through a native
+     * {@code FPDF_FILEWRITE} callback that enforces the streaming threshold
+     * and any explicit or global save cap during serialization, then the
+     * chunks are written to the channel in bounded 256 KiB slices after
+     * releasing the PDFium guard so a slow channel never stalls unrelated
+     * PDFium work. If the output outgrows the streaming threshold the
+     * in-memory attempt aborts and falls back cleanly to spooling; an
+     * explicit cap aborts with {@code ERR_TOO_LARGE}. Large documents,
+     * unknown-size documents with more than 64 pages, modified documents,
+     * saves with {@code verifyReopen}, and saves when the fast path is
+     * disabled via {@code jpdfium.save.streamInMemoryMaxBytes=0} spool
      * through an owned temp file. No full-document Java {@code byte[]} is
      * materialized in either mode.
      *
@@ -1249,7 +1257,12 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Save the document to a channel with an explicit output policy.
+     * Save the document to a channel with an explicit output policy. Uses the
+     * bounded in-memory fast path when eligible (see
+     * {@link #save(WritableByteChannel)}), enforcing any explicit
+     * {@code maxOutputBytes} during native serialization; otherwise spools
+     * through an owned temp file. Modified documents always use the spool
+     * path.
      *
      * @param channel target output channel
      * @param options save policy; null uses {@link SaveOptions#fast()}
@@ -1262,9 +1275,17 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Save the document to an {@link OutputStream} (streams via the bounded
-     * native-buffer fast path when within {@code jpdfium.save.streamInMemoryMaxBytes},
-     * otherwise spools through a temp file).
+     * Save the document to an {@link OutputStream} with bounded memory.
+     *
+     * <p>Unmodified documents within {@code jpdfium.save.streamInMemoryMaxBytes}
+     * (default 16 MiB; {@code 0} disables) use the bounded in-memory fast
+     * path, writing the serialized output in 256 KiB chunks without creating
+     * a temp file. Large documents, unknown-size documents with more than 64
+     * pages, modified documents, saves with {@code verifyReopen}, and saves
+     * when the fast path is disabled via the system property spool through a
+     * temp file. If an in-memory save outgrows the streaming threshold it
+     * falls back cleanly to the spool path, and an explicit output cap aborts
+     * during native serialization.
      *
      * @param out target output stream
      * @throws IOException if an I/O error occurs
@@ -1285,7 +1306,11 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Save the document to a stream with an explicit output policy.
+     * Save the document to a stream with an explicit output policy. Uses the
+     * bounded in-memory fast path when eligible (see
+     * {@link #save(OutputStream)}), enforcing any explicit
+     * {@code maxOutputBytes} during native serialization; modified documents
+     * and other ineligible saves spool through an owned temp file.
      *
      * @param out     target output stream
      * @param options save policy; null uses {@link SaveOptions#fast()}
@@ -1298,9 +1323,12 @@ public final class PdfDocument implements AutoCloseable {
                 estimatedSourceBytes());
     }
 
-    /** Known source size for unmodified documents (fast path), or -1 when unknown/modified. */
+    /**
+     * Known source size for unmodified documents (fast path), {@code -2} when
+     * the document was modified (must spool), or {@code -1} when unknown.
+     */
     private long estimatedSourceBytes() {
-        if (contentModified) return -1L;
+        if (contentModified) return -2L;
         byte[] bytes = sourceBytes;
         if (bytes != null) return bytes.length;
         Path path = sourcePath;

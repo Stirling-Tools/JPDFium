@@ -212,14 +212,20 @@ class SaveTransportTest {
                     open = false;
                 }
             };
+            byte[] expected;
             try (PdfDocument doc = PdfDocument.open(pdfBytes())) {
+                expected = doc.saveBytes();
                 doc.saveTo(recordingOut);
                 doc.saveTo(recordingChannel);
             } finally {
                 recordingChannel.close();
             }
-            assertTrue(viaStream.toByteArray().length > 0);
-            assertTrue(viaChannelBytes.toByteArray().length > 0);
+            byte[] streamBytes = viaStream.toByteArray();
+            byte[] channelBytes = viaChannelBytes.toByteArray();
+            assertEquals(maskDocumentId(expected), maskDocumentId(streamBytes),
+                    "in-memory stream save must carry the same bytes as saveBytes");
+            assertEquals(maskDocumentId(expected), maskDocumentId(channelBytes),
+                    "in-memory channel save must carry the same bytes as saveBytes");
             assertEquals(liveBefore, BridgeAlloc.liveBytes(BridgeAlloc.Tag.SAVE_OUTPUT),
                     "in-memory streaming must not leak SAVE_OUTPUT accounting");
             observedDuringWrite.removeAll(before);
@@ -301,6 +307,108 @@ class SaveTransportTest {
             leaked.removeAll(before);
             assertTrue(leaked.isEmpty(),
                     "failed in-memory streaming left staging files: " + leaked);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");
+            } else {
+                System.setProperty("jpdfium.save.streamInMemoryMaxBytes", previous);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void modifiedDocumentKeepsSpoolPath() throws Exception {
+        Path tmpdir = Path.of(System.getProperty("java.io.tmpdir"));
+        String previous = System.getProperty("jpdfium.save.streamInMemoryMaxBytes");
+        System.setProperty("jpdfium.save.streamInMemoryMaxBytes",
+                String.valueOf(16L * 1024 * 1024));
+        try {
+            Set<String> before = stagingNames(tmpdir);
+            Set<String> observedDuringWrite = new HashSet<>();
+            ByteArrayOutputStream saved = new ByteArrayOutputStream();
+            OutputStream recordingOut = new OutputStream() {
+                private void observe() throws IOException {
+                    observedDuringWrite.addAll(stagingNames(tmpdir));
+                }
+
+                @Override
+                public void write(int b) throws IOException {
+                    observe();
+                    saved.write(b);
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    observe();
+                    saved.write(b, off, len);
+                }
+            };
+            try (PdfDocument doc = PdfDocument.open(pdfBytes())) {
+                doc.markContentModified();
+                doc.saveTo(recordingOut);
+            }
+            assertTrue(saved.size() > 0);
+            observedDuringWrite.removeAll(before);
+            assertFalse(observedDuringWrite.isEmpty(),
+                    "modified low-page-count documents must spool through a temp file");
+            Set<String> leaked = stagingNames(tmpdir);
+            leaked.removeAll(before);
+            assertTrue(leaked.isEmpty(), "spool path left temp files: " + leaked);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");
+            } else {
+                System.setProperty("jpdfium.save.streamInMemoryMaxBytes", previous);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void inMemorySaveOutgrowingThresholdFallsBackCleanly() throws Exception {
+        String previous = System.getProperty("jpdfium.save.streamInMemoryMaxBytes");
+        System.setProperty("jpdfium.save.streamInMemoryMaxBytes", "8");
+        try {
+            ByteArrayOutputStream viaChannelBytes = new ByteArrayOutputStream();
+            byte[] expected;
+            try (PdfDocument doc = PdfDocument.open(pdfBytes())) {
+                expected = doc.saveBytes();
+                try (WritableByteChannel channel = Channels.newChannel(viaChannelBytes)) {
+                    // Lying about a tiny source size forces the in-memory attempt,
+                    // then the real serialization outgrows the 8-byte threshold.
+                    JpdfiumLib.docSaveTo(doc.nativeHandle(), channel, SaveOptions.fast(), 1L);
+                }
+            }
+            byte[] actual = viaChannelBytes.toByteArray();
+            assertTrue(actual.length > 8, "fallback output must exceed the tiny threshold");
+            assertEquals(maskDocumentId(expected), maskDocumentId(actual),
+                    "threshold fallback must produce the same bytes as saveBytes");
+        } finally {
+            if (previous == null) {
+                System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");
+            } else {
+                System.setProperty("jpdfium.save.streamInMemoryMaxBytes", previous);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void explicitCapIsEnforcedDuringNativeSerialization() throws Exception {
+        String previous = System.getProperty("jpdfium.save.streamInMemoryMaxBytes");
+        System.setProperty("jpdfium.save.streamInMemoryMaxBytes",
+                String.valueOf(16L * 1024 * 1024));
+        try {
+            ByteArrayOutputStream target = new ByteArrayOutputStream();
+            try (PdfDocument doc = PdfDocument.open(pdfBytes());
+                 WritableByteChannel channel = Channels.newChannel(target)) {
+                JPDFiumException ex = assertThrows(JPDFiumException.class,
+                        () -> doc.saveTo(channel, SaveOptions.maxOutputBytes(10)));
+                assertEquals(JpdfiumLib.ERR_TOO_LARGE, ex.nativeCode());
+            }
+            assertEquals(0, target.size(),
+                    "an explicit cap must abort during serialization before any bytes are written");
         } finally {
             if (previous == null) {
                 System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");
