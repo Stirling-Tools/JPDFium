@@ -130,6 +130,12 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- QPDF merge now parses multiple inputs in parallel, deduplicates identical
+  image XObjects across merged inputs, and hashes image streams in QPDF and
+  redaction with vendored SIMD `XXH3_64bits` instead of scalar FNV-1a.
+  `PdfMerger.mergeDocuments` reuses clean unencrypted source bytes or paths
+  instead of re-serializing through PDFium.
+
 - `IccCmykTransform` caches up to 4 validated 33x33x33 RGB-to-CMYK lookup
   tables by profile SHA-256 and byte equality (about 576 KB maximum), keeping
   LUT generation local and thread-safe. `PdfFontEmbedder.embedMissing` and

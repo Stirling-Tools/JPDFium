@@ -2,6 +2,8 @@ package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.QpdfLib;
 
@@ -95,9 +97,42 @@ public final class PdfMerger {
         List<byte[]> bytes = new ArrayList<>(docs.length);
         for (PdfDocument doc : docs) {
             if (doc != null) {
-                bytes.add(doc.saveBytes());
+                bytes.add(documentBytes(doc));
             }
         }
         return mergeBytes(bytes);
+    }
+
+    private static byte[] documentBytes(PdfDocument doc) {
+        if (doc.contentGeneration() == 0 && isUnencrypted(doc)) {
+            byte[] retained = doc.sourceBytes();
+            if (retained != null) {
+                return retained;
+            }
+            Path sourcePath = doc.sourcePath();
+            if (sourcePath != null && Files.isRegularFile(sourcePath)) {
+                try {
+                    return Files.readAllBytes(sourcePath);
+                } catch (IOException ignored) {
+                    // Fall through to the PDFium save path below.
+                }
+            }
+        }
+        return doc.saveBytes();
+    }
+
+    private static boolean isUnencrypted(PdfDocument doc) {
+        if (!NativeRuntime.isFull()) {
+            return true;
+        }
+        if (DocBindings.FPDF_GetSecurityHandlerRevision == null) {
+            return false;
+        }
+        try {
+            return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(doc.rawHandleForRead()) < 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        }
     }
 }

@@ -4,6 +4,7 @@
 // its QPDF/QPDFWriter C++ API.
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <shared_mutex>
@@ -21,6 +23,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -31,6 +34,7 @@
 #endif
 
 #include "jpdfium.h"
+#include "jpdfium_hash.h"
 
 #ifdef JPDFIUM_HAS_QPDF
 
@@ -223,13 +227,9 @@ size_t imageFingerprint(QPDFObjectHandle& image, std::string& dict) {
     size_t hash = std::hash<std::string>{}(dict);
     auto data = image.getRawStreamData();
     if (data && data->getSize() > 0) {
-        const auto* bytes = data->getBuffer();
-        uint64_t fnv = 1469598103934665603ULL;
-        for (size_t i = 0; i < data->getSize(); ++i) {
-            fnv ^= bytes[i];
-            fnv *= 1099511628211ULL;
-        }
-        hash ^= std::hash<uint64_t>{}(fnv) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+        uint64_t contentHash = jpdfium_hash::hash64(data->getBuffer(), data->getSize());
+        hash ^=
+            std::hash<uint64_t>{}(contentHash) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
     }
     return hash;
 }
@@ -1003,6 +1003,9 @@ void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
     if (preserveOutlines) {
         installOutlines(primary, outlines, outputPages);
     }
+    if (selections.size() > 1) {
+        deduplicateImages(primary);
+    }
 }
 
 // Fast structural settings, not an optimization pass: optimize_file owns size tuning. The
@@ -1015,26 +1018,77 @@ void configureAssembledWriter(QPDFWriter& w) {
     w.setDecodeLevel(qpdf_dl_none);
 }
 
+// Parses independent merge sources, in parallel when there are at least three
+// valid inputs. Results land in their original slots so caller-visible order is
+// unchanged, and any worker exception is rethrown on the calling thread.
+template <typename ParseOne>
+void parseMergeSources(size_t validCount, ParseOne&& parseOne) {
+    unsigned hwThreads = std::max(1u, std::thread::hardware_concurrency());
+    size_t numThreads = std::min<size_t>({validCount, hwThreads, size_t{4}});
+    if (validCount < 3 || numThreads <= 1) {
+        for (size_t i = 0; i < validCount; ++i) parseOne(i);
+        return;
+    }
+    std::atomic<size_t> next{0};
+    std::mutex errorMutex;
+    std::string firstError;
+    std::atomic<bool> hasError{false};
+    std::vector<std::thread> workers;
+    workers.reserve(numThreads);
+    for (size_t t = 0; t < numThreads; ++t) {
+        workers.emplace_back([&]() {
+            for (;;) {
+                if (hasError.load(std::memory_order_relaxed)) break;
+                size_t index = next.fetch_add(1);
+                if (index >= validCount) break;
+                try {
+                    parseOne(index);
+                } catch (const std::exception& e) {
+                    std::lock_guard<std::mutex> lock(errorMutex);
+                    if (!hasError.load(std::memory_order_relaxed)) {
+                        firstError = e.what();
+                        hasError.store(true, std::memory_order_release);
+                    }
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(errorMutex);
+                    if (!hasError.load(std::memory_order_relaxed)) {
+                        firstError = "unknown error parsing merge input";
+                        hasError.store(true, std::memory_order_release);
+                    }
+                }
+            }
+        });
+    }
+    for (auto& worker : workers) worker.join();
+    if (hasError.load(std::memory_order_acquire)) throw std::runtime_error(firstError);
+}
+
 QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int32_t count) {
     try {
         if (!inputs || !inputLens || count <= 0) {
             return {nullptr, "invalid merge inputs"};
         }
-        std::vector<std::shared_ptr<QPDF>> sources;
-        sources.reserve(static_cast<size_t>(count));
-        std::vector<PageSelection> selections;
-
+        std::vector<const uint8_t*> validInputs;
+        std::vector<size_t> validLens;
+        validInputs.reserve(static_cast<size_t>(count));
+        validLens.reserve(static_cast<size_t>(count));
         for (int32_t i = 0; i < count; ++i) {
             const uint8_t* in = inputs[i];
             int64_t len = inputLens[i];
             if (!in || len <= 0) continue;
-
-            auto src = QPDF::create();
-            src->processMemoryFile("merge-src", reinterpret_cast<const char*>(in),
-                                   static_cast<size_t>(len));
-            sources.push_back(src);
-            selections.push_back({src.get(), allPageIndices(*src)});
+            validInputs.push_back(in);
+            validLens.push_back(static_cast<size_t>(len));
         }
+        size_t validCount = validInputs.size();
+        std::vector<std::shared_ptr<QPDF>> sources(validCount);
+        std::vector<PageSelection> selections(validCount);
+        parseMergeSources(validCount, [&](size_t index) {
+            auto src = QPDF::create();
+            src->processMemoryFile("merge-src", reinterpret_cast<const char*>(validInputs[index]),
+                                   validLens[index]);
+            sources[index] = src;
+            selections[index] = {src.get(), allPageIndices(*src)};
+        });
         if (sources.empty()) {
             return {nullptr, "no readable merge inputs"};
         }
@@ -3272,19 +3326,22 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_
                                                 const char* out_path) {
     if (!paths || count <= 0 || !out_path) return -1;
     try {
-        std::vector<std::shared_ptr<QPDF>> sources;
-        sources.reserve(static_cast<size_t>(count));
-        std::vector<PageSelection> selections;
-
+        std::vector<const char*> validPaths;
+        validPaths.reserve(static_cast<size_t>(count));
         for (int32_t i = 0; i < count; ++i) {
             const char* path = paths[i];
             if (!path || !*path) continue;
-
-            auto src = QPDF::create();
-            src->processFile(path);
-            sources.push_back(src);
-            selections.push_back({src.get(), allPageIndices(*src)});
+            validPaths.push_back(path);
         }
+        size_t validCount = validPaths.size();
+        std::vector<std::shared_ptr<QPDF>> sources(validCount);
+        std::vector<PageSelection> selections(validCount);
+        parseMergeSources(validCount, [&](size_t index) {
+            auto src = QPDF::create();
+            src->processFile(validPaths[index]);
+            sources[index] = src;
+            selections[index] = {src.get(), allPageIndices(*src)};
+        });
         if (sources.empty()) {
             std::fprintf(stderr, "jpdfium qpdf merge files: no readable inputs\n");
             return -1;

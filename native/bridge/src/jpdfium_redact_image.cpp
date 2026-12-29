@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_hash.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 
@@ -149,24 +150,11 @@ FPDF_BITMAP decodeWithExternalDecoder(FPDF_PAGEOBJECT imageObj, unsigned int src
     return bmp;
 }
 
-constexpr uint64_t kFnvOffset = 14695981039346656037ull;
-
-uint64_t fnv1a(uint64_t hash, const uint8_t* data, size_t len) {
-    for (size_t i = 0; i < len; i++) {
-        hash ^= data[i];
-        hash *= 1099511628211ull;
-    }
-    return hash;
-}
-
 // Remembers a gray image SetBitmap just stored, for compactErasedGrayImages.
 void recordGrayImage(std::vector<ErasedGrayImage>* grayImages, const uint8_t* gray, int w, int h,
                      int stride) {
     if (!grayImages) return;
-    uint64_t hash = kFnvOffset;
-    for (int y = 0; y < h; y++) {
-        hash = fnv1a(hash, gray + static_cast<size_t>(y) * stride, static_cast<size_t>(w));
-    }
+    uint64_t hash = jpdfium_hash::hashRows64(gray, w, h, stride);
     try {
         grayImages->push_back({static_cast<uint32_t>(w), static_cast<uint32_t>(h), hash});
         // NOLINTNEXTLINE(bugprone-empty-catch)
@@ -505,7 +493,7 @@ bool rewriteErasedGrayImages(QPDF& q, const DocCore& core) {
         const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
         if (data->getSize() != n) continue;
         const uint8_t* gray = data->getBuffer();
-        const uint64_t hash = fnv1a(kFnvOffset, gray, n);
+        const uint64_t hash = jpdfium_hash::hash64(gray, n);
         bool ours = false;
         for (const ErasedGrayImage& img : core.erasedGrayImages) {
             if (static_cast<int64_t>(img.width) == w && static_cast<int64_t>(img.height) == h &&
