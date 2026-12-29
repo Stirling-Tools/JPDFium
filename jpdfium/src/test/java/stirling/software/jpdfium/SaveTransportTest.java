@@ -383,20 +383,35 @@ class SaveTransportTest {
             assertEquals(0L, Files.size(staging),
                     "failed direct save into empty 0600 staging file must truncate it back to 0");
 
-            // Ordinary empty 0600 file must succeed cleanly via sibling staging.
+            // Public publication: an ordinary empty 0600 file must succeed
+            // cleanly through the transaction's staging file.
             doc.save(ordinary);
             assertTrue(Files.size(ordinary) > 0L);
 
-            // Readerless FIFO named with staging prefix must not block open() in docSaveNative.
+            // Exact-path native save on an ordinary filename must reject the
+            // private-staging fast path and fall back to sibling staging.
+            Path nativeOrdinary = Files.createFile(dir.resolve("ordinary-native-empty.pdf"));
+            Files.setPosixFilePermissions(nativeOrdinary, PosixFilePermissions.fromString("rw-------"));
+            JpdfiumLib.docSaveNative(
+                    doc.nativeHandle(), nativeOrdinary.toAbsolutePath().toString(), 0);
+            assertTrue(Files.isRegularFile(nativeOrdinary) && Files.size(nativeOrdinary) > 0L,
+                    "native save must route ordinary filenames through sibling staging");
+
+            // Readerless FIFO named with staging prefix must not block open() in
+            // docSaveNative; the native save rejects it and replaces it atomically.
             Path fifo = dir.resolve("jpdfium-save-fifo.pdf");
             Process mkfifo = new ProcessBuilder("mkfifo", "-m", "0600", fifo.toString())
                     .redirectErrorStream(true)
                     .start();
-            if (mkfifo.waitFor() == 0 && Files.exists(fifo)) {
-                JpdfiumLib.docSaveNative(doc.nativeHandle(), fifo.toAbsolutePath().toString(), 0);
-                assertTrue(Files.isRegularFile(fifo) && Files.size(fifo) > 0L,
-                        "native save must reject FIFO via O_NONBLOCK and replace it atomically");
-            }
+            int mkfifoExit = mkfifo.waitFor();
+            String mkfifoOutput =
+                    new String(mkfifo.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(0, mkfifoExit, "mkfifo failed: " + mkfifoOutput);
+            assertTrue(Files.exists(fifo), "mkfifo must create the FIFO");
+            assertFalse(Files.isRegularFile(fifo), "mkfifo must create a FIFO, not a regular file");
+            JpdfiumLib.docSaveNative(doc.nativeHandle(), fifo.toAbsolutePath().toString(), 0);
+            assertTrue(Files.isRegularFile(fifo) && Files.size(fifo) > 0L,
+                    "native save must reject FIFO via O_NONBLOCK and replace it atomically");
         }
     }
 }
