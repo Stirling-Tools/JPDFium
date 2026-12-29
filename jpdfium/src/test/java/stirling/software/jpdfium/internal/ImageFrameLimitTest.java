@@ -1,12 +1,15 @@
 package stirling.software.jpdfium.internal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.concurrent.TimeUnit;
+import java.util.Base64;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 
@@ -34,6 +37,15 @@ class ImageFrameLimitTest {
     @Test
     void acceptsSingleFrameGifFileWhenLimitIsOne() throws Exception {
         assertProbe("one-path");
+    }
+
+    @Test
+    void rejectsEmptySequenceGifAsIOException() {
+        byte[] emptyGif = Base64.getDecoder().decode(
+                "R0lGODlhIIAgAIEAANweHgAAAAAAAAAAACH/C05fVAAAIACgAAAINQABCBxIsKDBgwgTKlzIsKHD"
+                        + "hxBKnEixosWLGDNqP0IPAAAAAACKHEkAAAAAAAAAAAg1AAEIHEiwoMGDCBMqXMiwocOH"
+                        + "EDNq3Mj/CBy6FbIntYAAOw==");
+        assertThrows(IOException.class, () -> ImageCodecs.decodeImage(emptyGif));
     }
 
     private static void assertProbe(String mode) throws Exception {

@@ -6,6 +6,7 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.IndexColorModel;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -14,10 +15,17 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.ImageTypeSpecifier;
 import javax.imageio.stream.ImageInputStream;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfImageIO;
 import stirling.software.jpdfium.internal.ImageCodecs;
 import stirling.software.jpdfium.internal.PixelFormat;
 import stirling.software.jpdfium.internal.RenderedPageView;
+import stirling.software.jpdfium.panama.NativeLoader;
+import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.PdfiumRuntime;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -296,6 +304,57 @@ class VipsImageConverterTest {
         byte[] encoded = PdfImageIO.writeMultiPageTiffToBytes(List.of(fourBit, fourBit));
         assertEquals(2, PdfImageIO.readAllFrames(encoded).size(),
                 "sub-byte binary images must fall back to ImageIO instead of being thresholded");
+    }
+
+    @Test
+    void thumbnailClosesPageHandlesAndHonorsMaxDimPx() throws Exception {
+        requireFullNative();
+        VipsAvailability.State state = VipsAvailability.probe();
+        assumeTrue(state.available(), "libvips unavailable: " + VipsAvailability.installMessage(state));
+        assumeTrue(VipsAvailability.isFormatAvailable(VipsFormat.PNG), "pngsave unavailable");
+
+        byte[] letterPdf;
+        try (var doc = new PDDocument();
+                var out = new ByteArrayOutputStream()) {
+            doc.addPage(new PDPage(new PDRectangle(612f, 792f)));
+            doc.save(out);
+            letterPdf = out.toByteArray();
+        }
+        try (PdfDocument doc = PdfDocument.open(letterPdf)) {
+            long pagesBefore = PdfiumRuntime.liveResources().pages();
+            byte[] png = VipsImageConverter.thumbnail(doc, 0, 200, VipsFormat.PNG);
+            assertEquals(pagesBefore, PdfiumRuntime.liveResources().pages(),
+                    "thumbnail must not leak its size-lookup page handle");
+            BufferedImage img = ImageIO.read(new ByteArrayInputStream(png));
+            assertNotNull(img);
+            int longEdge = Math.max(img.getWidth(), img.getHeight());
+            assertTrue(longEdge >= 180 && longEdge <= 215,
+                    "expected ~200 px long edge for letter thumbnail, got " + longEdge);
+
+            assertThrows(RuntimeException.class,
+                    () -> VipsImageConverter.thumbnail(doc, 99, 200, VipsFormat.PNG));
+            assertEquals(pagesBefore, PdfiumRuntime.liveResources().pages(),
+                    "failed page lookup must leave live page count unchanged");
+
+            // Failure after the page handle and render view were acquired: the
+            // try-with-resources must still release both before propagating.
+            assertThrows(RuntimeException.class,
+                    () -> VipsImageConverter.thumbnail(doc, 0, 200, null));
+            assertEquals(pagesBefore, PdfiumRuntime.liveResources().pages(),
+                    "failed encode must leave live page count unchanged");
+        }
+    }
+
+    private static void requireFullNative() {
+        try {
+            NativeLoader.ensureLoaded();
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            assumeTrue(false, "native library unavailable: " + t);
+        }
+        if (NativeRuntime.isStub()) {
+            assumeTrue(false, "needs the full native PDFium library");
+        }
     }
 
     private static void assertTiffType(byte[] tiff, int bands, int pixelBits) throws Exception {

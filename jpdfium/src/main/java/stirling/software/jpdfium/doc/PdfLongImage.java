@@ -9,8 +9,10 @@ import stirling.software.jpdfium.panama.RenderBindings;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 /**
@@ -77,6 +79,7 @@ public final class PdfLongImage {
         try {
             g.setColor(Color.WHITE);
             g.fillRect(0, 0, maxWidth, imageHeight);
+            int[] dst = ((DataBufferInt) result.getRaster().getDataBuffer()).getData();
 
             int yOffset = 0;
             for (int i = 0; i < pageCount; i++) {
@@ -109,20 +112,23 @@ public final class PdfLongImage {
                             stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
                         } catch (Throwable t) { throw new JPDFiumException(t); }
 
+                        if (!isValidBitmapStride(w, stride)) {
+                            throw new JPDFiumException(
+                                    "Invalid bitmap stride " + stride + " for " + w + "x" + h);
+                        }
                         MemorySegment pixels = buf.reinterpret((long) stride * h);
 
                         // Center horizontally if narrower than max
                         int xOffset = (maxWidth - w) / 2;
 
-                        // Copy pixels: BGRx -> RGB
+                        // Copy pixels: BGRx -> RGB (little-endian int has R at bits 16..23)
+                        var pixelLayout = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
                         for (int y = 0; y < h; y++) {
                             long rowOfs = (long) y * stride;
+                            int outRow = (yOffset + y) * maxWidth + xOffset;
                             for (int x = 0; x < w; x++) {
-                                long px = rowOfs + (long) x * 4;
-                                int b2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px));
-                                int g2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px + 1));
-                                int r2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px + 2));
-                                result.setRGB(xOffset + x, yOffset + y, (r2 << 16) | (g2 << 8) | b2);
+                                int px = pixels.get(pixelLayout, rowOfs + (long) x * 4);
+                                dst[outRow + x] = px & 0x00FFFFFF;
                             }
                         }
                     } finally {
@@ -142,6 +148,10 @@ public final class PdfLongImage {
             g.dispose();
         }
         return result;
+    }
+
+    static boolean isValidBitmapStride(int width, int stride) {
+        return stride > 0 && stride >= (long) width * 4;
     }
 
     /** Render with default 150 DPI and page separators. */
