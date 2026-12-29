@@ -584,9 +584,9 @@ bool validCompressionLevel(int32_t level) {
     return level == -1 || level == 0 || (level >= 1 && level <= 9);
 }
 
-// Write an already-parsed document straight to a file. QPDFWriter takes
-// ownership of the FILE* once setOutputFile returns, so an exception before
-// that point closes it here rather than leaking the descriptor.
+// Write an already-parsed document straight to a file. The FILE* stays owned
+// by outGuard for both linearized and pipeline output, so errors on the final
+// flush/close are reported and exceptions never leak the descriptor.
 int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
                 const OptimizeOptions& options) {
     if (!validCompressionLevel(options.compressionLevel)) {
@@ -607,11 +607,12 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
         // opts out explicitly because readable output cannot stay encrypted.
         // Linearized writes keep QPDF's own output file (two-pass writer);
         // every other write coalesces tokens through the buffered pipeline.
+        // QPDFWriter never takes ownership of out: the guard flushes and closes
+        // it so final write errors are reported instead of dropped.
         const bool linearized = (options.flags & JPDFIUM_QPDF_LINEARIZE) != 0;
         std::optional<jpdfium_qpdf_io::BufferedFileWriter> buffered;
         if (linearized) {
-            w.setOutputFile("jpdfium-out", out, true);
-            outGuard.release();
+            w.setOutputFile("jpdfium-out", out, false);
         } else {
             buffered.emplace("jpdfium-out", out);
             buffered->attach(w);
@@ -620,7 +621,14 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
         WriterLock lock{options.compressionLevel};
         w.write();
         if (buffered) buffered->finish();
-        if (!outGuard.close()) return -1;
+        if (std::fflush(out) != 0 || std::ferror(out) != 0) {
+            std::fprintf(stderr, "jpdfium qpdf file: failed writing output %s\n", out_path);
+            return -1;
+        }
+        if (!outGuard.close()) {
+            std::fprintf(stderr, "jpdfium qpdf file: failed closing output %s\n", out_path);
+            return -1;
+        }
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf file: %s\n", e.what());

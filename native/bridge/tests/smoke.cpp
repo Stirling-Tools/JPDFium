@@ -6,6 +6,14 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+#include <csignal>
+#endif
+
 #include "jpdfium.h"
 
 namespace {
@@ -252,6 +260,71 @@ void runColorChecks() {
     }
 }
 
+#if !defined(_WIN32)
+// Linearized writes use QPDF's own two-pass FILE* path, while other writes go
+// through BufferedFileWriter. Both must report errors from the final flush.
+void runQpdfFileIoChecks() {
+    char inPath[] = "/tmp/jpdfium-smoke-in-XXXXXX";
+    char outPath[] = "/tmp/jpdfium-smoke-out-XXXXXX";
+    const int inFd = ::mkstemp(inPath);
+    const int outFd = ::mkstemp(outPath);
+    if (inFd < 0 || outFd < 0) {
+        if (inFd >= 0) ::close(inFd);
+        if (outFd >= 0) ::close(outFd);
+        CHECK(false, "create qpdf file smoke fixtures");
+        return;
+    }
+    const char* pdf = kMinimalPdf;
+    const size_t pdfLen = sizeof(kMinimalPdf) - 1;
+    size_t written = 0;
+    while (written < pdfLen) {
+        const ssize_t n = ::write(inFd, pdf + written, pdfLen - written);
+        if (n <= 0) break;
+        written += static_cast<size_t>(n);
+    }
+    ::close(inFd);
+    ::close(outFd);
+    CHECK(written == pdfLen, "write qpdf file smoke input");
+
+    int32_t rc =
+        jpdfium_qpdf_optimize_ex_file(inPath, outPath, JPDFIUM_QPDF_LINEARIZE, -1, -1, -1, -1, -1);
+    CHECK(rc == JPDFIUM_OK, "qpdf linearize file succeeds");
+    {
+        FILE* out = std::fopen(outPath, "rb");
+        char header[1024] = {};
+        const size_t got = out ? std::fread(header, 1, sizeof(header), out) : 0;
+        if (out) std::fclose(out);
+        CHECK(std::string(header, got).find("/Linearized") != std::string::npos,
+              "linearized file carries /Linearized");
+    }
+
+    struct rlimit oldLimit;
+    const bool haveLimit = ::getrlimit(RLIMIT_FSIZE, &oldLimit) == 0;
+    struct sigaction oldAction;
+    struct sigaction ignore;
+    std::memset(&ignore, 0, sizeof(ignore));
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    const bool ignored = ::sigaction(SIGXFSZ, &ignore, &oldAction) == 0;
+    if (haveLimit && ignored) {
+        struct rlimit zero;
+        zero.rlim_cur = 0;
+        zero.rlim_max = oldLimit.rlim_max;
+        if (::setrlimit(RLIMIT_FSIZE, &zero) == 0) {
+            rc = jpdfium_qpdf_optimize_ex_file(inPath, outPath, JPDFIUM_QPDF_LINEARIZE, -1, -1, -1,
+                                               -1, -1);
+            CHECK(rc != JPDFIUM_OK, "linearized final write failure is reported");
+            rc = jpdfium_qpdf_optimize_ex_file(inPath, outPath, 0, -1, -1, -1, -1, -1);
+            CHECK(rc != JPDFIUM_OK, "buffered final write failure is reported");
+        }
+        ::setrlimit(RLIMIT_FSIZE, &oldLimit);
+    }
+    if (ignored) ::sigaction(SIGXFSZ, &oldAction, nullptr);
+    ::unlink(inPath);
+    ::unlink(outPath);
+}
+#endif
+
 void runBoundaryChecks() {
     int64_t doc = 0;
 
@@ -287,6 +360,9 @@ int main() {
     if (isRealBridge()) {
         std::puts("native_smoke: real bridge detected, running boundary checks too");
         runBoundaryChecks();
+#if !defined(_WIN32)
+        if (jpdfium_abi_query(JPDFIUM_ABI_QUERY_HAS_QPDF) == 1) runQpdfFileIoChecks();
+#endif
     } else {
         std::puts("native_smoke: stub bridge detected");
     }

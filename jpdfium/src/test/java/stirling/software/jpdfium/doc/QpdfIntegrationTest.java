@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -15,11 +16,14 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -289,8 +293,8 @@ class QpdfIntegrationTest {
             throws Exception {
         assumeTrue(PdfStreamOptimizer.isSupported(), "native qpdf optimize unavailable");
         assumeTrue(NativeRuntime.isFull(), "needs real native qpdf");
-        // Build a PDF with a >128 KiB uncompressed stream so PreadInputSource exercises
-        // its direct (>64 KiB) read branch and advances pos_ accurately before trailer/xref.
+        // Build a PDF with a >128 KiB uncompressed stream to exercise the buffered
+        // file-backed read/write paths across multiple IO blocks.
         byte[] bigPayload = new byte[160 * 1024];
         for (int i = 0; i < bigPayload.length; i++) {
             bigPayload[i] = (byte) ('A' + (i % 26));
@@ -322,16 +326,34 @@ class QpdfIntegrationTest {
         Path outLinear = tempDir.resolve("large-lin.pdf");
         Files.write(in, pdfBytes);
 
-        PdfStreamOptimizer.optimize(in, outDefault);
+        assertTrue(
+                QpdfLib.optimizeFile(in, outDefault, 0,
+                        PdfOptimizer.OBJECT_STREAMS_GENERATE, PdfOptimizer.DEFAULT,
+                        PdfOptimizer.DEFAULT),
+                "file-backed optimize must succeed directly");
         assertTrue(Files.size(outDefault) > 0);
-        try (var d = PdfDocument.open(outDefault)) {
-            assertEquals(1, d.pageCount());
-        }
+        assertArrayEquals(bigPayload, readBigPayload(outDefault));
 
-        PdfLinearizer.linearize(in, outLinear);
+        assertTrue(
+                QpdfLib.optimizeFile(in, outLinear, PdfOptimizer.LINEARIZE,
+                        PdfOptimizer.OBJECT_STREAMS_GENERATE, PdfOptimizer.DEFAULT,
+                        PdfOptimizer.DEFAULT),
+                "file-backed linearize must succeed directly");
         assertTrue(Files.size(outLinear) > 0);
-        try (var d = PdfDocument.open(outLinear)) {
-            assertEquals(1, d.pageCount());
+        assertTrue(PdfLinearizer.isLinearized(Files.readAllBytes(outLinear)),
+                "linearized output must contain a linearization dictionary");
+        assertArrayEquals(bigPayload, readBigPayload(outLinear));
+    }
+
+    private static byte[] readBigPayload(Path pdf) throws IOException {
+        try (PDDocument doc = Loader.loadPDF(Files.readAllBytes(pdf))) {
+            assertEquals(1, doc.getNumberOfPages());
+            COSStream stream = (COSStream) doc.getPage(0).getCOSObject()
+                    .getDictionaryObject(COSName.getPDFName("JpdfiumBigPayload"));
+            assertNotNull(stream, "JpdfiumBigPayload stream missing");
+            try (InputStream in = stream.createInputStream()) {
+                return in.readAllBytes();
+            }
         }
     }
 }

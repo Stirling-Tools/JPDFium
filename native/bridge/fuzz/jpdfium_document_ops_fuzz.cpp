@@ -14,8 +14,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <string>
+#include <vector>
 
 #include "jpdfium.h"
+
+#if !defined(_WIN32)
+#include <unistd.h>
+
+#include <cerrno>
+#endif
 
 namespace {
 
@@ -23,6 +31,51 @@ constexpr size_t kMaxInputSize = 8 * 1024 * 1024;
 constexpr int32_t kMaxPages = 64;
 
 bool g_initialized = false;
+
+#if !defined(_WIN32)
+struct TempFile {
+    std::string path;
+    ~TempFile() {
+        if (!path.empty()) ::unlink(path.c_str());
+    }
+};
+
+bool makeTempFile(const uint8_t* data, size_t size, TempFile* out) {
+    const char* tmp = std::getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = "/tmp";
+    std::string pattern = std::string(tmp) + "/jpdfium-fuzz-XXXXXX";
+    std::vector<char> name(pattern.begin(), pattern.end());
+    name.push_back('\0');
+    const int fd = ::mkstemp(name.data());
+    if (fd < 0) return false;
+    out->path.assign(name.data());
+    size_t offset = 0;
+    while (offset < size) {
+        const ssize_t written = ::write(fd, data + offset, size - offset);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            return false;
+        }
+        if (written == 0) break;
+        offset += static_cast<size_t>(written);
+    }
+    return ::close(fd) == 0;
+}
+
+bool makeTempPath(TempFile* out) {
+    const char* tmp = std::getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = "/tmp";
+    std::string pattern = std::string(tmp) + "/jpdfium-fuzz-out-XXXXXX";
+    std::vector<char> name(pattern.begin(), pattern.end());
+    name.push_back('\0');
+    const int fd = ::mkstemp(name.data());
+    if (fd < 0) return false;
+    ::close(fd);
+    out->path.assign(name.data());
+    return true;
+}
+#endif
 
 void ensureInit() {
     if (!g_initialized) {
@@ -207,6 +260,36 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (jpdfium_qpdf_sanitize(data, static_cast<int64_t>(size), &sanitized, &sanitizedLen, flags) ==
         JPDFIUM_OK)
         freeBuffer(sanitized);
+
+#if !defined(_WIN32)
+    // File-backed QPDF entry points: write the input to an exclusive mkstemp
+    // file and drive the same operations through the disk-based API.
+    {
+        TempFile inputFile;
+        TempFile outputFile;
+        if (makeTempFile(data, size, &inputFile) && makeTempPath(&outputFile)) {
+            const int32_t optimizeFlags = static_cast<int32_t>(data[8] & 0xFF);
+            const int32_t compressionLevel =
+                (data[9] & 1) ? 1 + static_cast<int32_t>(data[10] % 9) : -1;
+            const int32_t objectStreamMode = static_cast<int32_t>(data[11] % 4) - 1;
+            const int32_t streamDataMode = static_cast<int32_t>(data[12] % 4) - 1;
+            const int32_t decodeLevel = static_cast<int32_t>(data[13] % 5) - 1;
+            const int32_t jpegQuality = (data[9] & 2) ? static_cast<int32_t>(data[14] % 101) : -1;
+            (void)jpdfium_qpdf_optimize_file(inputFile.path.c_str(), outputFile.path.c_str(),
+                                             optimizeFlags, objectStreamMode, streamDataMode,
+                                             decodeLevel);
+            (void)jpdfium_qpdf_optimize_ex_file(inputFile.path.c_str(), outputFile.path.c_str(),
+                                                optimizeFlags, compressionLevel, objectStreamMode,
+                                                streamDataMode, decodeLevel, jpegQuality);
+            (void)jpdfium_qpdf_sanitize_file(inputFile.path.c_str(), outputFile.path.c_str(),
+                                             flags);
+            const char* mergePaths[2] = {inputFile.path.c_str(), inputFile.path.c_str()};
+            (void)jpdfium_qpdf_merge_files(mergePaths, 2, outputFile.path.c_str());
+            (void)jpdfium_qpdf_extract_pages_file(inputFile.path.c_str(), indices, requested,
+                                                  outputFile.path.c_str());
+        }
+    }
+#endif
 
     // Encryption/decryption and PDF/X preparation are document-level security
     // and conformance paths with separate qpdf/PDFium lifetimes.

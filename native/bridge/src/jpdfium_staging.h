@@ -413,6 +413,9 @@ class PreadInputSource final : public InputSource {
         while (cursor < file_size_) {
             const Slot& slot = AcquireSlot(cursor);
             const size_t offset_in_block = static_cast<size_t>(cursor - slot.start);
+            if (offset_in_block >= slot.len) {
+                throw std::runtime_error(name_ + ": file truncated while scanning for end of line");
+            }
             const unsigned char* begin = slot.data.data() + offset_in_block;
             const size_t available = slot.len - offset_in_block;
             const void* cr = std::memchr(begin, '\r', available);
@@ -459,8 +462,10 @@ class PreadInputSource final : public InputSource {
                 const qpdf_offset_t at = pos_;
                 const Slot& slot = AcquireSlot(at);
                 const size_t offset_in_block = static_cast<size_t>(at - slot.start);
+                if (offset_in_block >= slot.len) {
+                    throw std::runtime_error(name_ + ": file truncated while reading");
+                }
                 const size_t chunk = std::min(want - done, slot.len - offset_in_block);
-                if (chunk == 0) break;
                 std::memcpy(buffer + done, slot.data.data() + offset_in_block, chunk);
                 done += chunk;
                 pos_ += static_cast<qpdf_offset_t>(chunk);
@@ -520,6 +525,9 @@ class PreadInputSource final : public InputSource {
     unsigned char ByteAt(qpdf_offset_t offset) {
         const Slot& slot = AcquireSlot(offset);
         const size_t offset_in_block = static_cast<size_t>(offset - slot.start);
+        if (offset_in_block >= slot.len) {
+            throw std::runtime_error(name_ + ": file truncated while scanning for end of line");
+        }
         return slot.data[offset_in_block];
     }
 
