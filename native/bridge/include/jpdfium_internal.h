@@ -198,13 +198,14 @@ class BufferedPreadReader {
         uint64_t blockPos = kNoBlock;
         uint64_t lastUse = 0;
         size_t validBytes = 0;
+        size_t capacity = 0;
+        std::unique_ptr<unsigned char[]> data{};
     };
 
     int fd_ = -1;
     uint64_t fileLen_ = 0;
     FPDF_FILEACCESS access_{};
     BlockSlot slots_[kSlotCount]{};
-    unsigned char data_[kSlotCount][kBlockSize]{};
     uint64_t tick_ = 0;
 };
 

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -82,7 +83,16 @@ bool BufferedPreadReader::fillSlot(size_t slot, uint64_t alignedPos) noexcept {
     slots_[slot].validBytes = 0;
     const uint64_t remaining = fileLen_ - alignedPos;
     const size_t want = remaining < kBlockSize ? static_cast<size_t>(remaining) : kBlockSize;
-    if (!readAt(alignedPos, data_[slot], want)) return false;
+    if (want == 0) return false;
+    if (slots_[slot].capacity < want) {
+        const size_t allocSize =
+            fileLen_ < kBlockSize ? static_cast<size_t>(fileLen_) : kBlockSize;
+        unsigned char* raw = new (std::nothrow) unsigned char[allocSize];
+        if (!raw) return false;
+        slots_[slot].data.reset(raw);
+        slots_[slot].capacity = allocSize;
+    }
+    if (!readAt(alignedPos, slots_[slot].data.get(), want)) return false;
     slots_[slot].blockPos = alignedPos;
     slots_[slot].validBytes = want;
     slots_[slot].lastUse = ++tick_;
@@ -129,7 +139,7 @@ int BufferedPreadReader::GetBlock(void* param, unsigned long position, unsigned 
             self->slots_[slot].lastUse = ++self->tick_;
         }
         if (self->slots_[slot].validBytes < offset + chunk) return 0;
-        std::memcpy(pBuf + copied, self->data_[slot] + offset, chunk);
+        std::memcpy(pBuf + copied, self->slots_[slot].data.get() + offset, chunk);
         copied += chunk;
     }
     return 1;
