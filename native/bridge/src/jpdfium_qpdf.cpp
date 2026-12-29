@@ -4,6 +4,7 @@
 // its QPDF/QPDFWriter C++ API.
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +22,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -983,11 +985,13 @@ void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
     }
 
     std::vector<bool> const& primaryKept = copied[&primary];
-    for (size_t i = 0; i < primaryPages.size(); ++i) {
-        if (!primaryKept[i]) continue;
-        for (auto& field :
-             primaryForms.getFormFieldsForPage(QPDFPageObjectHelper{primaryPages[i]})) {
-            keptFields.insert(field.getObjectHandle().getObjGen());
+    if (primaryForms.hasAcroForm()) {
+        for (size_t i = 0; i < primaryPages.size(); ++i) {
+            if (!primaryKept[i]) continue;
+            for (auto& field :
+                 primaryForms.getFormFieldsForPage(QPDFPageObjectHelper{primaryPages[i]})) {
+                keptFields.insert(field.getObjectHandle().getObjGen());
+            }
         }
     }
 
@@ -1010,7 +1014,7 @@ void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
 // have always produced.
 void configureAssembledWriter(QPDFWriter& w) {
     w.setPreserveEncryption(false);
-    w.setObjectStreamMode(qpdf_o_generate);
+    w.setObjectStreamMode(qpdf_o_preserve);
     w.setCompressStreams(false);
     w.setDecodeLevel(qpdf_dl_none);
 }
@@ -1056,9 +1060,38 @@ struct RangeSource {
     std::vector<QPDFObjectHandle> const& pages;
     QPDFAcroFormDocumentHelper forms;
     QPDFPageLabelDocumentHelper labels;
+    bool hasAcroForm;
+    bool hasPageLabels;
+    std::vector<std::string> catalogKeys;
+    bool hasCrossPageCatalogRefs = false;
 
     RangeSource(QPDF& p, std::vector<QPDFObjectHandle> const& pg)
-        : pdf(p), pages(pg), forms(p), labels(p) {}
+        : pdf(p),
+          pages(pg),
+          forms(p),
+          labels(p),
+          hasAcroForm(forms.hasAcroForm()),
+          hasPageLabels(labels.hasPageLabels()) {
+        static char const* const whitelist[] = {
+            "/Metadata",          "/Lang",       "/Version",       "/PageLayout",  "/PageMode",
+            "/ViewerPreferences", "/Extensions", "/OutputIntents", "/OCProperties"};
+        for (auto const& key : pdf.getRoot().getKeys()) {
+            if (key == "/Type" || key == "/Pages" || key == "/AcroForm" || key == "/PageLabels" ||
+                key == "/Outlines" || key == "/StructTreeRoot" || key == "/MarkInfo" ||
+                key == "/NeedsRendering" || key == "/Perms") {
+                continue;
+            }
+            catalogKeys.push_back(key);
+            bool selfContained = false;
+            for (char const* allowed : whitelist) {
+                if (key == allowed) {
+                    selfContained = true;
+                    break;
+                }
+            }
+            if (!selfContained) hasCrossPageCatalogRefs = true;
+        }
+    }
 };
 
 QPDFObjectHandle copyInto(QPDF& dest, QPDF& source, const QPDFObjectHandle& value) {
@@ -1102,12 +1135,7 @@ int writeRange(RangeSource& source, int32_t first, int32_t last, const char* out
     dest->emptyPDF();
     QPDFObjectHandle srcRoot = source.pdf.getRoot();
     QPDFObjectHandle destRoot = dest->getRoot();
-    for (auto const& key : srcRoot.getKeys()) {
-        if (key == "/Type" || key == "/Pages" || key == "/AcroForm" || key == "/PageLabels" ||
-            key == "/Outlines" || key == "/StructTreeRoot" || key == "/MarkInfo" ||
-            key == "/NeedsRendering" || key == "/Perms") {
-            continue;
-        }
+    for (auto const& key : source.catalogKeys) {
         destRoot.replaceKey(key, copyInto(*dest, source.pdf, srcRoot.getKey(key)));
     }
     QPDFObjectHandle info = source.pdf.getTrailer().getKey("/Info");
@@ -1115,27 +1143,37 @@ int writeRange(RangeSource& source, int32_t first, int32_t last, const char* out
         dest->getTrailer().replaceKey("/Info", copyInto(*dest, source.pdf, info));
     }
 
-    bool labelled = source.labels.hasPageLabels();
+    bool needsPageCleanup = source.hasCrossPageCatalogRefs;
     std::set<QPDFObjGen> pageFields;
     std::vector<QPDFObjectHandle> labelNums;
     for (int32_t index = first; index <= last; ++index) {
         QPDFObjectHandle page = source.pages[static_cast<size_t>(index)];
         dest->addPage(page, false);
-        for (auto& field : source.forms.getFormFieldsForPage(QPDFPageObjectHelper{page})) {
-            pageFields.insert(field.getObjectHandle().getObjGen());
+        if (source.hasAcroForm) {
+            for (auto& field : source.forms.getFormFieldsForPage(QPDFPageObjectHelper{page})) {
+                pageFields.insert(field.getObjectHandle().getObjGen());
+            }
         }
-        if (labelled) {
+        if (source.hasPageLabels) {
             long long outputIndex = index - first;
             appendLabel(labelNums, outputIndex,
                         ownedLabel(*dest, labelFor(source.labels, index, outputIndex)));
         }
+        if (!needsPageCleanup && page.hasKey("/Annots")) {
+            QPDFObjectHandle annots = page.getKey("/Annots");
+            needsPageCleanup =
+                !annots.isNull() && (!annots.isArray() || annots.getArrayNItems() > 0);
+        }
     }
-    if (labelled) {
+    if (source.hasPageLabels) {
         destRoot.replaceKey("/PageLabels", QPDFObjectHandle::newDictionary(
                                                {{"/Nums", QPDFObjectHandle::newArray(labelNums)}}));
     }
-    copyFieldsForPages(*dest, source.pdf, pageFields);
-    nullPagesOutsideTree(*dest);
+    if (!pageFields.empty()) {
+        copyFieldsForPages(*dest, source.pdf, pageFields);
+        needsPageCleanup = true;
+    }
+    if (needsPageCleanup) nullPagesOutsideTree(*dest);
 
     // NOLINTBEGIN(clang-analyzer-unix.Stream)
     FILE* out = createOutputFile(out_path);
@@ -3374,6 +3412,78 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
                                                          int32_t rangeCount,
                                                          const char* const* out_paths) {
     if (!in_path || !firstPages || !lastPages || rangeCount <= 0 || !out_paths) return -1;
+    if (rangeCount >= 8) {
+        std::set<std::string> seen;
+        bool distinctOutputs = true;
+        for (int32_t i = 0; i < rangeCount; ++i) {
+            if (!out_paths[i] || !*out_paths[i]) {
+                distinctOutputs = false;
+                break;
+            }
+            std::error_code ec;
+            auto canonical =
+                std::filesystem::weakly_canonical(std::filesystem::path(out_paths[i]), ec);
+            std::string key = ec ? std::string(out_paths[i]) : canonical.string();
+            if (!seen.insert(key).second) {
+                distinctOutputs = false;
+                break;
+            }
+        }
+        int32_t numThreads = std::min<int32_t>(
+            {rangeCount / 4,
+             static_cast<int32_t>(std::max(1u, std::thread::hardware_concurrency())), 4});
+        if (distinctOutputs && numThreads > 1) {
+            std::atomic<bool> failed{false};
+            std::vector<std::atomic<bool>> succeeded(static_cast<size_t>(rangeCount));
+            for (auto& slot : succeeded) slot.store(false, std::memory_order_relaxed);
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<size_t>(numThreads));
+            try {
+                for (int32_t t = 0; t < numThreads; ++t) {
+                    int32_t start =
+                        static_cast<int32_t>(static_cast<int64_t>(rangeCount) * t / numThreads);
+                    int32_t end = static_cast<int32_t>(static_cast<int64_t>(rangeCount) * (t + 1) /
+                                                       numThreads);
+                    workers.emplace_back([&, start, end]() {
+                        try {
+                            auto src = QPDF::create();
+                            src->processFile(in_path);
+                            std::vector<QPDFObjectHandle> srcPages = src->getAllPages();
+                            RangeSource source{*src, srcPages};
+                            for (int32_t i = start; i < end; ++i) {
+                                if (failed.load(std::memory_order_relaxed)) return;
+                                if (out_paths[i] == nullptr ||
+                                    writeRange(source, firstPages[i], lastPages[i], out_paths[i]) !=
+                                        0) {
+                                    failed.store(true, std::memory_order_relaxed);
+                                    return;
+                                }
+                                succeeded[static_cast<size_t>(i)].store(true,
+                                                                        std::memory_order_relaxed);
+                            }
+                        } catch (const std::exception& e) {
+                            std::fprintf(stderr, "jpdfium qpdf extract ranges: %s\n", e.what());
+                            failed.store(true, std::memory_order_relaxed);
+                        } catch (...) {
+                            std::fprintf(stderr, "jpdfium qpdf extract ranges: unknown error\n");
+                            failed.store(true, std::memory_order_relaxed);
+                        }
+                    });
+                }
+            } catch (...) {
+                failed.store(true, std::memory_order_relaxed);
+            }
+            for (auto& worker : workers) worker.join();
+            if (!failed.load(std::memory_order_relaxed)) return rangeCount;
+            for (int32_t i = 0; i < rangeCount; ++i) {
+                if (succeeded[static_cast<size_t>(i)].load(std::memory_order_relaxed)) {
+                    std::error_code ec;
+                    std::filesystem::remove(out_paths[i], ec);
+                }
+            }
+            return -1;
+        }
+    }
     std::shared_ptr<QPDF> src;
     try {
         src = QPDF::create();
