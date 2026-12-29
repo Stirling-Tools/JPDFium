@@ -16,12 +16,14 @@ import stirling.software.jpdfium.model.RenderResult;
 import stirling.software.jpdfium.model.SaveOptions;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +31,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -91,6 +96,21 @@ public final class JpdfiumLib {
     private static final MemorySegment FLOAT_SCRATCH  = GLOBAL.allocate(JAVA_FLOAT);
     private static final MemorySegment FLOAT2_SCRATCH = GLOBAL.allocate(JAVA_FLOAT);
     private static final MemorySegment ADDR_SCRATCH   = GLOBAL.allocate(ADDRESS);
+
+    /** Maps live bridge page handles to their owning document handle. */
+    private static final ConcurrentHashMap<Long, Long> PAGE_TO_DOC = new ConcurrentHashMap<>();
+
+    /** Documents that must not use the direct in-memory save path. */
+    private static final Set<Long> UNSAFE_FOR_DIRECT_SAVE_DOCS = ConcurrentHashMap.newKeySet();
+
+    private static void markDocUnsafeForDirectSave(long doc) {
+        UNSAFE_FOR_DIRECT_SAVE_DOCS.add(doc);
+    }
+
+    private static void markPageDocUnsafeForDirectSave(long page) {
+        Long doc = PAGE_TO_DOC.get(page);
+        if (doc != null) UNSAFE_FOR_DIRECT_SAVE_DOCS.add(doc);
+    }
 
     /**
      * Unlimited by default. Set a finite budget for untrusted documents.
@@ -577,6 +597,18 @@ public final class JpdfiumLib {
     /** Bounded chunk used when spooling a staged save file to a channel. */
     static final int SAVE_TRANSFER_BYTES = 256 * 1024;
 
+    /** Reusable heap copy chunk for the in-memory OutputStream save path. */
+    private static final int STREAM_COPY_BYTES = 64 * 1024;
+
+    /** Dedicated sentinel for a modified document that must keep the spool path. */
+    private static final long MODIFIED_SOURCE = -2L;
+
+    /** Default upper bound for zero-temp-file in-memory streaming saves. */
+    public static final long DEFAULT_STREAM_IN_MEMORY_MAX_BYTES = 16L * 1024 * 1024;
+
+    /** Unknown-size documents are only streamed in memory when they have few pages. */
+    private static final int STREAM_IN_MEMORY_MAX_UNKNOWN_PAGES = 64;
+
     /**
      * Low-level guarded save to an exact filesystem path (no staging, no
      * move). Prefers the streaming native entry point when the loaded bridge
@@ -716,14 +748,26 @@ public final class JpdfiumLib {
     /**
      * Streams saved document bytes to a channel with bounded memory.
      *
-     * <p>Two stages: (1) PDFium serializes via {@code FPDF_FILEWRITE} to an
-     * owned native temp file inside the execution domain; (2) the domain is
-     * released and the temp file is transferred in {@code 256 KiB} chunks, so
-     * a slow, throwing, or partially-writing channel never stalls unrelated
-     * PDFium work and neither a document-sized native buffer nor a Java
-     * {@code byte[]} is ever materialized. The temp file is deleted on success
-     * and on every failure path; the caller's channel exception (if any) is
-     * preserved.
+     * <p>Unmodified documents whose known source size fits within
+     * {@code jpdfium.save.streamInMemoryMaxBytes} (default 16 MiB;
+     * {@code 0} disables) and without {@code verifyReopen} use the
+     * zero-temp-file fast path: PDFium serializes through a bounded
+     * {@code FPDF_FILEWRITE} callback that enforces the streaming threshold
+     * and any explicit or global output cap during native serialization,
+     * then releases the save lock and execution domain before copying the
+     * bounded chunks to the channel in {@code 256 KiB} slices. An output
+     * that outgrows the streaming threshold aborts the in-memory attempt and
+     * falls back cleanly to the spool path; an explicit output cap throws
+     * {@code ERR_TOO_LARGE} immediately.
+     *
+     * <p>Large documents, unknown-size documents with more than 64 pages,
+     * modified documents, saves with {@code verifyReopen}, and saves when the
+     * fast path is disabled via {@code jpdfium.save.streamInMemoryMaxBytes=0}
+     * spool through an owned temp file (enforcing any output cap during
+     * native serialization) and transfer {@code 256 KiB} chunks after
+     * releasing the domain. Temp files and native buffers are released on
+     * success and on every failure path; the caller's channel exception (if
+     * any) is preserved.
      */
     public static void docSaveTo(long doc, WritableByteChannel channel) throws IOException {
         docSaveTo(doc, channel, SaveOptions.fast());
@@ -731,8 +775,76 @@ public final class JpdfiumLib {
 
     public static void docSaveTo(long doc, WritableByteChannel channel, SaveOptions options)
             throws IOException {
+        docSaveTo(doc, channel, options, MODIFIED_SOURCE);
+    }
+
+    /**
+     * Streams a saved document to a channel. Normal-sized unmodified documents
+     * use the zero-temp-file in-memory path: PDFium serializes through a
+     * bounded {@code FPDF_FILEWRITE} callback under the save lock and execution
+     * domain (enforcing the streaming threshold and any output cap in
+     * flight), both are released immediately, and only then are the bounded
+     * chunks copied to the channel. Anything not eligible (large/unknown-size
+     * documents without a small page count, modified documents,
+     * {@code verifyReopen}, disabled fast path) keeps the bounded temp-file
+     * spool; an in-memory attempt that outgrows the threshold falls back to
+     * that spool cleanly.
+     *
+     * @param doc                  document handle
+     * @param channel              target channel
+     * @param options              output policy; null uses {@link SaveOptions#fast()}
+     * @param estimatedSourceBytes known source size, negative when unknown,
+     *                             or {@code -2} when the document was modified
+     * @throws IOException if the channel fails or closes early
+     */
+    public static void docSaveTo(long doc, WritableByteChannel channel, SaveOptions options,
+                                 long estimatedSourceBytes) throws IOException {
         if (channel == null) throw new IllegalArgumentException("channel must not be null");
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        if (canStreamSaveInMemory(doc, opts, estimatedSourceBytes)) {
+            NativeSaveBuffer saved = saveToNativeBuffer(doc, opts);
+            if (saved != null) {
+                try {
+                    writeSavedChunks(saved.chunks(), channel);
+                } finally {
+                    freeNativeSaveBuffer(saved);
+                }
+                return;
+            }
+        }
+        spoolToChannel(doc, channel, opts);
+    }
+
+    private static void writeSavedChunks(List<MemorySegment> chunks, WritableByteChannel channel)
+            throws IOException {
+        int zeroSpins = 0;
+        for (MemorySegment segment : chunks) {
+            long length = segment.byteSize();
+            long offset = 0;
+            while (offset < length) {
+                int chunk = (int) Math.min(SAVE_TRANSFER_BYTES, length - offset);
+                ByteBuffer buf = segment.asSlice(offset, chunk).asByteBuffer();
+                while (buf.hasRemaining()) {
+                    int w = channel.write(buf);
+                    if (w == 0) {
+                        ++zeroSpins;
+                        if (zeroSpins > 10_000) {
+                            throw new IOException("channel is not making progress");
+                        }
+                    } else if (w > 0) {
+                        zeroSpins = 0;
+                    }
+                }
+                offset += chunk;
+            }
+        }
+        if (!channel.isOpen()) {
+            throw new IOException("channel closed during save");
+        }
+    }
+
+    private static void spoolToChannel(long doc, WritableByteChannel channel, SaveOptions opts)
+            throws IOException {
         Path tmp = docSaveToTempFile(doc, opts);
         try (FileChannel in = FileChannel.open(tmp, StandardOpenOption.READ)) {
             ByteBuffer buf = ByteBuffer.allocate(SAVE_TRANSFER_BYTES);
@@ -764,6 +876,174 @@ public final class JpdfiumLib {
     }
 
     /**
+     * Streams a saved document to an {@link OutputStream}. See
+     * {@link #docSaveTo(long, WritableByteChannel, SaveOptions, long)} for the
+     * in-memory fast path; when ineligible or when the in-memory attempt
+     * outgrows the streaming threshold, it delegates to the bounded
+     * temp-file spool through a channel adapter.
+     */
+    public static void docSaveTo(long doc, OutputStream out, SaveOptions options,
+                                 long estimatedSourceBytes) throws IOException {
+        if (out == null) throw new IllegalArgumentException("out must not be null");
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        if (canStreamSaveInMemory(doc, opts, estimatedSourceBytes)) {
+            NativeSaveBuffer saved = saveToNativeBuffer(doc, opts);
+            if (saved != null) {
+                try {
+                    byte[] buf = new byte[STREAM_COPY_BYTES];
+                    for (MemorySegment segment : saved.chunks()) {
+                        long length = segment.byteSize();
+                        long offset = 0;
+                        while (offset < length) {
+                            int chunk = (int) Math.min(buf.length, length - offset);
+                            MemorySegment.copy(segment, JAVA_BYTE, offset, buf, 0, chunk);
+                            out.write(buf, 0, chunk);
+                            offset += chunk;
+                        }
+                    }
+                } finally {
+                    freeNativeSaveBuffer(saved);
+                }
+                return;
+            }
+        }
+        spoolToChannel(doc, Channels.newChannel(out), opts);
+    }
+
+    /** In-memory save threshold ({@code jpdfium.save.streamInMemoryMaxBytes}, 0 disables). */
+    public static long streamInMemoryMaxBytes() {
+        long v = Long.getLong("jpdfium.save.streamInMemoryMaxBytes",
+                DEFAULT_STREAM_IN_MEMORY_MAX_BYTES);
+        if (v < 0) {
+            throw new IllegalStateException(
+                    "invalid jpdfium.save.streamInMemoryMaxBytes=" + v
+                            + " (use 0 to disable in-memory streaming)");
+        }
+        return v;
+    }
+
+    private static boolean canStreamSaveInMemory(long doc, SaveOptions opts,
+                                                 long estimatedSourceBytes) {
+        if (UNSAFE_FOR_DIRECT_SAVE_DOCS.contains(doc)) return false;
+        long limit = streamInMemoryMaxBytes();
+        if (limit <= 0) return false;
+        if (opts.verifyReopen()) return false;
+        // Modified documents must always keep the spool path, even when their
+        // page count is small enough for the unknown-size fallback below.
+        if (estimatedSourceBytes == MODIFIED_SOURCE) return false;
+        if (estimatedSourceBytes >= 0) {
+            return estimatedSourceBytes <= limit;
+        }
+        // Unknown source size: allow only small page counts, otherwise spool safely.
+        return docPageCount(doc) <= STREAM_IN_MEMORY_MAX_UNKNOWN_PAGES;
+    }
+
+    private record NativeSaveBuffer(List<MemorySegment> chunks, long length,
+                                    Arena arena, MemorySegment nativePtr) {}
+
+    /**
+     * Saves the document into bounded native chunks under the save lock and
+     * execution domain. Returns {@code null} when the output outgrew the
+     * streaming threshold (or when a non-stub bridge lacks the direct upcall
+     * path) so the caller can fall back to spooling.
+     */
+    @SuppressWarnings("MustBeClosedChecker") // arena ownership transfers to NativeSaveBuffer
+    private static NativeSaveBuffer saveToNativeBuffer(long doc, SaveOptions opts) {
+        Lock saveLock = QpdfLib.acquireSaveReadLock();
+        try {
+            return PdfiumRuntime.execute(() -> {
+                if (DocBindings.FPDF_SaveAsCopy == null || !NativeRuntime.isFull()) {
+                    return saveToNativeBufferLegacy(doc, opts);
+                }
+                MemorySegment rawDoc = docRawHandle(doc);
+                long cap = opts.maxOutputBytes() > 0
+                        ? opts.maxOutputBytes() : maxSaveResultBytes();
+                long streamLimit = streamInMemoryMaxBytes();
+                Arena arena = Arena.ofConfined();
+                boolean handedOff = false;
+                try {
+                    BoundedFileWriteSink.Result result =
+                            BoundedFileWriteSink.save(rawDoc, streamLimit, cap, arena);
+                    if (result.failure() != null) {
+                        NativeRuntime.rethrowFatal(result.failure());
+                        throw new JPDFiumException("save failed", result.failure());
+                    }
+                    if (result.overflow() == BoundedFileWriteSink.Overflow.OUTPUT_CAP) {
+                        throw new JPDFiumException(
+                                "save output exceeds limit " + cap, ERR_TOO_LARGE);
+                    }
+                    if (result.overflow() == BoundedFileWriteSink.Overflow.STREAM_LIMIT) {
+                        return null;
+                    }
+                    if (!result.ok()) {
+                        throw new JPDFiumException("docSaveTo failed");
+                    }
+                    long total = result.length();
+                    if (total <= 0) {
+                        throw new JPDFiumException("save produced empty output");
+                    }
+                    BridgeAlloc.alloc(BridgeAlloc.Tag.SAVE_OUTPUT, total);
+                    NativeSaveBuffer saved =
+                            new NativeSaveBuffer(result.chunks(), total, arena, null);
+                    handedOff = true;
+                    return saved;
+                } finally {
+                    if (!handedOff) arena.close();
+                }
+            });
+        } finally {
+            QpdfLib.releaseSaveLock(saveLock);
+        }
+    }
+
+    /** Pre-upcall fallback used by the stub bridge, which has no PDFium symbols. */
+    private static NativeSaveBuffer saveToNativeBufferLegacy(long doc, SaveOptions opts) {
+        check(JpdfiumH.jpdfium_doc_save_bytes(doc, ADDR_SCRATCH, LONG_SCRATCH), "docSaveTo");
+        MemorySegment nativePtr = ADDR_SCRATCH.get(ADDRESS, 0);
+        long byteLen = -1;
+        boolean accounted = false;
+        boolean handedOff = false;
+        try {
+            byteLen = checkNativeBuffer(nativePtr, LONG_SCRATCH.get(JAVA_LONG, 0),
+                    "docSaveTo", false);
+            if (byteLen <= 0) {
+                throw new JPDFiumException("save produced empty output");
+            }
+            long cap = opts.maxOutputBytes();
+            if (cap <= 0) cap = maxSaveResultBytes();
+            if (cap > 0 && byteLen > cap) {
+                throw new JPDFiumException("save output " + byteLen
+                        + " bytes exceeds limit " + cap, ERR_TOO_LARGE);
+            }
+            BridgeAlloc.alloc(BridgeAlloc.Tag.SAVE_OUTPUT, byteLen);
+            accounted = true;
+            handedOff = true;
+            MemorySegment segment = nativePtr.reinterpret(byteLen);
+            return new NativeSaveBuffer(List.of(segment), byteLen, null, nativePtr);
+        } finally {
+            if (!handedOff) {
+                if (accounted) {
+                    BridgeAlloc.freed(BridgeAlloc.Tag.SAVE_OUTPUT, byteLen);
+                }
+                JpdfiumH.jpdfium_free_buffer(nativePtr);
+            }
+        }
+    }
+
+    private static void freeNativeSaveBuffer(NativeSaveBuffer saved) {
+        try {
+            if (saved.arena() != null) {
+                saved.arena().close();
+            }
+            if (saved.nativePtr() != null) {
+                JpdfiumH.jpdfium_free_buffer(saved.nativePtr());
+            }
+        } finally {
+            BridgeAlloc.freed(BridgeAlloc.Tag.SAVE_OUTPUT, saved.length());
+        }
+    }
+
+    /**
      * Ordered teardown, leaf first: callers close pages/progressive/text state
      * before the document, and documents before library shutdown. A second
      * close is a no-op at the wrapper layer; the native close itself runs in
@@ -776,24 +1056,29 @@ public final class JpdfiumLib {
      */
     public static void docClose(long doc) {
         PdfiumRuntime.executeTeardown(() -> {
-            // Binding selected before invocation. A cleanup handle that threw
-            // and then fell back would risk closing the same native document
-            // twice - exactly the corruption this wrapper exists to prevent.
-            MethodHandle fast = FastLinks.DOC_CLOSE;
-            if (fast != null) {
-                try {
-                    fast.invokeExact(doc);
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    if (t instanceof JPDFiumException jpdfiumException) {
-                        throw jpdfiumException;
+            try {
+                // Binding selected before invocation. A cleanup handle that threw
+                // and then fell back would risk closing the same native document
+                // twice - exactly the corruption this wrapper exists to prevent.
+                MethodHandle fast = FastLinks.DOC_CLOSE;
+                if (fast != null) {
+                    try {
+                        fast.invokeExact(doc);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        if (t instanceof JPDFiumException jpdfiumException) {
+                            throw jpdfiumException;
+                        }
+                        throw new JPDFiumException("docClose fast-path invocation failed", t);
                     }
-                    throw new JPDFiumException("docClose fast-path invocation failed", t);
+                } else {
+                    JpdfiumH.jpdfium_doc_close(doc);
                 }
-            } else {
-                JpdfiumH.jpdfium_doc_close(doc);
+                PdfiumRuntime.documentClosed();
+            } finally {
+                UNSAFE_FOR_DIRECT_SAVE_DOCS.remove(doc);
+                if (!PAGE_TO_DOC.isEmpty()) PAGE_TO_DOC.values().removeIf(d -> d == doc);
             }
-            PdfiumRuntime.documentClosed();
         });
     }
 
@@ -801,6 +1086,7 @@ public final class JpdfiumLib {
         return PdfiumRuntime.executeLong(() -> {
             check(JpdfiumH.jpdfium_page_open(doc, idx, LONG_SCRATCH), "pageOpen: " + idx);
             long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
+            PAGE_TO_DOC.put(handle, doc);
             PdfiumRuntime.pageOpened();
             return handle;
         });
@@ -857,22 +1143,26 @@ public final class JpdfiumLib {
 
     public static void pageClose(long page) {
         PdfiumRuntime.executeTeardown(() -> {
-            // See docClose: no retry-on-throw, to avoid a double close.
-            MethodHandle fast = FastLinks.PAGE_CLOSE;
-            if (fast != null) {
-                try {
-                    fast.invokeExact(page);
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    if (t instanceof JPDFiumException jpdfiumException) {
-                        throw jpdfiumException;
+            try {
+                // See docClose: no retry-on-throw, to avoid a double close.
+                MethodHandle fast = FastLinks.PAGE_CLOSE;
+                if (fast != null) {
+                    try {
+                        fast.invokeExact(page);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        if (t instanceof JPDFiumException jpdfiumException) {
+                            throw jpdfiumException;
+                        }
+                        throw new JPDFiumException("pageClose fast-path invocation failed", t);
                     }
-                    throw new JPDFiumException("pageClose fast-path invocation failed", t);
+                } else {
+                    JpdfiumH.jpdfium_page_close(page);
                 }
-            } else {
-                JpdfiumH.jpdfium_page_close(page);
+                PdfiumRuntime.pageClosed();
+            } finally {
+                PAGE_TO_DOC.remove(page);
             }
-            PdfiumRuntime.pageClosed();
         });
     }
 
@@ -1372,6 +1662,7 @@ public final class JpdfiumLib {
 
     /** Enable or disable the QPDF sanitize pass when saving a redacted document. */
     public static void docSetSanitizeOnSave(long doc, boolean enable) {
+        markDocUnsafeForDirectSave(doc);
         PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_doc_set_sanitize_on_save(doc, enable ? 1 : 0), "docSetSanitizeOnSave");
         });
@@ -1438,6 +1729,7 @@ public final class JpdfiumLib {
 
     public static void redactRegion(long page, float x, float y, float w, float h, int argb, boolean removeContent) {
         PdfiumRuntime.execute(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_redact_region(page, x, y, w, h, argb, removeContent ? 1 : 0), "redactRegion");
         });
     }
@@ -1484,6 +1776,7 @@ public final class JpdfiumLib {
                                          float margin) {
         // Leaf admission: five captured arguments made this one of the hottest
         // allocating call sites (see docPageCount).
+        markPageDocUnsafeForDirectSave(page);
         PdfiumRuntime.enterLeaf();
         try {
             check(JpdfiumH.jpdfium_crop_remove_content_ex(page, x, y, w, h, margin),
@@ -1502,6 +1795,7 @@ public final class JpdfiumLib {
             throw new UnsupportedOperationException(
                     "jpdfium_page_mark_redacted is not supported by this native build");
         }
+        markPageDocUnsafeForDirectSave(page);
         try {
             int rc = (int) jpdfium_page_mark_redacted.invokeExact(page);
             check(rc, "pageMarkRedacted");
@@ -1520,6 +1814,7 @@ public final class JpdfiumLib {
             throw new UnsupportedOperationException(
                     "jpdfium_page_mark_redaction_incomplete is not supported by this native build");
         }
+        markPageDocUnsafeForDirectSave(page);
         try {
             int rc = (int) jpdfium_page_mark_redaction_incomplete.invokeExact(page);
             check(rc, "pageMarkRedactionIncomplete");
@@ -1560,6 +1855,7 @@ public final class JpdfiumLib {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment cPattern = a.allocateFrom(pattern);
             PdfiumRuntime.execute(() -> {
+                markPageDocUnsafeForDirectSave(page);
                 check(JpdfiumH.jpdfium_redact_pattern(page, cPattern, argb, removeContent ? 1 : 0), "redactPattern");
             });
         }
@@ -1575,6 +1871,7 @@ public final class JpdfiumLib {
                 ptrs.setAtIndex(ADDRESS, i, s);
             }
             PdfiumRuntime.execute(() -> {
+                markPageDocUnsafeForDirectSave(page);
                 check(JpdfiumH.jpdfium_redact_words(page, ptrs, words.length, argb, padding,
                         wholeWord ? 1 : 0, useRegex ? 1 : 0, removeContent ? 1 : 0), "redactWords");
             });
@@ -1595,6 +1892,7 @@ public final class JpdfiumLib {
                                      boolean caseSensitive) {
         if (wordsPtrs == null || wordsPtrs.equals(MemorySegment.NULL) || wordCount <= 0) return 0;
         return PdfiumRuntime.executeInt(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_redact_words_ex(page, wordsPtrs, wordCount, argb, padding,
                     wholeWord ? 1 : 0, useRegex ? 1 : 0, removeContent ? 1 : 0,
                     caseSensitive ? 1 : 0, INT_SCRATCH), "redactWordsEx");
@@ -1793,6 +2091,7 @@ public final class JpdfiumLib {
      */
     public static int annotCreateRedact(long page, float x, float y, float w, float h, int argb) {
         return PdfiumRuntime.executeInt(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_annot_create_redact(page, x, y, w, h, argb, INT_SCRATCH), "annotCreateRedact");
             return INT_SCRATCH.get(JAVA_INT, 0);
         });
@@ -1809,6 +2108,7 @@ public final class JpdfiumLib {
                                        boolean caseSensitive, int argb) {
         if (wordsPtrs == null || wordsPtrs.equals(MemorySegment.NULL) || wordCount <= 0) return 0;
         return PdfiumRuntime.executeInt(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_redact_mark_words(page, wordsPtrs, wordCount, padding,
                     wholeWord ? 1 : 0, useRegex ? 1 : 0, caseSensitive ? 1 : 0,
                     argb, INT_SCRATCH), "redactMarkWords");
@@ -1871,6 +2171,7 @@ public final class JpdfiumLib {
      */
     public static int redactCommit(long page, int argb, boolean removeContent) {
         return PdfiumRuntime.executeInt(() -> {
+            markPageDocUnsafeForDirectSave(page);
             check(JpdfiumH.jpdfium_redact_commit(page, argb, removeContent ? 1 : 0, INT_SCRATCH), "redactCommit");
             return INT_SCRATCH.get(JAVA_INT, 0);
         });

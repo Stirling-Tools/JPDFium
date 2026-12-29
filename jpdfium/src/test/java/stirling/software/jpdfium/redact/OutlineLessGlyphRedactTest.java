@@ -22,6 +22,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -124,11 +126,36 @@ class OutlineLessGlyphRedactTest {
         byte[] marked = RedactTestPages.withRedactMark(pdf,
                 new PDRectangle(cell[0] + 0.5f, baseline - 0.25f * SIZE, cell[1] - cell[0] - 0.5f, SIZE),
                 cell[0], baseline, cell[1], baseline, cell[0], baseline, cell[1], baseline);
-        try (PdfDocument doc = PdfDocument.open(marked)) {
-            try (PdfPage page = doc.page(0)) {
-                assertThrows(RedactIncompleteException.class, () -> page.commitRedactions(0xFF000000, true));
+        String previous = System.getProperty("jpdfium.save.streamInMemoryMaxBytes");
+        System.setProperty("jpdfium.save.streamInMemoryMaxBytes",
+                String.valueOf(16L * 1024 * 1024));
+        try {
+            try (PdfDocument doc = PdfDocument.open(marked)) {
+                try (PdfPage page = doc.page(0)) {
+                    assertThrows(RedactIncompleteException.class, () -> page.commitRedactions(0xFF000000, true));
+                }
+                assertThrows(RedactIncompleteException.class, doc::saveBytes);
+                ByteArrayOutputStream streamBytes = new ByteArrayOutputStream();
+                RedactIncompleteException streamEx =
+                        assertThrows(RedactIncompleteException.class, () -> doc.saveTo(streamBytes));
+                assertTrue(streamEx.isRedactIncomplete());
+                assertEquals(0, streamBytes.size(),
+                        "incomplete redaction must write zero bytes to the stream");
+                ByteArrayOutputStream channelBytes = new ByteArrayOutputStream();
+                try (WritableByteChannel channel = Channels.newChannel(channelBytes)) {
+                    RedactIncompleteException channelEx =
+                            assertThrows(RedactIncompleteException.class, () -> doc.saveTo(channel));
+                    assertTrue(channelEx.isRedactIncomplete());
+                }
+                assertEquals(0, channelBytes.size(),
+                        "incomplete redaction must write zero bytes to the channel");
             }
-            assertThrows(RedactIncompleteException.class, doc::saveBytes);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("jpdfium.save.streamInMemoryMaxBytes");
+            } else {
+                System.setProperty("jpdfium.save.streamInMemoryMaxBytes", previous);
+            }
         }
     }
 
