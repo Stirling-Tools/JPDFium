@@ -208,6 +208,8 @@ public final class ImageCodecs {
             try {
                 reader.setInput(stream, true, true);
                 return reader.read(0, reader.getDefaultReadParam());
+            } catch (IndexOutOfBoundsException e) {
+                throw new IOException("Corrupt or empty image sequence", e);
             } finally {
                 reader.dispose();
             }
