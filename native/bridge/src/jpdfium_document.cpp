@@ -230,12 +230,14 @@ FILE* safe_fopen_write(const char* path) {
     }
     FILE* f = ::_fdopen(fd, "wb");
     if (!f) ::_close(fd);
+    if (f) (void)std::setvbuf(f, nullptr, _IOFBF, static_cast<size_t>(256) * 1024);
     return f;
 #else
     int fd = ::open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_TRUNC, 0600);
     if (fd < 0) return nullptr;
     FILE* f = ::fdopen(fd, "wb");
     if (!f) ::close(fd);
+    if (f) (void)std::setvbuf(f, nullptr, _IOFBF, static_cast<size_t>(256) * 1024);
     return f;
 #endif
 }
@@ -315,17 +317,19 @@ bool publish_staged(const std::string& staging, const char* destination) {
     if (::stat(destination, &st) == 0) {
         ::chmod(staging.c_str(), st.st_mode & 07777);
     } else {
-        // No destination yet: learn the umask default from a probe file, the
-        // way Files.createFile does on the Java side. Reading umask(2) would
-        // race process-wide with other threads creating files.
+        // No destination yet: learn the directory's default creation mode
+        // (umask + any default ACL) from a directory-local probe file, the way
+        // Files.createFile does on the Java side.
         const std::string probe = staging + ".permmode";
         int pfd = ::open(probe.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
         if (pfd >= 0) {
-            if (::fstat(pfd, &st) == 0) ::chmod(staging.c_str(), st.st_mode & 07777);
+            if (::fstat(pfd, &st) == 0) {
+                ::chmod(staging.c_str(), st.st_mode & 07777);
+            }
             ::close(pfd);
             ::remove(probe.c_str());
         }
-        // If even the probe fails, the staging keeps 0600: restrictive beats
+        // If the probe fails, the staging keeps 0600: restrictive beats
         // permissive when the default cannot be determined.
     }
     return std::rename(staging.c_str(), destination) == 0;
@@ -397,14 +401,48 @@ struct FileWriteContext : FPDF_FILEWRITE {
     }
 };
 
-// Streams PDFium's serialization into a fresh sibling staging file. On success
-// |stagingOut| holds a complete PDF and |bytesWritten| is its size; the caller
-// publishes it. On failure the staging file is removed and the save fails.
-int32_t streamDocumentToStaging(FPDF_DOCUMENT doc, const char* path, int64_t max_bytes,
-                                std::string& stagingOut, int64_t& bytesWritten) {
-    FILE* f = open_staging_sibling(path, stagingOut);
-    if (!f) return JPDFIUM_ERR_IO;
+// Opens a caller-provided JPDFium staging path (.jpdfium-save-* or
+// jpdfium-save-*) that is already a brand-new, empty, exclusive, owner-only
+// staging file (OutputTransaction.begin() or docSaveToTempFile()): writing
+// straight into it avoids creating a second sibling temp file and renaming over
+// an empty file. Restricting to JPDFium's explicit staging prefixes preserves
+// atomic sibling-staging visibility for ordinary destination files, and
+// O_NONBLOCK prevents blocking on a readerless FIFO before fstat rejects it.
+#if !defined(_WIN32)
+bool is_jpdfium_staging_name(const char* path) {
+    if (!path || !*path) return false;
+    const char* slash = std::strrchr(path, '/');
+    const char* base = slash ? slash + 1 : path;
+    return std::strncmp(base, ".jpdfium-save-", 14) == 0 ||
+           std::strncmp(base, "jpdfium-save-", 13) == 0;
+}
 
+FILE* open_empty_private_staging(const char* path) {
+    if (!is_jpdfium_staging_name(path)) return nullptr;
+    const int fd = ::open(path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return nullptr;
+    struct stat st;
+    std::memset(&st, 0, sizeof(st));
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size != 0 ||
+        (st.st_mode & 0777) != 0600 || st.st_nlink != 1 || st.st_uid != ::geteuid()) {
+        ::close(fd);
+        return nullptr;
+    }
+    FILE* f = ::fdopen(fd, "wb");
+    if (!f) {
+        ::close(fd);
+        return nullptr;
+    }
+    (void)std::setvbuf(f, nullptr, _IOFBF, static_cast<size_t>(256) * 1024);
+    return f;
+}
+#endif
+
+// Streams PDFium's serialization into an already-open FILE*. On success
+// |bytesWritten| is its size. On failure returns the error category and
+// closes |f|; the caller decides whether to remove or truncate the file.
+int32_t streamDocumentToOpenFile(FPDF_DOCUMENT doc, FILE* f, int64_t max_bytes,
+                                 int64_t& bytesWritten) {
     FileWriteContext ctx;
     ctx.version = 1;
     ctx.WriteBlock = FileWriteContext::Write;
@@ -420,21 +458,33 @@ int32_t streamDocumentToStaging(FPDF_DOCUMENT doc, const char* path, int64_t max
     ctx.file = nullptr;
 
     if (!pdfium_ok || ctx.failed || flushRc != 0 || closeRc != 0) {
-        // Never publish a partial destination: a truncated PDF is worse than
-        // no output, so the staging file is discarded and the stage that
-        // failed is what gets reported. The destination is never opened, so
-        // an existing file at that path survives untouched.
-        std::remove(stagingOut.c_str());
         if (ctx.budget_exceeded) return JPDFIUM_ERR_TOO_LARGE;
         return JPDFIUM_ERR_IO;
     }
     // An empty result is not a valid PDF, so treat it as a failure rather than
     // reporting a zero-byte success.
-    if (ctx.bytes_written == 0) {
-        std::remove(stagingOut.c_str());
-        return JPDFIUM_ERR_IO;
-    }
+    if (ctx.bytes_written == 0) return JPDFIUM_ERR_IO;
     bytesWritten = static_cast<int64_t>(ctx.bytes_written);
+    return JPDFIUM_OK;
+}
+
+// Streams PDFium's serialization into a fresh sibling staging file. On success
+// |stagingOut| holds a complete PDF and |bytesWritten| is its size; the caller
+// publishes it. On failure the staging file is removed and the save fails.
+int32_t streamDocumentToStaging(FPDF_DOCUMENT doc, const char* path, int64_t max_bytes,
+                                std::string& stagingOut, int64_t& bytesWritten) {
+    FILE* f = open_staging_sibling(path, stagingOut);
+    if (!f) return JPDFIUM_ERR_IO;
+
+    const int32_t rc = streamDocumentToOpenFile(doc, f, max_bytes, bytesWritten);
+    if (rc != JPDFIUM_OK) {
+        // Never publish a partial destination: a truncated PDF is worse than
+        // no output, so the staging file is discarded and the stage that
+        // failed is what gets reported. The destination is never opened, so
+        // an existing file at that path survives untouched.
+        std::remove(stagingOut.c_str());
+        return rc;
+    }
     return JPDFIUM_OK;
 }
 
@@ -825,6 +875,42 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
             if (out_bytes) *out_bytes = static_cast<int64_t>(written);
             return JPDFIUM_OK;
         }
+
+#if !defined(_WIN32)
+        // Fast path: the caller already handed us a fresh, empty, owner-only
+        // staging file (OutputTransaction.begin() or docSaveToTempFile()). When
+        // no in-place rewrite stage follows, stream PDFium straight into it
+        // instead of creating a second sibling temp file and renaming over it.
+        if (!needsStructureStage(*w->core) && w->core->erasedGrayImages.empty()) {
+            FILE* direct = open_empty_private_staging(path);
+            if (direct) {
+                const int guardFd = ::dup(::fileno(direct));
+                if (guardFd < 0) {
+                    // Without a retained descriptor we cannot safely roll back
+                    // the exact inode on error; fall back to sibling staging
+                    // before writing anything.
+                    std::fclose(direct);
+                } else {
+                    int64_t directWritten = 0;
+                    const int32_t directRc =
+                        streamDocumentToOpenFile(w->core->doc, direct, max_bytes, directWritten);
+                    if (directRc == JPDFIUM_OK) {
+                        ::close(guardFd);
+                        if (out_bytes) *out_bytes = directWritten;
+                        return JPDFIUM_OK;
+                    }
+                    // Keep the caller-owned empty staging file 0 bytes on error,
+                    // retrying if interrupted by a signal.
+                    int truncRc = 0;
+                    do {
+                        truncRc = ::ftruncate(guardFd, 0);
+                    } while (truncRc < 0 && errno == EINTR);
+                    ::close(guardFd);
+                    return truncRc == 0 ? directRc : JPDFIUM_ERR_IO;
+                }
+            }
+        }
+#endif
 
         std::string staging;
         int64_t written = 0;
