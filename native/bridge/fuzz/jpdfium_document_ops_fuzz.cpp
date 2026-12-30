@@ -261,6 +261,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         JPDFIUM_OK)
         freeBuffer(sanitized);
 
+    // Optimize exercises the qpdf writer paths (linearization, Flate
+    // recompression, content normalization, object streams). Flags come from
+    // the input but stay within the non-image-codec bits so runtime is bounded.
+    uint8_t* optimized = nullptr;
+    int64_t optimizedLen = 0;
+    const int32_t memOptimizeFlags = static_cast<int32_t>(data[8] & 0x3F);
+    const int32_t memCompressionLevel = 1 + static_cast<int32_t>(data[15] % 9);
+    const int32_t memObjectStreamMode = static_cast<int32_t>(data[7] % 4) - 1;
+    const int32_t memStreamDataMode = static_cast<int32_t>(data[15] % 4) - 1;
+    const int32_t memDecodeLevel = static_cast<int32_t>(data[9] % 5) - 1;
+    if (jpdfium_qpdf_optimize(data, static_cast<int64_t>(size), &optimized, &optimizedLen,
+                              memOptimizeFlags, memCompressionLevel, memObjectStreamMode,
+                              memStreamDataMode, memDecodeLevel) == JPDFIUM_OK)
+        freeBuffer(optimized);
+
 #if !defined(_WIN32)
     // File-backed QPDF entry points: write the input to an exclusive mkstemp
     // file and drive the same operations through the disk-based API.

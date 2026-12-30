@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     fonts-dejavu-core \
     git \
+    libdeflate-dev \
     libfreetype6-dev \
     libharfbuzz-dev \
     libicu-dev \

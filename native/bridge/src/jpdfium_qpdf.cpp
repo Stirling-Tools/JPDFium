@@ -43,6 +43,7 @@
 #include <qpdf/DLL.h>
 
 #include <qpdf/Buffer.hh>
+#include <qpdf/Pipeline.hh>
 #include <qpdf/Pl_Buffer.hh>
 #include <qpdf/Pl_Count.hh>
 #include <qpdf/Pl_DCT.hh>
@@ -61,6 +62,10 @@
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 #include <qpdf/QUtil.hh>
+
+#ifdef JPDFIUM_HAS_LIBDEFLATE
+#include <libdeflate.h>
+#endif
 
 #include "jpdfium_qpdf_writer_lock.h"
 #include "jpdfium_rust.h"
@@ -555,6 +560,223 @@ void configureWriter(QPDFWriter& w, const OptimizeOptions& options, int32_t jbig
         w.setDecodeLevel(static_cast<qpdf_stream_decode_level_e>(options.decodeLevel));
 }
 
+#ifdef JPDFIUM_HAS_LIBDEFLATE
+constexpr size_t kLibdeflateMaxRawStreamBytes = 16u * 1024u * 1024u;
+constexpr size_t kLibdeflateMaxDecodedBytes = 64u * 1024u * 1024u;
+constexpr size_t kLibdeflateMaxTotalReplacedBytes = 64u * 1024u * 1024u;
+
+// Retains raw stream bytes only up to a fixed limit so a lying /Length cannot
+// force the whole stream into memory before the size check runs.
+class BoundedRawStreamPipeline final : public Pipeline {
+   public:
+    explicit BoundedRawStreamPipeline(size_t limit)
+        : Pipeline("jpdfium-bounded-raw", nullptr), limit_(limit) {}
+
+    void write(unsigned char const* data, size_t len) override {
+        if (overflow_) return;
+        if (len > limit_ - buffer_.size()) {
+            overflow_ = true;
+            buffer_.clear();
+            return;
+        }
+        buffer_.insert(buffer_.end(), data, data + len);
+    }
+
+    void finish() override {}
+
+    bool overflow() const noexcept {
+        return overflow_;
+    }
+    const std::vector<uint8_t>& data() const noexcept {
+        return buffer_;
+    }
+
+   private:
+    size_t limit_;
+    bool overflow_ = false;
+    std::vector<uint8_t> buffer_;
+};
+
+struct LibdeflateCompressorDeleter {
+    void operator()(libdeflate_compressor* p) const noexcept {
+        libdeflate_free_compressor(p);
+    }
+};
+
+struct LibdeflateDecompressorDeleter {
+    void operator()(libdeflate_decompressor* p) const noexcept {
+        libdeflate_free_decompressor(p);
+    }
+};
+
+// Recompress standalone /FlateDecode streams with statically linked
+// libdeflate. /DecodeParms are preserved exactly and a replacement is only
+// installed when strictly smaller than the original raw stream. The codec
+// state is allocated for this call only (no thread_local retention), so idle
+// memory is unaffected. Returns true only if every standalone Flate stream
+// was handled, allowing QPDFWriter's zlib recompression to be disabled;
+// otherwise any skipped stream falls back to zlib recompression. Cumulative
+// replacement bytes are bounded to keep peak memory predictable.
+// Collect indirect objects reachable from the trailer so unreferenced
+// objects (which QPDFWriter drops unless preserve-unreferenced is requested)
+// cannot consume the replacement budget or disable libdeflate for live streams.
+std::vector<QPDFObjectHandle> collectReachableObjects(QPDF& pdf) {
+    std::vector<QPDFObjectHandle> reachable;
+    std::set<QPDFObjGen> visited;
+    std::vector<QPDFObjectHandle> stack;
+    stack.push_back(pdf.getTrailer());
+    while (!stack.empty()) {
+        QPDFObjectHandle cur = std::move(stack.back());
+        stack.pop_back();
+        if (cur.isIndirect()) {
+            if (!visited.insert(cur.getObjGen()).second) continue;
+            reachable.push_back(cur);
+        }
+        if (cur.isStream()) {
+            stack.push_back(cur.getDict());
+        } else if (cur.isDictionary()) {
+            for (const auto& key : cur.getKeys()) {
+                stack.push_back(cur.getKey(key));
+            }
+        } else if (cur.isArray()) {
+            const int n = cur.getArrayNItems();
+            for (int i = 0; i < n; ++i) {
+                stack.push_back(cur.getArrayItem(i));
+            }
+        }
+    }
+    return reachable;
+}
+
+bool recompressFlateStreamsLibdeflate(QPDF& pdf, int32_t level, bool preserveUnreferenced) {
+    if (pdf.isEncrypted()) return false;
+    const int32_t clamped = level <= 0 ? 6 : (level > 9 ? 9 : level);
+    const int deflateLevel = static_cast<int>(clamped);
+    using CompressorPtr = std::unique_ptr<libdeflate_compressor, LibdeflateCompressorDeleter>;
+    using DecompressorPtr = std::unique_ptr<libdeflate_decompressor, LibdeflateDecompressorDeleter>;
+    CompressorPtr compressor(libdeflate_alloc_compressor(deflateLevel));
+    DecompressorPtr decompressor(libdeflate_alloc_decompressor());
+    if (!compressor || !decompressor) return false;
+
+    struct StagedReplacement {
+        QPDFObjectHandle stream;
+        std::string data;
+        QPDFObjectHandle decodeParms;
+    };
+    std::vector<uint8_t> decoded;
+    std::vector<uint8_t> compressed;
+    std::vector<StagedReplacement> staged;
+    size_t totalReplacedBytes = 0;
+    std::vector<QPDFObjectHandle> objects =
+        preserveUnreferenced ? pdf.getAllObjects() : collectReachableObjects(pdf);
+    for (auto& stream : objects) {
+        if (!stream.isStream()) continue;
+        auto dict = stream.getDict();
+        QPDFObjectHandle filter = dict.getKey("/Filter");
+        if (filter.isArray()) {
+            for (const auto& item : filter.getArrayAsVector()) {
+                if (item.isName()) {
+                    const std::string& name = item.getName();
+                    if (name == "/FlateDecode" || name == "/Fl") {
+                        return false;
+                    }
+                }
+            }
+            continue;
+        }
+        if (!filter.isName()) continue;
+        const std::string& filterName = filter.getName();
+        if (filterName == "/Fl") return false;
+        if (filterName != "/FlateDecode") continue;
+
+        // Check the declared /Length before touching the stream data, then
+        // still enforce the bound while piping in case /Length is wrong.
+        QPDFObjectHandle length = dict.getKey("/Length");
+        if (!length.isInteger()) return false;
+        const long long declaredLength = length.getIntValue();
+        if (declaredLength <= 0 ||
+            declaredLength > static_cast<long long>(kLibdeflateMaxRawStreamBytes)) {
+            return false;
+        }
+        BoundedRawStreamPipeline rawPipe(kLibdeflateMaxRawStreamBytes);
+        bool filteringAttempted = false;
+        if (!stream.pipeStreamData(&rawPipe, &filteringAttempted, 0, qpdf_dl_none) ||
+            rawPipe.overflow()) {
+            return false;
+        }
+        const std::vector<uint8_t>& raw = rawPipe.data();
+        const size_t rawSize = raw.size();
+        if (rawSize == 0) return false;
+
+        const size_t decodedCap = std::min(rawSize * 4 + 1024, kLibdeflateMaxDecodedBytes);
+        if (decoded.size() < decodedCap) decoded.resize(decodedCap);
+        bool decodedOk = false;
+        size_t actualOut = 0;
+        for (;;) {
+            const auto result =
+                libdeflate_zlib_decompress(decompressor.get(), raw.data(), rawSize, decoded.data(),
+                                           decoded.size(), &actualOut);
+            if (result == LIBDEFLATE_SUCCESS) {
+                decodedOk = true;
+                break;
+            }
+            if (result != LIBDEFLATE_INSUFFICIENT_SPACE ||
+                decoded.size() >= kLibdeflateMaxDecodedBytes) {
+                break;
+            }
+            const size_t nextCap = std::min(kLibdeflateMaxDecodedBytes, decoded.size() * 2);
+            if (nextCap <= decoded.size()) break;
+            decoded.resize(nextCap);
+        }
+        if (!decodedOk) return false;
+        // A valid empty Flate stream is left untouched rather than treated as
+        // an abort condition for the whole document.
+        if (actualOut == 0) continue;
+
+        const size_t bound = libdeflate_zlib_compress_bound(compressor.get(), actualOut);
+        if (compressed.size() < bound) compressed.resize(bound);
+        const size_t compressedLen = libdeflate_zlib_compress(
+            compressor.get(), decoded.data(), actualOut, compressed.data(), compressed.size());
+        if (compressedLen == 0) return false;
+        // Not smaller means libdeflate could not improve on the input; that
+        // is a successful "already optimal" outcome, not a skip.
+        if (compressedLen >= rawSize) continue;
+        if (compressedLen > kLibdeflateMaxTotalReplacedBytes - totalReplacedBytes) {
+            return false;
+        }
+
+        QPDFObjectHandle decodeParms = dict.getKey("/DecodeParms");
+        std::string compressedBytes(reinterpret_cast<const char*>(compressed.data()),
+                                    compressedLen);
+        staged.push_back(StagedReplacement{stream, std::move(compressedBytes), decodeParms});
+        totalReplacedBytes += compressedLen;
+    }
+    for (auto& item : staged) {
+        item.stream.replaceStreamData(std::move(item.data),
+                                      QPDFObjectHandle::newName("/FlateDecode"), item.decodeParms);
+    }
+    return true;
+}
+#endif
+
+bool recompressFlateWithLibdeflate(QPDF& pdf, const OptimizeOptions& options) {
+#ifdef JPDFIUM_HAS_LIBDEFLATE
+    if (!(options.flags & JPDFIUM_QPDF_RECOMPRESS_FLATE)) return false;
+    if (options.flags & JPDFIUM_QPDF_QDF) return false;
+    const int32_t uncompressMode = static_cast<int32_t>(qpdf_s_uncompress);
+    const int32_t preserveMode = static_cast<int32_t>(qpdf_s_preserve);
+    if (options.streamDataMode == uncompressMode || options.streamDataMode == preserveMode) {
+        return false;
+    }
+    const bool preserveUnreferenced = (options.flags & JPDFIUM_QPDF_PRESERVE_UNREFERENCED) != 0;
+    return recompressFlateStreamsLibdeflate(pdf, options.compressionLevel, preserveUnreferenced);
+#else
+    (void)pdf;
+    (void)options;
+    return false;
+#endif
+}
+
 bool validCompressionLevel(int32_t level) {
     // -1 is qpdf's default. 0 is accepted for compatibility with callers that
     // passed it while the parameter was ignored.
@@ -573,6 +795,7 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
     }
     try {
         const int32_t jbig2Replaced = applyDocumentOptions(*qpdf, options);
+        const bool libdeflateRecompressed = recompressFlateWithLibdeflate(*qpdf, options);
         // Encryption is deliberately preserved here: optimize, merge, and
         // extract are round-trip operations, and silently dropping the
         // source encryption would change the document's protection. QDF mode
@@ -583,7 +806,11 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
         std::string error;
         const bool written = jpdfium_qpdf_io::WriteQpdfToPath(
             *qpdf, out_path, options.compressionLevel, linearized,
-            [&](QPDFWriter& w) { configureWriter(w, options, jbig2Replaced); }, &error);
+            [&](QPDFWriter& w) {
+                configureWriter(w, options, jbig2Replaced);
+                if (libdeflateRecompressed) w.setRecompressFlate(false);
+            },
+            &error);
         if (!written) {
             std::fprintf(stderr, "jpdfium qpdf file: %s\n",
                          error.empty() ? "failed writing output" : error.c_str());
@@ -609,10 +836,12 @@ QpdfResult optimize(std::span<const uint8_t> input, const OptimizeOptions& optio
         qpdf->processMemoryFile("jpdfium-input", reinterpret_cast<const char*>(input.data()),
                                 input.size());
         int32_t jbig2Replaced = applyDocumentOptions(*qpdf, options);
+        const bool libdeflateRecompressed = recompressFlateWithLibdeflate(*qpdf, options);
 
         QPDFWriter w{*qpdf};
         w.setOutputMemory();
         configureWriter(w, options, jbig2Replaced);
+        if (libdeflateRecompressed) w.setRecompressFlate(false);
         WriterLock lock{options.compressionLevel};
         w.write();
         return {w.getBufferSharedPointer(), ""};
