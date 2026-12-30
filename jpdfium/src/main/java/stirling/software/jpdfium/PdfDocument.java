@@ -1326,6 +1326,47 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
+     * Serialise the document as an incremental PDF revision ({@code FPDF_INCREMENTAL}),
+     * appending only modified objects rather than re-parsing and re-serializing every
+     * unmodified indirect object.
+     *
+     * <p><strong>Security:</strong> incremental saves preserve original bytes in the
+     * file body, so this method is refused natively after any content redaction or
+     * while uncommitted redaction marks are present; use {@link #saveBytes()} or
+     * {@link #save(Path)} for redacted documents.
+     *
+     * @return incremental PDF bytes
+     */
+    public byte[] saveIncrementalBytes() {
+        ensureOpen();
+        return JpdfiumLib.docSaveIncrementalBytes(handle);
+    }
+
+    /**
+     * Save the document to a file as an incremental PDF revision ({@code FPDF_INCREMENTAL})
+     * with transactional atomic publish. Refused natively after any content redaction.
+     *
+     * @param destination target file, overwritten on success
+     */
+    public void saveIncremental(Path destination) {
+        saveIncremental(destination, SaveOptions.fast());
+    }
+
+    /**
+     * Save the document to a file as an incremental PDF revision with an explicit
+     * output policy. Refused natively after any content redaction.
+     *
+     * @param destination target file, overwritten on success
+     * @param options     save policy; null uses {@link SaveOptions#fast()}
+     */
+    public void saveIncremental(Path destination, SaveOptions options) {
+        ensureOpen();
+        if (destination == null) throw new IllegalArgumentException("destination must not be null");
+        JpdfiumLib.docSaveIncrementalToFile(handle, destination,
+                options == null ? SaveOptions.fast() : options);
+    }
+
+    /**
      * Get all five page boxes for the page at the given index without requiring the page to be loaded.
      *
      * @param pageIndex zero-based page index

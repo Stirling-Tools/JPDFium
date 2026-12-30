@@ -693,6 +693,62 @@ public final class JpdfiumLib {
         }
     }
 
+    /**
+     * Incremental save ({@code FPDF_INCREMENTAL}): appends only modified objects
+     * instead of re-parsing and re-serializing every unmodified indirect object.
+     * Refused natively when content has been redacted or uncommitted redaction
+     * marks exist.
+     */
+    public static byte[] docSaveIncrementalBytes(long doc) {
+        Lock saveLock = QpdfLib.acquireSaveReadLock();
+        try {
+            return docSaveIncrementalBytesLocked(doc);
+        } finally {
+            QpdfLib.releaseSaveLock(saveLock);
+        }
+    }
+
+    /**
+     * Transactional incremental file save: serializes an incremental revision
+     * natively, writes it to a sibling staging file, validates it, and publishes
+     * atomically. Refused natively after any content redaction.
+     */
+    public static void docSaveIncrementalToFile(long doc, Path destination, SaveOptions options) {
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] bytes = docSaveIncrementalBytes(doc);
+        long cap = opts.maxOutputBytes();
+        if (cap > 0 && bytes.length > cap) {
+            throw new JPDFiumException("save output " + bytes.length
+                    + " bytes exceeds limit " + cap);
+        }
+        try (OutputTransaction tx = OutputTransaction.begin(destination, opts.durable())) {
+            Files.write(tx.staging(), bytes);
+            tx.publish(opts);
+        } catch (IOException e) {
+            throw new JPDFiumException("docSaveIncrementalToFile failed", e);
+        }
+    }
+
+    private static byte[] docSaveIncrementalBytesLocked(long doc) {
+        return PdfiumRuntime.execute(() -> {
+            check(JpdfiumH.jpdfium_doc_save_incremental(doc, ADDR_SCRATCH, LONG_SCRATCH),
+                    "docSaveIncrementalBytes");
+            MemorySegment nativePtr = ADDR_SCRATCH.get(ADDRESS, 0);
+            try {
+                long byteLen = checkNativeBuffer(
+                        nativePtr, LONG_SCRATCH.get(JAVA_LONG, 0), "docSaveIncrementalBytes", true);
+                BridgeAlloc.alloc(BridgeAlloc.Tag.SAVE_OUTPUT, byteLen);
+                try {
+                    return byteLen == 0 ? new byte[0] : nativePtr.reinterpret(byteLen).toArray(JAVA_BYTE);
+                } finally {
+                    BridgeAlloc.freed(BridgeAlloc.Tag.SAVE_OUTPUT, byteLen);
+                }
+            } finally {
+                JpdfiumH.jpdfium_free_buffer(nativePtr);
+            }
+        });
+    }
+
     private static byte[] docSaveBytesLocked(long doc) {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_doc_save_bytes(doc, ADDR_SCRATCH, LONG_SCRATCH), "docSaveBytes");

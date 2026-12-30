@@ -1,8 +1,13 @@
 package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.panama.OutputTransaction;
+import stirling.software.jpdfium.panama.QpdfLib;
 
+import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -10,8 +15,10 @@ import java.util.List;
 /**
  * Reorder, move, swap, and reverse pages within a PDF document.
  *
- * <p>All operations modify the document in place by importing pages into a
- * temporary document in the desired order and then replacing the original pages.
+ * <p>In-place overloads ({@link PdfDocument}) modify an open document through
+ * PDFium; file-to-file and byte-array overloads delegate directly to QPDF's
+ * lossless page assembler when available, avoiding PDFium page import and full
+ * object re-serialization.
  *
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(Path.of("report.pdf"))) {
@@ -26,6 +33,214 @@ import java.util.List;
 public final class PdfPageReorder {
 
     private PdfPageReorder() {}
+
+    /**
+     * Reorder pages file-to-file using QPDF's lossless page assembler when
+     * available, falling back to PDFium when QPDF is absent or rejects the input.
+     *
+     * @param input    source PDF path
+     * @param output   destination PDF path
+     * @param newOrder permutation of {@code [0, pageCount)}
+     * @throws IOException on I/O error
+     */
+    public static void reorder(Path input, Path output, List<Integer> newOrder) throws IOException {
+        if (input == null || output == null || newOrder == null) {
+            throw new IllegalArgumentException("input, output, and newOrder must not be null");
+        }
+        int pageCount;
+        try (PdfDocument probe = PdfDocument.open(input)) {
+            pageCount = probe.pageCount();
+        }
+        reorderWithPageCount(input, output, newOrder, pageCount);
+    }
+
+    private static void reorderWithPageCount(Path input, Path output, List<Integer> newOrder,
+                                             int pageCount) throws IOException {
+        int[] indices = validatePermutation(newOrder, pageCount);
+        if (isIdentity(indices)) {
+            copyFileTransactionally(input, output);
+            return;
+        }
+        if (QpdfLib.extractPagesToFile(input, indices, output)) {
+            return;
+        }
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            applyOrder(doc, newOrder);
+            doc.save(output);
+        }
+    }
+
+    /**
+     * Reorder pages in memory using QPDF when available, falling back to PDFium.
+     *
+     * @param input    source PDF bytes
+     * @param newOrder permutation of {@code [0, pageCount)}
+     * @return reordered PDF bytes
+     */
+    public static byte[] reorder(byte[] input, List<Integer> newOrder) {
+        if (input == null || newOrder == null) {
+            throw new IllegalArgumentException("input and newOrder must not be null");
+        }
+        int pageCount;
+        try (PdfDocument probe = PdfDocument.open(input)) {
+            pageCount = probe.pageCount();
+        }
+        return reorderBytesWithPageCount(input, newOrder, pageCount);
+    }
+
+    private static byte[] reorderBytesWithPageCount(byte[] input, List<Integer> newOrder,
+                                                    int pageCount) {
+        int[] indices = validatePermutation(newOrder, pageCount);
+        if (isIdentity(indices)) {
+            return input.clone();
+        }
+        byte[] qpdfOut = QpdfLib.extractPages(input, indices);
+        if (qpdfOut != null) {
+            return qpdfOut;
+        }
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            applyOrder(doc, newOrder);
+            return doc.saveBytes();
+        }
+    }
+
+    /**
+     * Reverse all pages file-to-file using QPDF when available.
+     *
+     * @param input  source PDF path
+     * @param output destination PDF path
+     * @throws IOException on I/O error
+     */
+    public static void reverse(Path input, Path output) throws IOException {
+        if (input == null || output == null) {
+            throw new IllegalArgumentException("input and output must not be null");
+        }
+        int n;
+        try (PdfDocument probe = PdfDocument.open(input)) {
+            n = probe.pageCount();
+        }
+        if (n <= 1) {
+            copyFileTransactionally(input, output);
+            return;
+        }
+        List<Integer> order = new ArrayList<>(n);
+        for (int i = n - 1; i >= 0; i--) order.add(i);
+        reorderWithPageCount(input, output, order, n);
+    }
+
+    /**
+     * Reverse all pages in memory using QPDF when available.
+     *
+     * @param input source PDF bytes
+     * @return reversed PDF bytes
+     */
+    public static byte[] reverse(byte[] input) {
+        if (input == null) throw new IllegalArgumentException("input must not be null");
+        int n;
+        try (PdfDocument probe = PdfDocument.open(input)) {
+            n = probe.pageCount();
+        }
+        if (n <= 1) return input.clone();
+        List<Integer> order = new ArrayList<>(n);
+        for (int i = n - 1; i >= 0; i--) order.add(i);
+        return reorderBytesWithPageCount(input, order, n);
+    }
+
+    /**
+     * Move a single page file-to-file using QPDF when available.
+     *
+     * @param input  source PDF path
+     * @param output destination PDF path
+     * @param from   0-based source index
+     * @param to     0-based target index
+     * @throws IOException on I/O error
+     */
+    @SuppressWarnings("ListRemoveAmbiguous")
+    public static void movePage(Path input, Path output, int from, int to) throws IOException {
+        if (input == null || output == null) {
+            throw new IllegalArgumentException("input and output must not be null");
+        }
+        int n;
+        try (PdfDocument probe = PdfDocument.open(input)) {
+            n = probe.pageCount();
+        }
+        validateIndex(from, n);
+        validateIndex(to, n);
+        if (from == to) {
+            copyFileTransactionally(input, output);
+            return;
+        }
+        List<Integer> order = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) order.add(i);
+        int page = order.remove(from);
+        order.add(to, page);
+        reorderWithPageCount(input, output, order, n);
+    }
+
+    /**
+     * Swap two pages file-to-file using QPDF when available.
+     *
+     * @param input  source PDF path
+     * @param output destination PDF path
+     * @param a      0-based first page index
+     * @param b      0-based second page index
+     * @throws IOException on I/O error
+     */
+    public static void swapPages(Path input, Path output, int a, int b) throws IOException {
+        if (input == null || output == null) {
+            throw new IllegalArgumentException("input and output must not be null");
+        }
+        int n;
+        try (PdfDocument probe = PdfDocument.open(input)) {
+            n = probe.pageCount();
+        }
+        validateIndex(a, n);
+        validateIndex(b, n);
+        if (a == b) {
+            copyFileTransactionally(input, output);
+            return;
+        }
+        List<Integer> order = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) order.add(i);
+        Collections.swap(order, a, b);
+        reorderWithPageCount(input, output, order, n);
+    }
+
+    private static int[] validatePermutation(List<Integer> newOrder, int n) {
+        if (newOrder.size() != n) {
+            throw new IllegalArgumentException(
+                    "newOrder size (%d) must match page count (%d)".formatted(newOrder.size(), n));
+        }
+        boolean[] seen = new boolean[n];
+        int[] indices = new int[n];
+        for (int i = 0; i < n; i++) {
+            int idx = newOrder.get(i);
+            if (idx < 0 || idx >= n) {
+                throw new IllegalArgumentException("Invalid page index: " + idx);
+            }
+            if (seen[idx]) {
+                throw new IllegalArgumentException("Duplicate page index: " + idx);
+            }
+            seen[idx] = true;
+            indices[i] = idx;
+        }
+        return indices;
+    }
+
+    private static boolean isIdentity(int[] indices) {
+        for (int i = 0; i < indices.length; i++) {
+            if (indices[i] != i) return false;
+        }
+        return true;
+    }
+
+    private static void copyFileTransactionally(Path input, Path output) throws IOException {
+        if (Files.exists(output) && Files.isSameFile(input, output)) return;
+        try (OutputTransaction tx = OutputTransaction.begin(output)) {
+            Files.copy(input, tx.staging(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            tx.publish(null);
+        }
+    }
 
     /**
      * Move a single page from one position to another.
