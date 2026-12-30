@@ -15,7 +15,6 @@ import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Transactional file publication for document saves.
@@ -29,11 +28,6 @@ public final class OutputTransaction implements AutoCloseable {
 
     private static final FileAttribute<Set<PosixFilePermission>> OWNER_ONLY_ATTR =
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
-
-    /** Bounded per-parent cache of default new-file permissions (umask + dir ACL). */
-    private static final int MAX_DIR_PERM_CACHE = 64;
-    private static final ConcurrentHashMap<Path, Set<PosixFilePermission>> DIR_DEFAULT_PERMS =
-            new ConcurrentHashMap<>();
 
     private static final ThreadLocal<int[]> PARENT_SYNC_DEPTH = new ThreadLocal<>();
 
@@ -304,23 +298,14 @@ public final class OutputTransaction implements AutoCloseable {
             // derives from the already-unique staging name.
             Path parent = staging.getParent();
             if (parent == null) return;
-            Set<PosixFilePermission> cached = DIR_DEFAULT_PERMS.get(parent);
-            if (cached != null) {
-                Files.setPosixFilePermissions(staging, cached);
-                return;
-            }
             Path probe = parent.resolve(staging.getFileName() + ".perm");
             Files.createFile(probe);
             Set<PosixFilePermission> perms;
             try {
-                perms = Set.copyOf(Files.getPosixFilePermissions(probe));
+                perms = Files.getPosixFilePermissions(probe);
             } finally {
                 Files.deleteIfExists(probe);
             }
-            if (DIR_DEFAULT_PERMS.size() >= MAX_DIR_PERM_CACHE) {
-                DIR_DEFAULT_PERMS.clear();
-            }
-            DIR_DEFAULT_PERMS.put(parent, perms);
             Files.setPosixFilePermissions(staging, perms);
         } catch (UnsupportedOperationException _) {
             // Non-POSIX: a move keeps the file, and Windows inherits the

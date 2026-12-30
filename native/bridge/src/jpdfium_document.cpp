@@ -491,10 +491,15 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
             }
         }
 #if defined(_WIN32)
-        // Release the write handle before qpdf reads the staged path.
-        std::fflush(staged.file);
-        std::fclose(staged.file);
+        // Release the write handle before qpdf reads the staged path, checking
+        // both flush and close so delayed I/O errors surface.
+        const bool baseFlushed = std::fflush(staged.file) == 0 && std::ferror(staged.file) == 0;
+        const int baseCloseRc = std::fclose(staged.file);
         staged.file = nullptr;
+        if (!baseFlushed || baseCloseRc != 0) {
+            jpdfium_staging::DiscardStaged(&staged);
+            return JPDFIUM_ERR_IO;
+        }
 #endif
 
         // Mandatory once redaction rewrote a form: qpdf prunes the staged file
@@ -520,8 +525,10 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
                 struct stat st;
                 std::memset(&st, 0, sizeof(st));
                 const bool statOk = ::fstat(::fileno(pruned.file), &st) == 0;
+                const int closeRc = std::fclose(pruned.file);
+                pruned.file = nullptr;
                 int32_t pruneRc = JPDFIUM_OK;
-                if (!flushed || !statOk) {
+                if (!flushed || !statOk || closeRc != 0) {
                     pruneRc = JPDFIUM_ERR_IO;
                 } else if (st.st_size == 0) {
                     pruneRc = JPDFIUM_ERR_REDACT_UNVERIFIABLE;
@@ -536,20 +543,24 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
                 written = static_cast<int64_t>(st.st_size);
                 jpdfium_staging::DiscardStaged(&staged);
                 staged = pruned;
-                pruned.file = nullptr;
                 pruned.path.clear();
             }
         }
 
         // Gray compaction also streams file-to-file. The compacted file is
-        // published only when the rewrite succeeds; otherwise the staged file
-        // is published unchanged.
+        // published only when the rewrite and final close succeed; otherwise
+        // the staged file is published unchanged.
         if (hasGrayStage) {
 #if defined(_WIN32)
             if (staged.file) {
-                std::fflush(staged.file);
-                std::fclose(staged.file);
+                const bool gFlushed =
+                    std::fflush(staged.file) == 0 && std::ferror(staged.file) == 0;
+                const int gCloseRc = std::fclose(staged.file);
                 staged.file = nullptr;
+                if (!gFlushed || gCloseRc != 0) {
+                    jpdfium_staging::DiscardStaged(&staged);
+                    return JPDFIUM_ERR_IO;
+                }
             }
 #endif
             jpdfium_staging::StagedFile compacted;
@@ -566,10 +577,12 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
                 struct stat st;
                 std::memset(&st, 0, sizeof(st));
                 const bool statOk = flushed && ::fstat(::fileno(compacted.file), &st) == 0;
-                if (statOk && st.st_size > 0 && !(max_bytes > 0 && st.st_size > max_bytes)) {
+                const int closeRc = std::fclose(compacted.file);
+                compacted.file = nullptr;
+                if (statOk && closeRc == 0 && st.st_size > 0 &&
+                    !(max_bytes > 0 && st.st_size > max_bytes)) {
                     jpdfium_staging::DiscardStaged(&staged);
                     staged = compacted;
-                    compacted.file = nullptr;
                     compacted.path.clear();
                     written = static_cast<int64_t>(st.st_size);
                 } else {
@@ -585,7 +598,7 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
             return JPDFIUM_ERR_IO;
         }
 #endif
-        if (!jpdfium_staging::ApplyPublishModeTo(staged.file, path)) {
+        if (staged.file && !jpdfium_staging::ApplyPublishModeTo(staged.file, path)) {
             jpdfium_staging::DiscardStaged(&staged);
             return JPDFIUM_ERR_IO;
         }

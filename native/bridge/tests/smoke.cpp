@@ -335,20 +335,28 @@ void runQpdfFileIoChecks() {
     ignore.sa_handler = SIG_IGN;
     sigemptyset(&ignore.sa_mask);
     const bool ignored = ::sigaction(SIGXFSZ, &ignore, &oldAction) == 0;
+    bool ranFsizeChecks = false;
     if (haveLimit && ignored) {
         struct rlimit zero;
         zero.rlim_cur = 0;
         zero.rlim_max = oldLimit.rlim_max;
         if (::setrlimit(RLIMIT_FSIZE, &zero) == 0) {
+            ranFsizeChecks = true;
             rc = jpdfium_qpdf_optimize_ex_file(inPath, outPath, JPDFIUM_QPDF_LINEARIZE, -1, -1, -1,
                                                -1, -1);
             CHECK(rc != JPDFIUM_OK, "linearized final write failure is reported");
             rc = jpdfium_qpdf_optimize_ex_file(inPath, outPath, 0, -1, -1, -1, -1, -1);
             CHECK(rc != JPDFIUM_OK, "buffered final write failure is reported");
+            CHECK(::setrlimit(RLIMIT_FSIZE, &oldLimit) == 0, "restore RLIMIT_FSIZE");
         }
-        ::setrlimit(RLIMIT_FSIZE, &oldLimit);
     }
     if (ignored) ::sigaction(SIGXFSZ, &oldAction, nullptr);
+    if (!ranFsizeChecks) {
+        std::fprintf(stderr,
+                     "SKIP: RLIMIT_FSIZE write-failure injection unavailable "
+                     "(haveLimit=%d ignored=%d)\n",
+                     static_cast<int>(haveLimit), static_cast<int>(ignored));
+    }
 
     // A readerless FIFO input must fail immediately, never block.
     char fifoPath[] = "/tmp/jpdfium-smoke-fifo-XXXXXX";

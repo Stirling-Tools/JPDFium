@@ -12,12 +12,21 @@ import java.nio.file.Path;
 import java.util.List;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure.PDMarkInfo;
+import org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure.PDStructureTreeRoot;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +35,7 @@ import stirling.software.jpdfium.doc.PdfOptimizer;
 import stirling.software.jpdfium.doc.PdfPageReorder;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.QpdfLib;
 
@@ -88,12 +98,91 @@ class NextTierFastPathTest {
                 assertEquals(3, reopened.pageCount());
             }
 
+            // Streaming incremental save enforces maxOutputBytes before publishing.
+            Path cappedOut = tempDir.resolve("inc-capped.pdf");
+            assertThrows(JPDFiumException.class,
+                    () -> doc.saveIncremental(cappedOut, SaveOptions.maxOutputBytes(64)));
+            assertTrue(!Files.exists(cappedOut), "capped incremental save must not publish");
+
             try (PdfPage page = doc.page(0)) {
                 page.redactRegion(new Rect(40, 700, 200, 80), 0xFF000000, true);
             }
             assertThrows(JPDFiumException.class, doc::saveIncrementalBytes);
             assertThrows(JPDFiumException.class,
                     () -> doc.saveIncremental(tempDir.resolve("refused.pdf")));
+        }
+    }
+
+    @Test
+    void reorderPreservesOutlinesTaggingAndEncryption(@TempDir Path tempDir) throws IOException {
+        assumeTrue(!NativeRuntime.isStub() && QpdfLib.isSupported(), "requires real QPDF bridge");
+        byte[] richBytes;
+        try (PDDocument pd = new PDDocument()) {
+            PDType1Font font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            PDDocumentOutline outline = new PDDocumentOutline();
+            pd.getDocumentCatalog().setDocumentOutline(outline);
+            PDMarkInfo markInfo = new PDMarkInfo();
+            markInfo.setMarked(true);
+            pd.getDocumentCatalog().setMarkInfo(markInfo);
+            pd.getDocumentCatalog().setStructureTreeRoot(new PDStructureTreeRoot());
+
+            for (int i = 0; i < 3; i++) {
+                PDPage page = new PDPage(PDRectangle.A4);
+                pd.addPage(page);
+                try (PDPageContentStream cs = new PDPageContentStream(pd, page)) {
+                    cs.beginText();
+                    cs.setFont(font, 12);
+                    cs.newLineAtOffset(50, 750);
+                    cs.showText("RICH_PAGE_" + (i + 1));
+                    cs.endText();
+                }
+                PDOutlineItem item = new PDOutlineItem();
+                item.setTitle("Chapter " + (i + 1));
+                PDPageFitDestination dest = new PDPageFitDestination();
+                dest.setPage(page);
+                item.setDestination(dest);
+                outline.addLast(item);
+            }
+            // Empty user password with owner password -> encrypted PDF readable by default probe.
+            AccessPermission ap = new AccessPermission();
+            StandardProtectionPolicy spp = new StandardProtectionPolicy("owner-secret", "", ap);
+            spp.setEncryptionKeyLength(128);
+            pd.protect(spp);
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pd.save(out);
+            richBytes = out.toByteArray();
+        }
+
+        Path inPath = tempDir.resolve("rich-enc.pdf");
+        Path outPath = tempDir.resolve("rich-reordered.pdf");
+        Files.write(inPath, richBytes);
+
+        PdfPageReorder.reorder(inPath, outPath, List.of(2, 0, 1));
+        byte[] reorderedFile = Files.readAllBytes(outPath);
+        byte[] reorderedMem = PdfPageReorder.reorder(richBytes, List.of(2, 0, 1));
+
+        for (byte[] result : List.of(reorderedFile, reorderedMem)) {
+            try (PDDocument pd = Loader.loadPDF(result, "")) {
+                assertEquals(3, pd.getNumberOfPages());
+                assertTrue(pd.isEncrypted(), "reorder must preserve document encryption");
+                COSDictionary catalog = pd.getDocumentCatalog().getCOSObject();
+                assertTrue(catalog.containsKey(COSName.OUTLINES), "reorder must preserve /Outlines");
+                assertTrue(catalog.containsKey(COSName.STRUCT_TREE_ROOT),
+                        "reorder must preserve /StructTreeRoot");
+                assertTrue(catalog.containsKey(COSName.MARK_INFO),
+                        "reorder must preserve /MarkInfo");
+                PDFTextStripper stripper = new PDFTextStripper();
+                stripper.setStartPage(1);
+                stripper.setEndPage(1);
+                assertTrue(stripper.getText(pd).contains("RICH_PAGE_3"));
+                stripper.setStartPage(2);
+                stripper.setEndPage(2);
+                assertTrue(stripper.getText(pd).contains("RICH_PAGE_1"));
+                stripper.setStartPage(3);
+                stripper.setEndPage(3);
+                assertTrue(stripper.getText(pd).contains("RICH_PAGE_2"));
+            }
         }
     }
 

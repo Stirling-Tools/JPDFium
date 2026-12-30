@@ -205,11 +205,38 @@ void optimizeImages(QPDF& pdf, int32_t jpegQuality) {
     }
 }
 
+// Build a canonical key for an image dictionary: resolve indirect scalar
+// entries (such as PDFBox's indirect /Length N 0 R) so identical images copied
+// from separate inputs hash identically, while preserving indirect object
+// identities for streams and compound objects (such as /SMask or ICC profiles)
+// and never recursing into cyclic structures.
+std::string canonicalImageDict(QPDFObjectHandle const& dict) {
+    std::string out;
+    for (const std::string& key : dict.getKeys()) {
+        // Skip /Length: QPDF strips /Length on streams copied from foreign
+        // merge sources (regenerating it on write), and sameImage() compares
+        // exact raw byte length and content.
+        if (key == "/Length") continue;
+        out += key;
+        out += '=';
+        QPDFObjectHandle val = dict.getKey(key);
+        if (!val.isStream() && val.isIndirect() &&
+            (val.isInteger() || val.isReal() || val.isName() || val.isBool() || val.isNull() ||
+             val.isString())) {
+            out += val.unparseResolved();
+        } else {
+            out += val.unparse();
+        }
+        out += ';';
+    }
+    return out;
+}
+
 // Hash a stream's dictionary and raw bytes so only bit-identical image
 // XObjects are candidates for deduplication. The dictionary check catches
 // images with identical pixels but different color spaces or decode arrays.
 size_t imageFingerprint(QPDFObjectHandle& image, std::string& dict) {
-    dict = image.getDict().unparse();
+    dict = canonicalImageDict(image.getDict());
     size_t hash = std::hash<std::string>{}(dict);
     auto data = image.getRawStreamData();
     if (data && data->getSize() > 0) {
@@ -221,7 +248,7 @@ size_t imageFingerprint(QPDFObjectHandle& image, std::string& dict) {
 }
 
 bool sameImage(QPDFObjectHandle& left, QPDFObjectHandle& right, std::string const& dict) {
-    if (right.getDict().unparse() != dict) return false;
+    if (canonicalImageDict(right.getDict()) != dict) return false;
     auto a = left.getRawStreamData();
     auto b = right.getRawStreamData();
     if (!a || !b || a->getSize() != b->getSize()) return false;
@@ -273,41 +300,47 @@ void deduplicateImages(QPDF& pdf) {
     // canonical replacement for each indirect image object instead.
     std::map<QPDFObjGen, QPDFObjectHandle> canonical;
     for (auto& page : helper.getAllPages()) {
-        page.forEachImage(true,
-                          [&seen, &canonical](QPDFObjectHandle& image, QPDFObjectHandle& xobjDict,
-                                              std::string const& key) {
-                              QPDFObjGen identity = image.getObjGen();
-                              if (identity.isIndirect()) {
-                                  auto known = canonical.find(identity);
-                                  if (known != canonical.end()) {
-                                      if (!image.isSameObjectAs(known->second)) {
-                                          xobjDict.replaceKey(key, known->second);
-                                      }
-                                      return;
-                                  }
-                              }
-                              if (!image.getDict().hasKey("/Length")) return;
-                              auto declaredLength = image.getDict().getKey("/Length");
-                              if (!declaredLength.isInteger() ||
-                                  declaredLength.getIntValue() > kDedupeMaxStreamBytes) {
-                                  return;
-                              }
-                              std::string dict;
-                              size_t fingerprint = imageFingerprint(image, dict);
-                              auto& bucket = seen[fingerprint];
-                              QPDFObjectHandle replacement = image;
-                              for (auto& candidate : bucket) {
-                                  if (!sameImage(image, candidate, dict)) continue;
-                                  replacement = candidate;
-                                  break;
-                              }
-                              if (replacement.isSameObjectAs(image)) {
-                                  bucket.push_back(image);
-                              } else {
-                                  xobjDict.replaceKey(key, replacement);
-                              }
-                              if (identity.isIndirect()) canonical.emplace(identity, replacement);
-                          });
+        page.forEachImage(
+            true, [&seen, &canonical](QPDFObjectHandle& image, QPDFObjectHandle& xobjDict,
+                                      std::string const& key) {
+                QPDFObjGen identity = image.getObjGen();
+                if (identity.isIndirect()) {
+                    auto known = canonical.find(identity);
+                    if (known != canonical.end()) {
+                        if (!image.isSameObjectAs(known->second)) {
+                            xobjDict.replaceKey(key, known->second);
+                        }
+                        return;
+                    }
+                }
+                auto imgDict = image.getDict();
+                if (imgDict.hasKey("/Length")) {
+                    auto declaredLength = imgDict.getKey("/Length");
+                    if (!declaredLength.isInteger() ||
+                        declaredLength.getIntValue() > kDedupeMaxStreamBytes) {
+                        return;
+                    }
+                }
+                auto rawData = image.getRawStreamData();
+                if (!rawData || static_cast<int64_t>(rawData->getSize()) > kDedupeMaxStreamBytes) {
+                    return;
+                }
+                std::string dict;
+                size_t fingerprint = imageFingerprint(image, dict);
+                auto& bucket = seen[fingerprint];
+                QPDFObjectHandle replacement = image;
+                for (auto& candidate : bucket) {
+                    if (!sameImage(image, candidate, dict)) continue;
+                    replacement = candidate;
+                    break;
+                }
+                if (replacement.isSameObjectAs(image)) {
+                    bucket.push_back(image);
+                } else {
+                    xobjDict.replaceKey(key, replacement);
+                }
+                if (identity.isIndirect()) canonical.emplace(identity, replacement);
+            });
     }
 }
 
@@ -1409,6 +1442,15 @@ void configureAssembledWriter(QPDFWriter& w) {
     w.setDecodeLevel(qpdf_dl_none);
 }
 
+struct ThreadJoinGuard {
+    std::vector<std::thread>& workers;
+    ~ThreadJoinGuard() {
+        for (auto& worker : workers) {
+            if (worker.joinable()) worker.join();
+        }
+    }
+};
+
 // Parses independent merge sources, in parallel when there are at least three
 // valid inputs. Results land in their original slots so caller-visible order is
 // unchanged, and any worker exception is rethrown on the calling thread.
@@ -1426,31 +1468,38 @@ void parseMergeSources(size_t validCount, ParseOne&& parseOne) {
     std::atomic<bool> hasError{false};
     std::vector<std::thread> workers;
     workers.reserve(numThreads);
-    for (size_t t = 0; t < numThreads; ++t) {
-        workers.emplace_back([&]() {
-            for (;;) {
-                if (hasError.load(std::memory_order_relaxed)) break;
-                size_t index = next.fetch_add(1);
-                if (index >= validCount) break;
-                try {
-                    parseOne(index);
-                } catch (const std::exception& e) {
-                    std::lock_guard<std::mutex> lock(errorMutex);
-                    if (!hasError.load(std::memory_order_relaxed)) {
-                        firstError = e.what();
-                        hasError.store(true, std::memory_order_release);
+    {
+        ThreadJoinGuard joinGuard{workers};
+        try {
+            for (size_t t = 0; t < numThreads; ++t) {
+                workers.emplace_back([&]() {
+                    for (;;) {
+                        if (hasError.load(std::memory_order_relaxed)) break;
+                        size_t index = next.fetch_add(1);
+                        if (index >= validCount) break;
+                        try {
+                            parseOne(index);
+                        } catch (const std::exception& e) {
+                            std::lock_guard<std::mutex> lock(errorMutex);
+                            if (!hasError.load(std::memory_order_relaxed)) {
+                                firstError = e.what();
+                                hasError.store(true, std::memory_order_release);
+                            }
+                        } catch (...) {
+                            std::lock_guard<std::mutex> lock(errorMutex);
+                            if (!hasError.load(std::memory_order_relaxed)) {
+                                firstError = "unknown error parsing merge input";
+                                hasError.store(true, std::memory_order_release);
+                            }
+                        }
                     }
-                } catch (...) {
-                    std::lock_guard<std::mutex> lock(errorMutex);
-                    if (!hasError.load(std::memory_order_relaxed)) {
-                        firstError = "unknown error parsing merge input";
-                        hasError.store(true, std::memory_order_release);
-                    }
-                }
+                });
             }
-        });
+        } catch (...) {
+            hasError.store(true, std::memory_order_release);
+            throw;
+        }
     }
-    for (auto& worker : workers) worker.join();
     if (hasError.load(std::memory_order_acquire)) throw std::runtime_error(firstError);
 }
 
@@ -3812,6 +3861,102 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
     }
 }
 
+namespace {
+
+// Full-document in-place page permutation: removes and re-adds the existing
+// indirect page objects in the requested order so /Outlines, /StructTreeRoot,
+// /MarkInfo, /AcroForm, /Dests, and encryption remain intact.
+bool applyFullDocumentReorder(QPDF& pdf, const int32_t* pageIndices, int32_t pageCount) {
+    std::vector<QPDFObjectHandle> pages = pdf.getAllPages();
+    if (pageCount <= 0 || static_cast<size_t>(pageCount) != pages.size()) return false;
+    std::vector<bool> seen(pages.size(), false);
+    for (int32_t i = 0; i < pageCount; ++i) {
+        const int32_t idx = pageIndices[i];
+        if (idx < 0 || static_cast<size_t>(idx) >= pages.size() || seen[static_cast<size_t>(idx)]) {
+            return false;
+        }
+        seen[static_cast<size_t>(idx)] = true;
+    }
+    for (const auto& page : pages) pdf.removePage(page);
+    for (int32_t i = 0; i < pageCount; ++i) {
+        pdf.addPage(pages[static_cast<size_t>(pageIndices[i])], false);
+    }
+    return true;
+}
+
+void configureReorderWriter(QPDFWriter& w) {
+    w.setPreserveEncryption(true);
+    w.setObjectStreamMode(qpdf_o_preserve);
+    w.setCompressStreams(false);
+    w.setDecodeLevel(qpdf_dl_none);
+}
+
+}  // namespace
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages_file(const char* in_path,
+                                                       const int32_t* pageIndices,
+                                                       int32_t pageCount, const char* out_path) {
+    if (!in_path || !pageIndices || pageCount <= 0 || !out_path) return -1;
+    try {
+        auto pdf = QPDF::create();
+        jpdfium_qpdf_io::ProcessFileBuffered(*pdf, in_path);
+        if (!applyFullDocumentReorder(*pdf, pageIndices, pageCount)) return -1;
+
+        std::string error;
+        const bool written = jpdfium_qpdf_io::WriteQpdfToPath(
+            *pdf, out_path, -1, false, [](QPDFWriter& w) { configureReorderWriter(w); }, &error);
+        if (!written) {
+            std::fprintf(stderr, "jpdfium qpdf reorder file: %s\n",
+                         error.empty() ? "failed writing output" : error.c_str());
+            return -1;
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "jpdfium qpdf reorder file: %s\n", e.what());
+        return -1;
+    } catch (...) {
+        std::fprintf(stderr, "jpdfium qpdf reorder file: unknown error\n");
+        return -1;
+    }
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages(const uint8_t* input, int64_t inputLen,
+                                                  const int32_t* pageIndices, int32_t pageCount,
+                                                  uint8_t** output, int64_t* outputLen) {
+    try {
+        if (!input || inputLen <= 0 || !pageIndices || pageCount <= 0 || !output || !outputLen)
+            return -1;
+        *output = nullptr;
+        *outputLen = 0;
+
+        auto pdf = QPDF::create();
+        pdf->processMemoryFile("jpdfium-reorder", reinterpret_cast<const char*>(input),
+                               static_cast<size_t>(inputLen));
+        if (!applyFullDocumentReorder(*pdf, pageIndices, pageCount)) return -1;
+
+        QPDFWriter w{*pdf};
+        w.setOutputMemory();
+        configureReorderWriter(w);
+        WriterLock lock{-1};
+        w.write();
+        auto buf = w.getBufferSharedPointer();
+        if (!buf) return -1;
+        const size_t sz = buf->getSize();
+        auto* raw = static_cast<uint8_t*>(std::malloc(sz ? sz : 1));
+        if (!raw) return -1;
+        if (sz > 0) std::memcpy(raw, buf->getBuffer(), sz);
+        *output = raw;
+        *outputLen = static_cast<int64_t>(sz);
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "jpdfium qpdf reorder: %s\n", e.what());
+        return -1;
+    } catch (...) {
+        std::fprintf(stderr, "jpdfium qpdf reorder: unknown error\n");
+        return -1;
+    }
+}
+
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
                                                          const int32_t* firstPages,
                                                          const int32_t* lastPages,
@@ -3819,74 +3964,106 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
                                                          const char* const* out_paths) {
     if (!in_path || !firstPages || !lastPages || rangeCount <= 0 || !out_paths) return -1;
     if (rangeCount >= 8) {
-        std::set<std::string> seen;
-        bool distinctOutputs = true;
-        for (int32_t i = 0; i < rangeCount; ++i) {
-            if (!out_paths[i] || !*out_paths[i]) {
-                distinctOutputs = false;
-                break;
-            }
-            std::error_code ec;
-            auto canonical =
-                std::filesystem::weakly_canonical(std::filesystem::path(out_paths[i]), ec);
-            std::string key = ec ? std::string(out_paths[i]) : canonical.string();
-            if (!seen.insert(key).second) {
-                distinctOutputs = false;
-                break;
-            }
-        }
-        int32_t numThreads = std::min<int32_t>(
-            {rangeCount / 4,
-             static_cast<int32_t>(std::max(1u, std::thread::hardware_concurrency())), 4});
-        if (distinctOutputs && numThreads > 1) {
-            std::atomic<bool> failed{false};
-            std::vector<std::atomic<bool>> succeeded(static_cast<size_t>(rangeCount));
-            for (auto& slot : succeeded) slot.store(false, std::memory_order_relaxed);
-            std::vector<std::thread> workers;
-            workers.reserve(static_cast<size_t>(numThreads));
-            try {
-                for (int32_t t = 0; t < numThreads; ++t) {
-                    int32_t start =
-                        static_cast<int32_t>(static_cast<int64_t>(rangeCount) * t / numThreads);
-                    int32_t end = static_cast<int32_t>(static_cast<int64_t>(rangeCount) * (t + 1) /
-                                                       numThreads);
-                    workers.emplace_back([&, start, end]() {
-                        try {
-                            auto src = QPDF::create();
-                            jpdfium_qpdf_io::ProcessFileBuffered(*src, in_path);
-                            std::vector<QPDFObjectHandle> srcPages = src->getAllPages();
-                            RangeSource source{*src, srcPages};
-                            for (int32_t i = start; i < end; ++i) {
-                                if (failed.load(std::memory_order_relaxed)) return;
-                                if (out_paths[i] == nullptr ||
-                                    writeRange(source, firstPages[i], lastPages[i], out_paths[i]) !=
-                                        0) {
-                                    failed.store(true, std::memory_order_relaxed);
-                                    return;
-                                }
-                                succeeded[static_cast<size_t>(i)].store(true,
-                                                                        std::memory_order_relaxed);
-                            }
-                        } catch (const std::exception& e) {
-                            std::fprintf(stderr, "jpdfium qpdf extract ranges: %s\n", e.what());
-                            failed.store(true, std::memory_order_relaxed);
-                        } catch (...) {
-                            std::fprintf(stderr, "jpdfium qpdf extract ranges: unknown error\n");
-                            failed.store(true, std::memory_order_relaxed);
-                        }
-                    });
-                }
-            } catch (...) {
-                failed.store(true, std::memory_order_relaxed);
-            }
-            for (auto& worker : workers) worker.join();
-            if (!failed.load(std::memory_order_relaxed)) return rangeCount;
+        try {
+            std::set<std::string> seen;
+            bool distinctDisposableOutputs = true;
+            std::vector<bool> createdByUs(static_cast<size_t>(rangeCount), false);
             for (int32_t i = 0; i < rangeCount; ++i) {
-                if (succeeded[static_cast<size_t>(i)].load(std::memory_order_relaxed)) {
-                    std::error_code ec;
-                    std::filesystem::remove(out_paths[i], ec);
+                if (!out_paths[i] || !*out_paths[i]) {
+                    distinctDisposableOutputs = false;
+                    break;
+                }
+                std::error_code ec;
+                const std::filesystem::path p(out_paths[i]);
+                auto canonical = std::filesystem::weakly_canonical(p, ec);
+                std::string key = ec ? std::string(out_paths[i]) : canonical.string();
+                if (!seen.insert(key).second) {
+                    distinctDisposableOutputs = false;
+                    break;
+                }
+                // Only enter parallel rollback mode when every destination is
+                // either absent (created by us) or an empty private staging
+                // file owned by OutputTransaction; pre-existing caller-owned
+                // destinations stay on the serial path so partial failures
+                // never delete caller files.
+                const bool exists = std::filesystem::exists(p, ec);
+                if (!ec && exists) {
+                    const std::string fname = p.filename().string();
+                    const bool isPrivateStage = fname.rfind(".jpdfium-save-", 0) == 0 &&
+                                                std::filesystem::is_regular_file(p, ec) && !ec &&
+                                                std::filesystem::file_size(p, ec) == 0 && !ec;
+                    if (!isPrivateStage) {
+                        distinctDisposableOutputs = false;
+                        break;
+                    }
+                } else if (!ec) {
+                    createdByUs[static_cast<size_t>(i)] = true;
                 }
             }
+            int32_t numThreads = std::min<int32_t>(
+                {rangeCount / 4,
+                 static_cast<int32_t>(std::max(1u, std::thread::hardware_concurrency())), 4});
+            if (distinctDisposableOutputs && numThreads > 1) {
+                std::atomic<bool> failed{false};
+                std::vector<std::atomic<bool>> succeeded(static_cast<size_t>(rangeCount));
+                for (auto& slot : succeeded) slot.store(false, std::memory_order_relaxed);
+                std::vector<std::thread> workers;
+                workers.reserve(static_cast<size_t>(numThreads));
+                {
+                    ThreadJoinGuard joinGuard{workers};
+                    try {
+                        for (int32_t t = 0; t < numThreads; ++t) {
+                            int32_t start = static_cast<int32_t>(static_cast<int64_t>(rangeCount) *
+                                                                 t / numThreads);
+                            int32_t end = static_cast<int32_t>(static_cast<int64_t>(rangeCount) *
+                                                               (t + 1) / numThreads);
+                            workers.emplace_back([&, start, end]() {
+                                try {
+                                    auto src = QPDF::create();
+                                    jpdfium_qpdf_io::ProcessFileBuffered(*src, in_path);
+                                    std::vector<QPDFObjectHandle> srcPages = src->getAllPages();
+                                    RangeSource source{*src, srcPages};
+                                    for (int32_t i = start; i < end; ++i) {
+                                        if (failed.load(std::memory_order_relaxed)) return;
+                                        if (out_paths[i] == nullptr ||
+                                            writeRange(source, firstPages[i], lastPages[i],
+                                                       out_paths[i]) != 0) {
+                                            failed.store(true, std::memory_order_relaxed);
+                                            return;
+                                        }
+                                        succeeded[static_cast<size_t>(i)].store(
+                                            true, std::memory_order_relaxed);
+                                    }
+                                } catch (const std::exception& e) {
+                                    std::fprintf(stderr, "jpdfium qpdf extract ranges: %s\n",
+                                                 e.what());
+                                    failed.store(true, std::memory_order_relaxed);
+                                } catch (...) {
+                                    std::fprintf(stderr,
+                                                 "jpdfium qpdf extract ranges: unknown error\n");
+                                    failed.store(true, std::memory_order_relaxed);
+                                }
+                            });
+                        }
+                    } catch (...) {
+                        failed.store(true, std::memory_order_relaxed);
+                    }
+                }
+                if (!failed.load(std::memory_order_relaxed)) return rangeCount;
+                for (int32_t i = 0; i < rangeCount; ++i) {
+                    if (succeeded[static_cast<size_t>(i)].load(std::memory_order_relaxed) &&
+                        createdByUs[static_cast<size_t>(i)]) {
+                        std::error_code ec;
+                        std::filesystem::remove(out_paths[i], ec);
+                    }
+                }
+                return -1;
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "jpdfium qpdf extract ranges: %s\n", e.what());
+            return -1;
+        } catch (...) {
+            std::fprintf(stderr, "jpdfium qpdf extract ranges: unknown error\n");
             return -1;
         }
     }
@@ -4258,6 +4435,18 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_file(const char* in_path, const cha
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char*, const int32_t*, int32_t,
                                                        const char*) {
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages_file(const char*, const int32_t*, int32_t,
+                                                       const char*) {
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages(const uint8_t*, int64_t, const int32_t*, int32_t,
+                                                  uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     return -1;
 }
 

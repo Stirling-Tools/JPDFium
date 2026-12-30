@@ -61,7 +61,7 @@ public final class PdfPageReorder {
             copyFileTransactionally(input, output);
             return;
         }
-        if (QpdfLib.extractPagesToFile(input, indices, output)) {
+        if (QpdfLib.reorderPagesToFile(input, indices, output)) {
             return;
         }
         try (PdfDocument doc = PdfDocument.open(input)) {
@@ -94,9 +94,15 @@ public final class PdfPageReorder {
         if (isIdentity(indices)) {
             return input.clone();
         }
-        byte[] qpdfOut = QpdfLib.extractPages(input, indices);
+        byte[] qpdfOut = QpdfLib.reorderPages(input, indices);
         if (qpdfOut != null) {
-            return qpdfOut;
+            try (PdfDocument check = PdfDocument.open(qpdfOut)) {
+                if (check.pageCount() == indices.length) {
+                    return qpdfOut;
+                }
+            } catch (RuntimeException _) {
+                // Fall through to PDFium reorder when QPDF output fails verification.
+            }
         }
         try (PdfDocument doc = PdfDocument.open(input)) {
             applyOrder(doc, newOrder);

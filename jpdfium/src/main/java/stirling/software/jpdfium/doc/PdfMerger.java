@@ -144,19 +144,12 @@ public final class PdfMerger {
     }
 
     private static byte[] tryCleanDocumentBytes(PdfDocument doc) {
-        if (doc.contentGeneration() == 0 && isUnencrypted(doc)) {
-            byte[] retained = doc.sourceBytes();
-            if (retained != null) {
-                return retained;
-            }
-            Path sourcePath = doc.sourcePath();
-            if (sourcePath != null && Files.isRegularFile(sourcePath)) {
-                try {
-                    return Files.readAllBytes(sourcePath);
-                } catch (IOException ignored) {
-                    // Fall through to the PDFium save path below.
-                }
-            }
+        // Only reuse an immutable in-memory source snapshot when no content
+        // mutation or failed redaction has occurred. Never re-read sourcePath()
+        // from disk because the filesystem entry can be modified or replaced
+        // independently of the open document handle.
+        if (doc.contentGeneration() == 0 && !doc.isContentModified() && isUnencrypted(doc)) {
+            return doc.sourceBytes();
         }
         return null;
     }

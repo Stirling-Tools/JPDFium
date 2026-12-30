@@ -264,7 +264,8 @@ inline mode_t PublishMode(const char* destination) {
 }
 
 // Publishes an open FD-staged sibling atomically, verifying the inode before
-// and after the rename and checking the final close so quota/NFS errors surface.
+// closing, checking the final close BEFORE renaming so quota/NFS errors never
+// replace the destination, and verifying the inode after the rename.
 inline bool PublishStagedFd(jpdfium_io::ScopedFd& fd, const std::string& stagingPath,
                             const char* destination, std::string* error) {
     if (fd.get() < 0) {
@@ -289,6 +290,10 @@ inline bool PublishStagedFd(jpdfium_io::ScopedFd& fd, const std::string& staging
         if (error) *error = "the staging file was replaced before publication";
         return false;
     }
+    if (::close(fd.release()) != 0) {
+        if (error) *error = "cannot close the staging file before publication";
+        return false;
+    }
     if (std::rename(stagingPath.c_str(), destination) != 0) {
         if (error) *error = "cannot publish the staging file";
         return false;
@@ -298,10 +303,6 @@ inline bool PublishStagedFd(jpdfium_io::ScopedFd& fd, const std::string& staging
                       after.st_ino == own.st_ino;
     if (!same) {
         if (error) *error = "the destination was replaced during publication";
-        return false;
-    }
-    if (::close(fd.release()) != 0) {
-        if (error) *error = "cannot close the published staging file";
         return false;
     }
     return true;
@@ -321,18 +322,26 @@ inline bool ApplyPublishModeTo(FILE* file, const char* destination) {
 inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::string* error) {
     FILE* file = staged->file;
     staged->file = nullptr;
-    if (std::fflush(file) != 0) {
-        std::fclose(file);
-        if (error) *error = "cannot flush the staging file";
-        return false;
+    if (file) {
+        if (std::fflush(file) != 0 || std::ferror(file) != 0) {
+            std::fclose(file);
+            if (error) *error = "cannot flush the staging file";
+            return false;
+        }
     }
 #if defined(_WIN32)
-    struct _stat64 own;
-    const bool sized = ::_fstat64(::_fileno(file), &own) == 0 && own.st_size > 0;
-    std::fclose(file);
-    if (!sized) {
-        if (error) *error = "the staging file is empty";
-        return false;
+    if (file) {
+        struct _stat64 own;
+        const bool sized = ::_fstat64(::_fileno(file), &own) == 0 && own.st_size > 0;
+        const int closeRc = std::fclose(file);
+        if (!sized) {
+            if (error) *error = "the staging file is empty";
+            return false;
+        }
+        if (closeRc != 0) {
+            if (error) *error = "cannot close the staging file before publication";
+            return false;
+        }
     }
     // MoveFileEx replaces an existing destination atomically; std::rename cannot.
     if (!::MoveFileExW(NativePath(staged->path).c_str(), NativePath(destination).c_str(),
@@ -345,26 +354,44 @@ inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::
     struct stat own;
     struct stat entry;
     struct stat after;
-    const int fd = ::fileno(file);
-    if (::fstat(fd, &own) != 0 || own.st_size == 0) {
-        std::fclose(file);
-        if (error) *error = "the staging file is empty";
-        return false;
-    }
-    if (::lstat(staged->path.c_str(), &entry) != 0 || !S_ISREG(entry.st_mode) ||
-        entry.st_dev != own.st_dev || entry.st_ino != own.st_ino) {
-        std::fclose(file);
-        if (error) *error = "the staging file was replaced before publication";
-        return false;
+    std::memset(&own, 0, sizeof(own));
+    std::memset(&entry, 0, sizeof(entry));
+    std::memset(&after, 0, sizeof(after));
+    if (file) {
+        const int fd = ::fileno(file);
+        if (::fstat(fd, &own) != 0 || own.st_size == 0) {
+            std::fclose(file);
+            if (error) *error = "the staging file is empty";
+            return false;
+        }
+        if (::lstat(staged->path.c_str(), &entry) != 0 || !S_ISREG(entry.st_mode) ||
+            entry.st_dev != own.st_dev || entry.st_ino != own.st_ino) {
+            std::fclose(file);
+            if (error) *error = "the staging file was replaced before publication";
+            return false;
+        }
+        if (std::fclose(file) != 0) {
+            if (error) *error = "cannot close the staging file before publication";
+            return false;
+        }
+    } else {
+        // Already flushed and closed by the caller (e.g. post-save qpdf stage);
+        // apply destination permissions and verify regular non-empty file before rename.
+        if (::lstat(staged->path.c_str(), &own) != 0 || !S_ISREG(own.st_mode) || own.st_size == 0) {
+            if (error) *error = "the staging file is empty";
+            return false;
+        }
+        if (::chmod(staged->path.c_str(), PublishMode(destination)) != 0) {
+            if (error) *error = "cannot set the permissions of the staging file";
+            return false;
+        }
     }
     if (std::rename(staged->path.c_str(), destination) != 0) {
-        std::fclose(file);
         if (error) *error = "cannot publish the staging file";
         return false;
     }
     const bool same = ::lstat(destination, &after) == 0 && after.st_dev == own.st_dev &&
                       after.st_ino == own.st_ino;
-    std::fclose(file);
     if (!same) {
         if (error) *error = "the destination was replaced during publication";
         return false;
@@ -469,9 +496,8 @@ bool WriteAndPublishFd(const char* destination, WriteFdFn&& writeFd, std::string
             writeFd(owned.get(), destination);
             struct stat st;
             std::memset(&st, 0, sizeof(st));
-            if (::fstat(owned.get(), &st) != 0 || st.st_size <= 0) {
-                failed = true;
-            } else if (::close(owned.release()) != 0) {
+            if (::fstat(owned.get(), &st) != 0 || st.st_size <= 0 ||
+                ::close(owned.release()) != 0) {
                 failed = true;
             } else {
                 return true;
@@ -708,6 +734,14 @@ class PreadInputSource final : public InputSource {
         if (pos_ > 0) --pos_;
     }
 
+    static const unsigned char* FindFirstEol(const unsigned char* begin, size_t len) noexcept {
+        for (size_t i = 0; i < len; ++i) {
+            const unsigned char c = begin[i];
+            if (c == '\r' || c == '\n') return begin + i;
+        }
+        return nullptr;
+    }
+
     qpdf_offset_t findAndSkipNextEOL() override {
         if (pos_ >= file_size_) {
             last_offset = file_size_;
@@ -724,17 +758,7 @@ class PreadInputSource final : public InputSource {
             }
             const unsigned char* begin = whole + static_cast<size_t>(start);
             const size_t available = static_cast<size_t>(size - start);
-            const void* cr = std::memchr(begin, '\r', available);
-            const void* lf = std::memchr(begin, '\n', available);
-            const unsigned char* hit = nullptr;
-            if (cr && lf) {
-                hit = std::min(static_cast<const unsigned char*>(cr),
-                               static_cast<const unsigned char*>(lf));
-            } else if (cr) {
-                hit = static_cast<const unsigned char*>(cr);
-            } else if (lf) {
-                hit = static_cast<const unsigned char*>(lf);
-            }
+            const unsigned char* hit = FindFirstEol(begin, available);
             if (hit) {
                 const qpdf_offset_t result = pos_ + static_cast<qpdf_offset_t>(hit - begin);
                 pos_ = result + 1;
@@ -762,17 +786,7 @@ class PreadInputSource final : public InputSource {
             }
             const unsigned char* begin = span.data + offset_in_block;
             const size_t available = span.len - offset_in_block;
-            const void* cr = std::memchr(begin, '\r', available);
-            const void* lf = std::memchr(begin, '\n', available);
-            const unsigned char* hit = nullptr;
-            if (cr && lf) {
-                hit = std::min(static_cast<const unsigned char*>(cr),
-                               static_cast<const unsigned char*>(lf));
-            } else if (cr) {
-                hit = static_cast<const unsigned char*>(cr);
-            } else if (lf) {
-                hit = static_cast<const unsigned char*>(lf);
-            }
+            const unsigned char* hit = FindFirstEol(begin, available);
             if (hit) {
                 const qpdf_offset_t result = cursor + static_cast<qpdf_offset_t>(hit - begin);
                 pos_ = result + 1;

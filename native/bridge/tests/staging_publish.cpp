@@ -182,15 +182,16 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
                "PreadBlockCache readPartial clamped content");
         Expect(cache.readPartial(bsize, partial, sizeof(partial), got, err) && got == 0,
                "PreadBlockCache readPartial at EOF returns zero");
-        Expect(cache.wholeData() != nullptr && cache.allocatedSlotBytes() == bigSize,
-               "PreadBlockCache slurps a sub-2MiB file as one contiguous buffer");
+        Expect(cache.wholeData() != nullptr &&
+                   cache.allocatedSlotBytes() == jpdfium_io::PreadBlockCache::kWholeFileThreshold,
+               "PreadBlockCache slurps a sub-2MiB file into a pooled contiguous buffer");
     }
 
     // Tier 1: a 100 KiB file is slurped lazily on first read, the fd is closed
     // immediately, reads are byte-exact from the contiguous buffer, and the
     // global budget returns to its prior value on destruction.
     {
-        const size_t warmSize = 100 * 1024;
+        const size_t warmSize = size_t{100} * 1024;
         std::vector<unsigned char> warm(warmSize);
         for (size_t i = 0; i < warmSize; ++i) {
             warm[i] = static_cast<unsigned char>((i * 29 + (i >> 7) * 13 + 5) & 0xff);
@@ -207,6 +208,7 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
                "Tier 1 opens 100 KiB file");
         Expect(wsize == warmSize, "Tier 1 file size");
         const size_t budgetBefore = jpdfium_io::PreadBlockCache::globalSlurpBytes().load();
+        const size_t pooledCap = jpdfium_io::PreadBlockCache::kWholeFileThreshold;
         {
             jpdfium_io::PreadBlockCache cache(wfd, wsize);
             Expect(cache.wholeData() == nullptr, "Tier 1 is lazy before the first read");
@@ -215,11 +217,11 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
             Expect(std::memcmp(first, warm.data() + 1234, sizeof(first)) == 0,
                    "Tier 1 first read content");
             Expect(cache.wholeData() != nullptr, "Tier 1 slurped whole file on first read");
-            Expect(cache.allocatedSlotBytes() == warmSize,
-                   "Tier 1 allocated bytes equal the file size");
+            Expect(cache.allocatedSlotBytes() == pooledCap,
+                   "Tier 1 allocated bytes reflect the pooled buffer capacity");
             Expect(
-                jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore + warmSize,
-                "Tier 1 reserves the global slurp budget");
+                jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore + pooledCap,
+                "Tier 1 reserves the global slurp budget for allocated capacity");
             Expect(::fcntl(wfd, F_GETFD) == -1 && errno == EBADF,
                    "Tier 1 closes the fd immediately after slurping");
 
@@ -254,7 +256,7 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
     // miss #8 promotes once to a contiguous whole-file buffer, frees Tier-2
     // slots, closes the fd, and releases the global budget on destruction.
     {
-        const size_t tier2Size = 5 * 512 * 1024;  // 2.5 MiB = 40 blocks
+        const size_t tier2Size = size_t{5} * 512 * 1024;  // 2.5 MiB = 40 blocks
         std::vector<unsigned char> tier2(tier2Size);
         for (size_t i = 0; i < tier2Size; ++i) {
             tier2[i] = static_cast<unsigned char>((i * 67 + (i >> 9) * 31 + 11) & 0xff);
@@ -329,15 +331,15 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
         // reads including the direct > 64 KiB bypass and readPartial EOF clamp.
         const size_t reserved = jpdfium_io::PreadBlockCache::kMaxGlobalSlurpBytes - 1024;
         jpdfium_io::PreadBlockCache::globalSlurpBytes().fetch_add(reserved);
-        int bfd = -1;
-        uint64_t bsize = 0;
-        Expect(jpdfium_io::PreadBlockCache::OpenRegularFile(tier2Path.c_str(), bfd, bsize),
+        int fbFd = -1;
+        uint64_t fbSize = 0;
+        Expect(jpdfium_io::PreadBlockCache::OpenRegularFile(tier2Path.c_str(), fbFd, fbSize),
                "Tier 2 fallback opens 2.5 MiB file");
         {
-            jpdfium_io::PreadBlockCache cache(bfd, bsize);
-            for (uint64_t b = 0; b < bsize / block; ++b) {
+            jpdfium_io::PreadBlockCache cache(fbFd, fbSize);
+            for (uint64_t b = 0; b < fbSize / block; ++b) {
                 const uint64_t at = b * block + 5;
-                const size_t want = std::min<size_t>(129, static_cast<size_t>(bsize - at));
+                const size_t want = std::min<size_t>(129, static_cast<size_t>(fbSize - at));
                 unsigned char chunk[129];
                 Expect(cache.readExact(at, chunk, want), "Tier 2 fallback block read");
                 Expect(std::memcmp(chunk, tier2.data() + at, want) == 0,
@@ -347,7 +349,7 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
                    "Tier 2 fallback does not promote when global budget is full");
             Expect(cache.allocatedSlotBytes() <= jpdfium_io::PreadBlockCache::kSlotCount * block,
                    "Tier 2 fallback cache is bounded by 32 slots");
-            Expect(cache.allocatedSlotBytes() < bsize,
+            Expect(cache.allocatedSlotBytes() < fbSize,
                    "Tier 2 fallback uses less memory than the whole file");
 
             std::vector<unsigned char> direct(2 * block + 123);
@@ -360,7 +362,7 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
             size_t got = 0;
             int err = 0;
             unsigned char tail[70000];
-            const uint64_t ppos = bsize - 100;
+            const uint64_t ppos = fbSize - 100;
             Expect(cache.readPartial(ppos, tail, sizeof(tail), got, err),
                    "Tier 2 fallback readPartial clamps at EOF");
             Expect(got == 100 && err == 0 && std::memcmp(tail, tier2.data() + ppos, 100) == 0,
@@ -371,6 +373,17 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
             Expect(span.start == 20 * block && span.len == block &&
                        std::memcmp(span.data, tier2.data() + 20 * block, block) == 0,
                    "Tier 2 fallback acquireBlock returns aligned 64 KiB block");
+
+            // Truncating the underlying file must cause large-read bypass to
+            // report premature EOF as a failure (err == 0), matching slot reads.
+            Expect(::truncate(tier2Path.c_str(), 16) == 0, "truncate Tier 2 file for EOF test");
+            std::vector<unsigned char> truncBuf(block + 64);
+            size_t truncGot = 0;
+            int truncErr = -1;
+            Expect(!cache.readPartial(0, truncBuf.data(), truncBuf.size(), truncGot, truncErr),
+                   "Tier 2 large read reports unexpected truncation as failure");
+            Expect(truncGot == 16 && truncErr == 0,
+                   "Tier 2 large read truncation reports partial byte count and zero errno");
         }
         jpdfium_io::PreadBlockCache::globalSlurpBytes().fetch_sub(reserved);
         Expect(jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore,
@@ -564,7 +577,8 @@ void BufferedFdWriterChecks(const std::filesystem::path& dir) {
             Expect(writer.write(large.data(), large.size()), "BufferedFdWriter large direct write");
             struct stat st;
             std::memset(&st, 0, sizeof(st));
-            Expect(::fstat(fd, &st) == 0 && st.st_size == static_cast<off_t>(4 + largeSize),
+            Expect(::fstat(fd, &st) == 0 && st.st_size >= 0 &&
+                       static_cast<size_t>(st.st_size) == size_t{4} + largeSize,
                    "BufferedFdWriter >=256 KiB write bypasses the buffer");
             Expect(writer.flush(), "BufferedFdWriter post-large flush");
             Expect(writer.bytesWritten() == 4 + largeSize, "BufferedFdWriter large byte count");

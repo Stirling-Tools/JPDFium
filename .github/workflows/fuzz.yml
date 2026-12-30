@@ -85,7 +85,7 @@ jobs:
             -DJPDFIUM_BUILD_TESTS=OFF \
             -DJPDFIUM_SANITIZE=address,undefined \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build native/build-fuzz --parallel --target jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz
+          cmake --build native/build-fuzz --parallel --target jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz jpdfium_io_cache_fuzz
           test -x native/build-fuzz/jpdfium_fuzz || {
             echo "ERROR: jpdfium_fuzz binary was not produced"
             exit 1
@@ -122,6 +122,10 @@ jobs:
             echo "ERROR: jpdfium_redact_fuzz binary was not produced"
             exit 1
           }
+          test -x native/build-fuzz/jpdfium_io_cache_fuzz || {
+            echo "ERROR: jpdfium_io_cache_fuzz binary was not produced"
+            exit 1
+          }
 
       - name: Restore libFuzzer corpus
         uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
@@ -136,6 +140,7 @@ jobs:
             native/build-fuzz/filter-corpus
             native/build-fuzz/document-ops-corpus
             native/build-fuzz/redact-corpus
+            native/build-fuzz/io-cache-corpus
           key: libfuzzer-${{ runner.os }}-${{ hashFiles('native/bridge/fuzz/**', 'native/pdfium.version') }}-${{ github.run_id }}
           restore-keys: |
             libfuzzer-${{ runner.os }}-${{ hashFiles('native/bridge/fuzz/**', 'native/pdfium.version') }}-
@@ -147,7 +152,15 @@ jobs:
           mkdir -p native/build-fuzz/lifecycle-corpus native/build-fuzz/codec-corpus
           mkdir -p native/build-fuzz/font-corpus native/build-fuzz/stream-corpus
           mkdir -p native/build-fuzz/filter-corpus
-          mkdir -p native/build-fuzz/document-ops-corpus native/build-fuzz/redact-corpus
+          mkdir -p native/build-fuzz/document-ops-corpus native/build-fuzz/redact-corpus native/build-fuzz/io-cache-corpus
+          python3 - <<'PY'
+import pathlib
+out = pathlib.Path("native/build-fuzz/io-cache-corpus")
+for mode in range(16):
+    ops = bytes([(i * 17) & 0xFF for i in range(64)])
+    payload = bytes([(i * 31 + mode) & 0xFF for i in range(4096)])
+    (out / f"io_mode_{mode:02d}.bin").write_bytes(bytes([mode, 16, 0, 0]) + ops + payload)
+PY
           # One valid seed per simple filter: A85, ASCIIHex, RunLength, Flate.
           printf '\00087cURD]~>' > native/build-fuzz/filter-corpus/ascii85.seed
           printf '\0064142>' > native/build-fuzz/filter-corpus/asciihex.seed
@@ -332,6 +345,13 @@ jobs:
             fi
             tail -n 5 "/tmp/${feature}-smoke.log"
           done
+          if ! native/build-fuzz/jpdfium_io_cache_fuzz -runs=1 -print_final_stats=1 \
+                native/build-fuzz/io-cache-corpus > /tmp/io-cache-smoke.log 2>&1; then
+            echo "::error::io_cache fuzzer failed (see log below)"
+            tail -n 40 /tmp/io-cache-smoke.log
+            exit 1
+          fi
+          tail -n 5 /tmp/io-cache-smoke.log
 
       - name: Run fuzzer
         env:
@@ -456,6 +476,16 @@ jobs:
               -artifact_prefix=native/build-fuzz/artifacts/ \
               "$corpus"
           done
+          run_timed native/build-fuzz/jpdfium_io_cache_fuzz \
+            -max_total_time="$DURATION" \
+            -max_len=131072 \
+            -timeout=30 \
+            -ignore_timeouts="$IGNORE_TIMEOUTS" \
+            -use_value_profile=1 \
+            -rss_limit_mb=2048 \
+            -print_final_stats=1 \
+            -artifact_prefix=native/build-fuzz/artifacts/ \
+            native/build-fuzz/io-cache-corpus
           if [ "$TIMEOUT_COUNT" -gt 0 ]; then
             echo "::warning::$TIMEOUT_COUNT fuzzer target(s) hit timeout (exit 70); inspect uploaded artifacts"
           fi

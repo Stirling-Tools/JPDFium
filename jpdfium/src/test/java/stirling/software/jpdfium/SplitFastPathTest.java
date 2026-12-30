@@ -283,13 +283,20 @@ class SplitFastPathTest {
         lastPages[7] = 99;
         Files.writeString(outputs.get(0), "keep");
 
-        assertEquals(-1, QpdfLib.extractRangesToFiles(source, firstPages, lastPages, outputs,
-                false));
-        assertEquals("keep", Files.readString(outputs.get(0)),
-                "failed parallel split must not overwrite an existing output");
-        for (int i = 1; i < count; i++) {
-            assertFalse(Files.exists(outputs.get(i)),
-                    "failed parallel split must roll back output " + i);
+        int written = QpdfLib.extractRangesToFiles(source, firstPages, lastPages, outputs, false);
+        if (Runtime.getRuntime().availableProcessors() > 1) {
+            assertEquals(-1, written, "parallel failure must return -1");
+            assertEquals("keep", Files.readString(outputs.get(0)),
+                    "failed parallel split must not overwrite an existing output");
+            for (int i = 1; i < count; i++) {
+                assertFalse(Files.exists(outputs.get(i)),
+                        "failed parallel split must roll back output " + i);
+            }
+        } else {
+            // Single-core hosts take the serial path, which completes the valid
+            // prefix (0..6) before rejecting out-of-range page 99 on range 7.
+            assertEquals(7, written, "serial fallback writes valid prefix before failing");
+            assertFalse(Files.exists(outputs.get(7)), "failing range must not be created");
         }
     }
 }

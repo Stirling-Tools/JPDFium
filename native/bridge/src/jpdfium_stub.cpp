@@ -1471,6 +1471,31 @@ int32_t jpdfium_doc_save_incremental(int64_t handle, uint8_t** data, int64_t* le
     return jpdfium_doc_save_bytes(handle, data, len);
 }
 
+extern "C" JPDFIUM_EXPORT int32_t jpdfium_doc_save_incremental_to_file(
+    int64_t handle, const char* path, int64_t max_bytes, int64_t* out_bytes) noexcept {
+    try {
+        auto it = g_docs.find(handle);
+        if (it != g_docs.end()) {
+            if (it->second.hasMutatedRedaction) return JPDFIUM_ERR_REDACTED_SAVE;
+            if (it->second.unappliedMarks() > 0) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
+        }
+        return jpdfium_doc_save_to_file(handle, path, max_bytes, out_bytes);
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
+}
+
+extern "C" JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages(const uint8_t*, int64_t,
+                                                             const int32_t*, int32_t, uint8_t**,
+                                                             int64_t*) noexcept {
+    return -1;
+}
+
+extern "C" JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages_file(const char*, const int32_t*,
+                                                                  int32_t, const char*) noexcept {
+    return -1;
+}
+
 static uint64_t g_stub_raw_doc = 0;
 
 int64_t jpdfium_doc_raw_handle(int64_t) noexcept {

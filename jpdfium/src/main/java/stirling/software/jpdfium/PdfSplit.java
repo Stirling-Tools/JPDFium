@@ -374,14 +374,15 @@ public final class PdfSplit {
         }
 
         boolean rejected = false;
-        if (allowNativeFile && options.mode() != StorageOptions.Mode.MEMORY
-                && QpdfLib.isExtractFileSupported()) {
+        if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isExtractFileSupported()) {
             Path materialized = null;
             try {
-                // The source file behind an open document may be stale after
-                // in-memory edits, so it is only read directly when the caller
-                // vouches for it; otherwise serialize the live document first.
-                Path extractFrom = reusableSource(doc, options);
+                // When allowNativeFile is false, the raw disk input already failed
+                // or was suppressed for this range, so skip reusableSource and
+                // serialize PDFium's live document to a temp file instead; this
+                // keeps AUTO heap-free while preserving /AcroForm, /PageLabels,
+                // /Lang, and /Names via QPDF.
+                Path extractFrom = allowNativeFile ? reusableSource(doc, options) : null;
                 if (extractFrom == null) {
                     materialized = options.createTempFile("jpdfium-split-src", ".pdf");
                     doc.saveTo(materialized, SaveOptions.ephemeral());
@@ -403,11 +404,12 @@ public final class PdfSplit {
             throw new JPDFiumException("file-backed extract unavailable");
         }
 
-        // qpdf already refused this document's serialization (or the caller
-        // suppressed native file extraction in AUTO mode); feeding the same
-        // bytes from the heap cannot succeed or defeats disk staging.
-        boolean allowByteExtract = allowNativeFile || options.mode() == StorageOptions.Mode.MEMORY;
-        if (allowByteExtract && !rejected && QpdfLib.isExtractSupported()) {
+        // Only try in-memory QPDF extraction when the file-backed path was not
+        // attempted (MEMORY mode or missing file-extract symbol) and QPDF has
+        // not already rejected PDFium's serialization.
+        boolean allowByteExtract = !rejected
+                && (options.mode() == StorageOptions.Mode.MEMORY || !QpdfLib.isExtractFileSupported());
+        if (allowByteExtract && QpdfLib.isExtractSupported()) {
             byte[] extractedBytes = QpdfLib.extractPages(doc.saveBytes(), pageIndices);
             if (extractedBytes != null) {
                 if (!remappedBookmarks.isEmpty()) {

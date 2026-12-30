@@ -66,14 +66,14 @@ class ScopedFd {
 //           closes the fd so save/optimize/linearize avoid 2x-16x thrashing.
 class PreadBlockCache {
    public:
-    static constexpr size_t kBlockSize = 64 * 1024;
+    static constexpr size_t kBlockSize = size_t{64} * 1024;
     static constexpr size_t kSetCount = 8;
     static constexpr size_t kWayCount = 4;
     static constexpr size_t kSlotCount = kSetCount * kWayCount;
-    static constexpr size_t kWholeFileThreshold = 2 * 1024 * 1024;
-    static constexpr size_t kPromoteMaxBytes = 16 * 1024 * 1024;
+    static constexpr size_t kWholeFileThreshold = size_t{2} * 1024 * 1024;
+    static constexpr size_t kPromoteMaxBytes = size_t{16} * 1024 * 1024;
     static constexpr size_t kPromoteMissThreshold = 8;
-    static constexpr size_t kMaxGlobalSlurpBytes = 64 * 1024 * 1024;
+    static constexpr size_t kMaxGlobalSlurpBytes = size_t{64} * 1024 * 1024;
     static constexpr uint64_t kNoBlock = ~uint64_t{0};
 
     // Function-local static so the budget is shared across translation units
@@ -142,11 +142,11 @@ class PreadBlockCache {
     PreadBlockCache(int fd, uint64_t fileSize) noexcept : fd_(fd), fileSize_(fileSize) {}
     ~PreadBlockCache() {
         if (fd_ >= 0) ::close(fd_);
-        if (wholeSize_ > 0) {
+        if (wholeCap_ > 0) {
             if (wholeCap_ == kWholeFileThreshold && whole_) {
                 releaseSlurpBuffer(std::move(whole_));
             }
-            globalSlurpBytes().fetch_sub(wholeSize_, std::memory_order_relaxed);
+            globalSlurpBytes().fetch_sub(wholeCap_, std::memory_order_relaxed);
         }
     }
     PreadBlockCache(const PreadBlockCache&) = delete;
@@ -233,7 +233,10 @@ class PreadBlockCache {
                     bytesRead = done;
                     return false;
                 } else {
-                    break;
+                    // Unexpected truncation before |want| bytes arrived.
+                    errOut = 0;
+                    bytesRead = done;
+                    return false;
                 }
             }
             bytesRead = done;
@@ -304,7 +307,7 @@ class PreadBlockCache {
 
     size_t allocatedSlotBytes() const noexcept {
         const size_t allocSize = allocationSize();
-        size_t total = wholeSize_ > 0 ? static_cast<size_t>(wholeSize_) : 0;
+        size_t total = wholeCap_;
         for (const Slot& slot : slots_) {
             if (slot.data) total += allocSize;
         }
@@ -373,16 +376,21 @@ class PreadBlockCache {
         slurpAttempted_ = true;
         if (fileSize_ == 0 || fileSize_ > kWholeFileThreshold) return false;
         const size_t size = static_cast<size_t>(fileSize_);
-        if (!tryReserveSlurp(size)) return false;
+        const size_t reserveBytes =
+            (size > kBlockSize && size <= kWholeFileThreshold) ? kWholeFileThreshold : size;
+        if (!tryReserveSlurp(reserveBytes)) return false;
         size_t cap = 0;
         std::unique_ptr<unsigned char[]> buf = acquireSlurpBuffer(size, cap);
         if (!buf) {
-            globalSlurpBytes().fetch_sub(size, std::memory_order_relaxed);
+            globalSlurpBytes().fetch_sub(reserveBytes, std::memory_order_relaxed);
             return false;
+        }
+        if (cap < reserveBytes) {
+            globalSlurpBytes().fetch_sub(reserveBytes - cap, std::memory_order_relaxed);
         }
         if (!readExactRaw(0, buf.get(), size)) {
             if (cap == kWholeFileThreshold) releaseSlurpBuffer(std::move(buf));
-            globalSlurpBytes().fetch_sub(size, std::memory_order_relaxed);
+            globalSlurpBytes().fetch_sub(cap, std::memory_order_relaxed);
             return false;
         }
         whole_ = std::move(buf);
@@ -530,7 +538,7 @@ inline ThreadWriteBuf& threadWriteBuf() noexcept {
 // size bypass the buffer and go straight to ::write(). The caller owns |fd|.
 class BufferedFdWriter {
    public:
-    static constexpr size_t kWriteBufBytes = 256 * 1024;
+    static constexpr size_t kWriteBufBytes = size_t{256} * 1024;
 
     explicit BufferedFdWriter(int fd, uint64_t maxBytes = 0) noexcept
         : fd_(fd), maxBytes_(maxBytes) {
@@ -649,7 +657,7 @@ class BufferedFdWriter {
 // the shared type signature.
 class PreadBlockCache {
    public:
-    static constexpr size_t kBlockSize = 64 * 1024;
+    static constexpr size_t kBlockSize = size_t{64} * 1024;
     static constexpr size_t kSlotCount = 4;
     static constexpr uint64_t kNoBlock = ~uint64_t{0};
 

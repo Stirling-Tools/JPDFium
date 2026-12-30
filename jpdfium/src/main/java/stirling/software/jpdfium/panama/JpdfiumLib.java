@@ -574,6 +574,10 @@ public final class JpdfiumLib {
             "jpdfium_doc_save_to_file",
             FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS));
 
+    private static final MethodHandle SAVE_INCREMENTAL_TO_FILE_HANDLE = Symbols.downcallOptional(
+            "jpdfium_doc_save_incremental_to_file",
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS));
+
     /** Bounded chunk used when spooling a staged save file to a channel. */
     static final int SAVE_TRANSFER_BYTES = 256 * 1024;
 
@@ -709,23 +713,55 @@ public final class JpdfiumLib {
     }
 
     /**
-     * Transactional incremental file save: serializes an incremental revision
-     * natively, writes it to a sibling staging file, validates it, and publishes
-     * atomically. Refused natively after any content redaction.
+     * Transactional incremental file save: streams an incremental revision
+     * ({@code FPDF_INCREMENTAL}) straight to a sibling staging file with an
+     * in-callback byte cap (no full-document heap copy), validates it, and
+     * publishes atomically. Falls back to buffered incremental bytes only when
+     * an older native bridge lacks {@code jpdfium_doc_save_incremental_to_file}.
+     * Refused natively after any content redaction.
      */
     public static void docSaveIncrementalToFile(long doc, Path destination, SaveOptions options) {
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
-        byte[] bytes = docSaveIncrementalBytes(doc);
-        long cap = opts.maxOutputBytes();
-        if (cap > 0 && bytes.length > cap) {
-            throw new JPDFiumException("save output " + bytes.length
-                    + " bytes exceeds limit " + cap);
-        }
         try (OutputTransaction tx = OutputTransaction.begin(destination, opts.durable())) {
-            Files.write(tx.staging(), bytes);
+            Lock saveLock = QpdfLib.acquireSaveReadLock();
+            try {
+                if (SAVE_INCREMENTAL_TO_FILE_HANDLE != null) {
+                    docSaveIncrementalNative(doc, tx.staging().toAbsolutePath().toString(),
+                            opts.maxOutputBytes());
+                } else {
+                    byte[] bytes = docSaveIncrementalBytesLocked(doc);
+                    long cap = opts.maxOutputBytes();
+                    if (cap > 0 && bytes.length > cap) {
+                        throw new JPDFiumException("save output " + bytes.length
+                                + " bytes exceeds limit " + cap);
+                    }
+                    Files.write(tx.staging(), bytes);
+                }
+            } finally {
+                QpdfLib.releaseSaveLock(saveLock);
+            }
             tx.publish(opts);
         } catch (IOException e) {
             throw new JPDFiumException("docSaveIncrementalToFile failed", e);
+        }
+    }
+
+    private static void docSaveIncrementalNative(long doc, String absPath, long maxBytes) {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment cPath = a.allocateFrom(absPath);
+            MemorySegment outLen = a.allocate(JAVA_LONG);
+            PdfiumRuntime.execute(() -> {
+                try {
+                    check((int) SAVE_INCREMENTAL_TO_FILE_HANDLE.invokeExact(
+                                    doc, cPath, maxBytes, outLen),
+                            "docSaveIncremental: " + absPath);
+                } catch (RuntimeException re) {
+                    throw re;
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    throw new JPDFiumException("docSaveIncremental failed", t);
+                }
+            });
         }
     }
 

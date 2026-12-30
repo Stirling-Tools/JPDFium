@@ -69,7 +69,7 @@ cmake -S native -B build-fuzz \
   -DJPDFIUM_BUILD_TESTS=OFF \
   -DJPDFIUM_SANITIZE="${SANITIZER:-address}"
 
-read -r -a targets <<< "jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz"
+read -r -a targets <<< "jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz jpdfium_io_cache_fuzz"
 cmake --build build-fuzz --parallel --target "${targets[@]}"
 
 for target in "${targets[@]}"; do
@@ -127,6 +127,19 @@ printf '\002\002AB\200' > "$SEED_DIR/runlength.seed"
 python3 -c 'import sys,zlib; sys.stdout.buffer.write(bytes([5])+zlib.compress(b"AB"))' \
   > "$SEED_DIR/flate.seed"
 (cd "$SEED_DIR" && zip -q -j "$OUT/jpdfium_filter_fuzz_seed_corpus.zip" ./*.seed)
+
+# IO cache differential fuzzer seeds cover all 16 mode flag combinations.
+IOCACHE_DIR="$SEED_DIR/io_cache"
+mkdir -p "$IOCACHE_DIR"
+python3 - "$IOCACHE_DIR" <<'PY'
+import pathlib, sys
+out = pathlib.Path(sys.argv[1])
+for mode in range(16):
+    ops = bytes([(i * 17) & 0xFF for i in range(64)])
+    payload = bytes([(i * 31 + mode) & 0xFF for i in range(4096)])
+    (out / f"io_mode_{mode:02d}.bin").write_bytes(bytes([mode, 16, 0, 0]) + ops + payload)
+PY
+(cd "$IOCACHE_DIR" && zip -q -j "$OUT/jpdfium_io_cache_fuzz_seed_corpus.zip" ./*.bin)
 
 # Codec and stream targets need their own formats; PDF seeds are rejected.
 CODEC_DIR="$SEED_DIR/codec"

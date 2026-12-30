@@ -283,6 +283,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         TempFile inputFile;
         TempFile outputFile;
         if (makeTempFile(data, size, &inputFile) && makeTempPath(&outputFile)) {
+            auto verifyOutputFile = [](const std::string& path) {
+                int64_t checkDoc = 0;
+                if (jpdfium_doc_open(path.c_str(), &checkDoc) == JPDFIUM_OK && checkDoc != 0) {
+                    int32_t outPages = 0;
+                    (void)jpdfium_doc_page_count(checkDoc, &outPages);
+                    jpdfium_doc_close(checkDoc);
+                }
+            };
             const int32_t optimizeFlags = static_cast<int32_t>(data[8] & 0xFF);
             const int32_t compressionLevel =
                 (data[9] & 1) ? 1 + static_cast<int32_t>(data[10] % 9) : -1;
@@ -290,29 +298,55 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             const int32_t streamDataMode = static_cast<int32_t>(data[12] % 4) - 1;
             const int32_t decodeLevel = static_cast<int32_t>(data[13] % 5) - 1;
             const int32_t jpegQuality = (data[9] & 2) ? static_cast<int32_t>(data[14] % 101) : -1;
-            (void)jpdfium_qpdf_optimize_file(inputFile.path.c_str(), outputFile.path.c_str(),
-                                             optimizeFlags, objectStreamMode, streamDataMode,
-                                             decodeLevel);
-            (void)jpdfium_qpdf_optimize_ex_file(
-                inputFile.path.c_str(), outputFile.path.c_str(),
-                optimizeFlags | JPDFIUM_QPDF_RECOMPRESS_FLATE | JPDFIUM_QPDF_COMPRESS_STREAMS,
-                compressionLevel, objectStreamMode, streamDataMode, decodeLevel, jpegQuality);
-            (void)jpdfium_qpdf_sanitize_file(inputFile.path.c_str(), outputFile.path.c_str(),
-                                             flags);
+            if (jpdfium_qpdf_optimize_file(inputFile.path.c_str(), outputFile.path.c_str(),
+                                           optimizeFlags, objectStreamMode, streamDataMode,
+                                           decodeLevel) == JPDFIUM_OK) {
+                verifyOutputFile(outputFile.path);
+            }
+            if (jpdfium_qpdf_optimize_ex_file(
+                    inputFile.path.c_str(), outputFile.path.c_str(),
+                    optimizeFlags | JPDFIUM_QPDF_RECOMPRESS_FLATE | JPDFIUM_QPDF_COMPRESS_STREAMS,
+                    compressionLevel, objectStreamMode, streamDataMode, decodeLevel,
+                    jpegQuality) == JPDFIUM_OK) {
+                verifyOutputFile(outputFile.path);
+            }
+            if (jpdfium_qpdf_sanitize_file(inputFile.path.c_str(), outputFile.path.c_str(),
+                                           flags) == JPDFIUM_OK) {
+                verifyOutputFile(outputFile.path);
+            }
             const char* mergePaths[3] = {inputFile.path.c_str(), inputFile.path.c_str(),
                                          inputFile.path.c_str()};
-            (void)jpdfium_qpdf_merge_files(mergePaths, 3, outputFile.path.c_str());
-            (void)jpdfium_qpdf_extract_pages_file(inputFile.path.c_str(), indices, requested,
-                                                  outputFile.path.c_str());
-            // Exercise multi-range extraction (both serial and parallel split paths).
-            TempFile rangeOut0;
-            TempFile rangeOut1;
-            if (makeTempPath(&rangeOut0) && makeTempPath(&rangeOut1)) {
-                const int32_t firsts[2] = {0, pageCount > 1 ? 1 : 0};
-                const int32_t lasts[2] = {0, pageCount > 1 ? pageCount - 1 : 0};
-                const char* rangePaths[2] = {rangeOut0.path.c_str(), rangeOut1.path.c_str()};
-                (void)jpdfium_qpdf_extract_ranges_files(inputFile.path.c_str(), firsts, lasts, 2,
-                                                        rangePaths);
+            if (jpdfium_qpdf_merge_files(mergePaths, 3, outputFile.path.c_str()) == JPDFIUM_OK) {
+                verifyOutputFile(outputFile.path);
+            }
+            if (jpdfium_qpdf_extract_pages_file(inputFile.path.c_str(), indices, requested,
+                                                outputFile.path.c_str()) == JPDFIUM_OK) {
+                verifyOutputFile(outputFile.path);
+            }
+            // Exercise multi-range extraction across both serial (2 ranges) and
+            // parallel (8 distinct ranges) execution paths.
+            const int32_t rangeCount = (data[14] & 1) ? 8 : 2;
+            TempFile rangeOuts[8];
+            int32_t firsts[8] = {};
+            int32_t lasts[8] = {};
+            const char* rangePaths[8] = {};
+            bool rangesReady = true;
+            for (int32_t r = 0; r < rangeCount; ++r) {
+                if (!makeTempPath(&rangeOuts[r])) {
+                    rangesReady = false;
+                    break;
+                }
+                const int32_t pIdx = pageCount > 0 ? (r % pageCount) : 0;
+                firsts[r] = pIdx;
+                lasts[r] = pIdx;
+                rangePaths[r] = rangeOuts[r].path.c_str();
+            }
+            if (rangesReady) {
+                const int32_t rangeWritten = jpdfium_qpdf_extract_ranges_files(
+                    inputFile.path.c_str(), firsts, lasts, rangeCount, rangePaths);
+                for (int32_t r = 0; r < rangeWritten && r < rangeCount; ++r) {
+                    verifyOutputFile(rangeOuts[r].path);
+                }
             }
         }
     }

@@ -110,11 +110,13 @@ const std::vector<uint8_t>& largeFixtureBytes() {
     return kBuf;
 }
 
-const std::string& largeFixturePath() {
-    static const std::string kPath = []() {
+struct LargeFixtureOwner {
+    std::string path;
+
+    LargeFixtureOwner() {
         std::string tmpl = "/tmp/jpdfium-io-fuzz-large-XXXXXX";
         int fd = ::mkstemp(tmpl.data());
-        if (fd < 0) return std::string{};
+        if (fd < 0) return;
         const auto& bytes = largeFixtureBytes();
         size_t done = 0;
         while (done < bytes.size()) {
@@ -128,13 +130,17 @@ const std::string& largeFixturePath() {
             }
         }
         ::close(fd);
-        std::atexit([]() {
-            const std::string& p = largeFixturePath();
-            if (!p.empty()) ::unlink(p.c_str());
-        });
-        return tmpl;
-    }();
-    return kPath;
+        path = std::move(tmpl);
+    }
+
+    ~LargeFixtureOwner() {
+        if (!path.empty()) ::unlink(path.c_str());
+    }
+};
+
+const std::string& largeFixturePath() {
+    static const LargeFixtureOwner kOwner;
+    return kOwner.path;
 }
 #endif
 

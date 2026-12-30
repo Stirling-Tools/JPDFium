@@ -214,6 +214,32 @@ class PdfMergeSplitPreservationTest {
     }
 
     @Test
+    void autoFallbackPreservesCatalogEntries(@TempDir Path tmp) throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        assumeTrue(QpdfLib.isExtractFileSupported(), "needs file-backed qpdf extract symbol");
+        Path source = tmp.resolve("catalog-fallback.pdf");
+        Files.write(source, catalogRichPdf(4, "A"));
+
+        var helper = PdfSplit.class.getDeclaredMethod("extractPageRange",
+                PdfDocument.class, int.class, int.class, StorageOptions.class, boolean.class);
+        helper.setAccessible(true);
+
+        byte[] fallbackBytes;
+        try (PdfDocument doc = PdfDocument.open(source);
+             PdfDocument part = (PdfDocument) helper.invoke(
+                     null, doc, 1, 2, StorageOptions.defaults(), false)) {
+            fallbackBytes = part.saveBytes();
+        }
+        try (PDDocument doc = Loader.loadPDF(fallbackBytes)) {
+            PDDocumentCatalog catalog = doc.getDocumentCatalog();
+            assertEquals(Map.of("Name", "A value"), fieldValues(catalog.getAcroForm()));
+            assertArrayEquals(new String[] {"ii", "1"},
+                    catalog.getPageLabels().getLabelsByPageIndices());
+            assertEquals("en-GB", catalog.getLanguage());
+        }
+    }
+
+    @Test
     void manyRangesKeepRemappedBookmarks(@TempDir Path tmp) throws Exception {
         assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
         assumeTrue(QpdfLib.isExtractRangesFilesSupported(), "needs the multi-range qpdf extract symbol");

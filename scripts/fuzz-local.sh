@@ -90,7 +90,7 @@ case "${1:-}" in
   build)
     build ;;
   run)
-    [[ -n "$TARGET_BIN" ]] || { echo "usage: $0 run <parse|font|lifecycle|main|codec|stream|filter|document_ops|redact> [secs]"; exit 2; }
+    [[ -n "$TARGET_BIN" ]] || { echo "usage: $0 run <parse|font|lifecycle|main|codec|stream|filter|document_ops|redact|io_cache> [secs]"; exit 2; }
     seed_corpus
     secs="${3:-300}"
     rss=2048
@@ -121,6 +121,7 @@ case "${1:-}" in
       filter) TARGET_BIN=jpdfium_filter_fuzz ;;
       document_ops) TARGET_BIN=jpdfium_document_ops_fuzz ;;
       redact) TARGET_BIN=jpdfium_redact_fuzz ;;
+      io_cache) TARGET_BIN=jpdfium_io_cache_fuzz ;;
       *) echo "usage: $0 replay <target> <files...>"; exit 2 ;;
     esac
     for f in "$@"; do

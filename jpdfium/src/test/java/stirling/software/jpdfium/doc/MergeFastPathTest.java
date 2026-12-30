@@ -1,8 +1,8 @@
 package stirling.software.jpdfium.doc;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -14,8 +14,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import javax.imageio.ImageIO;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSBase;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSObject;
+import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -28,7 +36,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeLoader;
 import stirling.software.jpdfium.panama.NativeRuntime;
 
@@ -39,6 +49,22 @@ class MergeFastPathTest {
         NativeLoader.ensureLoaded();
         assumeTrue(NativeRuntime.isFull(), "merge fast path tests require real PDFium natives");
         assumeTrue(PdfMerger.isSupported(), "merge fast path tests require qpdf merge support");
+    }
+
+    private static void assertSameMergedDocument(byte[] expected, byte[] actual) throws Exception {
+        assertNotNull(actual);
+        try (PdfDocument expDoc = PdfDocument.open(expected);
+                PdfDocument actDoc = PdfDocument.open(actual)) {
+            assertEquals(expDoc.pageCount(), actDoc.pageCount(), "page count mismatch");
+            for (int i = 0; i < expDoc.pageCount(); i++) {
+                try (PdfPage ep = expDoc.page(i);
+                        PdfPage ap = actDoc.page(i)) {
+                    assertEquals(ep.extractText(), ap.extractText(), "page " + i + " text mismatch");
+                    assertEquals(ep.getMediaBox().width(), ap.getMediaBox().width(), 0.01f);
+                    assertEquals(ep.getMediaBox().height(), ap.getMediaBox().height(), 0.01f);
+                }
+            }
+        }
     }
 
     @Test
@@ -59,9 +85,41 @@ class MergeFastPathTest {
                 PdfDocument fileB = PdfDocument.open(pathB)) {
             assertEquals(0, bytesA.contentGeneration());
             assertEquals(0, fileA.contentGeneration());
-            assertArrayEquals(expected, PdfMerger.mergeDocuments(bytesA, bytesB));
-            assertArrayEquals(expected, PdfMerger.mergeDocuments(fileA, fileB));
-            assertArrayEquals(expected, PdfMerger.mergeDocuments(bytesA, fileB));
+            assertSameMergedDocument(expected, PdfMerger.mergeDocuments(bytesA, bytesB));
+            assertSameMergedDocument(expected, PdfMerger.mergeDocuments(fileA, fileB));
+            assertSameMergedDocument(expected, PdfMerger.mergeDocuments(bytesA, fileB));
+        }
+    }
+
+    @Test
+    void fileBackedMergeIgnoresOnDiskReplacementAfterOpen(@TempDir Path tempDir) throws Exception {
+        Path pathA = tempDir.resolve("live-a.pdf");
+        Files.write(pathA, singlePagePdf("OriginalSnapshot"));
+        try (PdfDocument openA = PdfDocument.open(pathA)) {
+            // Overwrite the path on disk after open; merge must still serialize
+            // the opened handle's snapshot rather than re-reading the replaced file.
+            Files.write(pathA, singlePagePdf("ReplacedOnDisk"));
+            byte[] merged = PdfMerger.mergeDocuments(openA);
+            assertNotNull(merged);
+            try (PdfDocument reopened = PdfDocument.open(merged);
+                    PdfPage page = reopened.page(0)) {
+                assertTrue(page.extractText().contains("OriginalSnapshot"),
+                        "merge must use opened snapshot, not replaced disk file");
+            }
+        }
+    }
+
+    @Test
+    void mergePreservesNativeSaveRefusalAfterIncompleteRedaction() throws Exception {
+        byte[] pdfA = singlePagePdf("Confidential");
+        try (PdfDocument doc = PdfDocument.open(pdfA)) {
+            try (PdfPage page = doc.page(0)) {
+                // Simulate an incomplete native redaction failure while ensuring
+                // the document cannot bypass native save refusal via raw sourceBytes.
+                JpdfiumLib.pageMarkRedactionIncomplete(page.nativeHandle());
+                doc.markContentModified();
+            }
+            assertThrows(JPDFiumException.class, () -> PdfMerger.mergeDocuments(doc));
         }
     }
 
@@ -111,6 +169,34 @@ class MergeFastPathTest {
                                 "page " + i + " content must survive merge");
                     }
                 }
+            }
+            // Verify every page retains the 256x256 image XObject and all four
+            // pages reference a single deduplicated indirect object.
+            try (PDDocument pd = Loader.loadPDF(merged)) {
+                assertEquals(4, pd.getNumberOfPages());
+                Set<COSObjectKey> imageObjectKeys = new HashSet<>();
+                for (int i = 0; i < 4; i++) {
+                    PDPage page = pd.getPage(i);
+                    COSDictionary xobjs = page.getResources().getCOSObject()
+                            .getCOSDictionary(COSName.XOBJECT);
+                    assertNotNull(xobjs, "page " + i + " must keep XObject resources");
+                    int pageImages = 0;
+                    for (COSName name : xobjs.keySet()) {
+                        COSBase raw = xobjs.getItem(name);
+                        if (raw instanceof COSObject obj && obj.getKey() != null) {
+                            imageObjectKeys.add(obj.getKey());
+                        }
+                        var xobj = page.getResources().getXObject(name);
+                        if (xobj instanceof PDImageXObject img) {
+                            assertEquals(256, img.getWidth());
+                            assertEquals(256, img.getHeight());
+                            pageImages++;
+                        }
+                    }
+                    assertEquals(1, pageImages, "page " + i + " must retain its image XObject");
+                }
+                assertEquals(1, imageObjectKeys.size(),
+                        "all four pages should share one deduplicated image object");
             }
         }
     }

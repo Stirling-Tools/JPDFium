@@ -425,6 +425,15 @@ public final class QpdfLib {
             "jpdfium_qpdf_extract_pages_file",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
 
+    private static final MethodHandle REORDER_PAGES_HANDLE = Symbols.downcallOptionalUnguarded(
+            "jpdfium_qpdf_reorder_pages",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS,
+                    ADDRESS));
+
+    private static final MethodHandle REORDER_PAGES_FILE_HANDLE = Symbols.downcallOptionalUnguarded(
+            "jpdfium_qpdf_reorder_pages_file",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
+
     private static final MethodHandle EXTRACT_RANGES_FILES_HANDLE = Symbols.downcallOptionalUnguarded(
             "jpdfium_qpdf_extract_ranges_files",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
@@ -1232,6 +1241,78 @@ public final class QpdfLib {
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("qpdf extract pages failed", t);
+        } finally {
+            releaseSlot(held);
+        }
+    }
+
+    /**
+     * Reorder all pages of a PDF file in place through QPDF, preserving
+     * {@code /Outlines}, {@code /StructTreeRoot}, {@code /MarkInfo},
+     * {@code /AcroForm}, and encryption. Writes into the caller-chosen target
+     * via transactional staging only when the native call succeeds; returns
+     * {@code false} if unsupported or rejected.
+     */
+    public static boolean reorderPagesToFile(Path input, int[] pageIndices, Path output) {
+        if (REORDER_PAGES_FILE_HANDLE == null || input == null || output == null
+                || pageIndices == null || pageIndices.length == 0) {
+            return false;
+        }
+        if (!Files.isReadable(input)) return false;
+        Semaphore held = acquireSlotOrThrow("page reorder");
+        try (OutputTransaction tx = OutputTransaction.begin(output);
+             Arena arena = Arena.ofConfined()) {
+            MemorySegment inSeg = arena.allocateFrom(input.toAbsolutePath().toString());
+            MemorySegment idxSeg = arena.allocate(JAVA_INT, pageIndices.length);
+            MemorySegment.copy(pageIndices, 0, idxSeg, JAVA_INT, 0, pageIndices.length);
+            MemorySegment outSeg = arena.allocateFrom(tx.staging().toAbsolutePath().toString());
+            int rc = (int) REORDER_PAGES_FILE_HANDLE.invokeExact(
+                    inSeg, idxSeg, pageIndices.length, outSeg);
+            if (rc != 0) return false;
+            // Verify staged output opens with the exact requested page count before publish.
+            long probe = JpdfiumLib.docOpen(tx.staging().toAbsolutePath().toString());
+            int actualPages;
+            try {
+                actualPages = JpdfiumLib.docPageCount(probe);
+            } finally {
+                JpdfiumLib.docClose(probe);
+            }
+            if (actualPages != pageIndices.length) return false;
+            tx.publish(SaveOptions.fast());
+            return true;
+        } catch (IOException e) {
+            throw new JPDFiumException("qpdf reorder pages to file failed", e);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        } finally {
+            releaseSlot(held);
+        }
+    }
+
+    /**
+     * Reorder all pages of a PDF byte array through QPDF, preserving
+     * {@code /Outlines}, {@code /StructTreeRoot}, {@code /MarkInfo},
+     * {@code /AcroForm}, and encryption. Returns {@code null} if unsupported or
+     * rejected.
+     */
+    public static byte[] reorderPages(byte[] input, int[] pageIndices) {
+        if (REORDER_PAGES_HANDLE == null || input == null || input.length == 0
+                || pageIndices == null || pageIndices.length == 0) {
+            return null;
+        }
+        Semaphore held = acquireSlotOrThrow("page reorder");
+        try (QpdfCall call = new QpdfCall()) {
+            MemorySegment inputSeg = call.copyBytes(input);
+            MemorySegment indicesSeg = call.copyInts(pageIndices);
+            int rc = (int) REORDER_PAGES_HANDLE.invokeExact(
+                    inputSeg, (long) input.length, indicesSeg, pageIndices.length,
+                    call.outPtr, call.outLen);
+            if (rc != 0) return null;
+            return call.copyAndFree("qpdfReorderPages");
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("qpdf reorder pages failed", t);
         } finally {
             releaseSlot(held);
         }

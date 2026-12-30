@@ -40,6 +40,7 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
+#include "jpdfium_staging.h"
 
 #ifdef JPDFIUM_HAS_QPDF
 #include <qpdf/QPDF.hh>
@@ -1870,6 +1871,56 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
     *data = out;
     *len = static_cast<int64_t>(sz);
     return JPDFIUM_OK;
+}
+
+// Streaming incremental save to a file: writes only changed objects via
+// FPDF_INCREMENTAL directly into a staged file with an in-callback byte cap,
+// enforcing the same redaction refusals as jpdfium_doc_save_incremental.
+extern "C" JPDFIUM_EXPORT int32_t jpdfium_doc_save_incremental_to_file(
+    int64_t doc, const char* path, int64_t max_bytes, int64_t* out_bytes) noexcept {
+    if (out_bytes) *out_bytes = 0;
+    if (!path || !*path || max_bytes < 0) return JPDFIUM_ERR_INVALID;
+    DocWrapper* w = decodeDoc(doc);
+    if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+    if (w->core->hasIncompleteRedaction()) return JPDFIUM_ERR_REDACT_INCOMPLETE;
+    if (w->core->contentRedacted) return JPDFIUM_ERR_REDACTED_SAVE;
+    if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
+
+    try {
+        int64_t written = 0;
+        int32_t writeRc = JPDFIUM_OK;
+        std::string error;
+#if !defined(_WIN32)
+        const bool ok = jpdfium_staging::WriteAndPublishFd(
+            path,
+            [&](int fd, const char*) {
+                writeRc =
+                    jpdfium_io::SavePdfToFd(w->core->doc, fd, max_bytes, written, FPDF_INCREMENTAL);
+                if (writeRc != JPDFIUM_OK) {
+                    throw std::runtime_error("incremental save to fd failed");
+                }
+            },
+            &error);
+#else
+        const bool ok = jpdfium_staging::WriteAndPublish(
+            path,
+            [&](jpdfium_staging::StagedFile& staged) {
+                writeRc = jpdfium_io::SavePdfToOpenFileNoClose(w->core->doc, staged.file, max_bytes,
+                                                               written, FPDF_INCREMENTAL);
+                if (writeRc != JPDFIUM_OK) {
+                    throw std::runtime_error("incremental save to file failed");
+                }
+            },
+            &error);
+#endif
+        if (!ok) return writeRc != JPDFIUM_OK ? writeRc : JPDFIUM_ERR_IO;
+        if (out_bytes) *out_bytes = written;
+        return JPDFIUM_OK;
+    } catch (const std::runtime_error&) {
+        return JPDFIUM_ERR_IO;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
 }
 
 JPDFIUM_EXPORT int32_t jpdfium_page_mark_redacted(int64_t page) JPDFIUM_NOEXCEPT {
