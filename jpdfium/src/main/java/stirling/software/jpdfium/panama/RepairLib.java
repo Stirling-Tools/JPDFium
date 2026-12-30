@@ -137,7 +137,7 @@ public final class RepairLib {
                 // truncates an existing output.
                 try (OutputTransaction tx = OutputTransaction.begin(output)) {
                     Files.write(tx.staging(), bytes);
-                    tx.publish(null);
+                    tx.publishOwnerOnly(null);
                 }
             }
             return result.status();

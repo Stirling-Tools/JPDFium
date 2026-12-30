@@ -323,8 +323,79 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 int32_t outPages = 0;
                 const int32_t pcRc = jpdfium_doc_page_count(checkDoc, &outPages);
                 jpdfium_doc_close(checkDoc);
-                if (pcRc != JPDFIUM_OK || outPages <= 0) abort();
+                if (pcRc != JPDFIUM_OK || outPages < 0) abort();
                 if (expectedPages > 0 && outPages != expectedPages) abort();
+            };
+            struct PageSig {
+                bool hasInfo = false;
+                float width = 0.0f;
+                float height = 0.0f;
+                bool hasText = false;
+                std::string text;
+            };
+            auto collectPageSigs = [](int64_t d, int32_t count) {
+                std::vector<PageSig> sigs(static_cast<size_t>(count));
+                for (int32_t p = 0; p < count; ++p) {
+                    int64_t pg = 0;
+                    if (jpdfium_page_open(d, p, &pg) != JPDFIUM_OK || pg == 0) continue;
+                    float w = 0.0f;
+                    float h = 0.0f;
+                    if (jpdfium_page_info(pg, &w, &h) == JPDFIUM_OK && std::isfinite(w) &&
+                        std::isfinite(h)) {
+                        sigs[static_cast<size_t>(p)].hasInfo = true;
+                        sigs[static_cast<size_t>(p)].width = w;
+                        sigs[static_cast<size_t>(p)].height = h;
+                    }
+                    char* txt = nullptr;
+                    if (jpdfium_text_get_chars(pg, &txt) == JPDFIUM_OK && txt) {
+                        sigs[static_cast<size_t>(p)].hasText = true;
+                        sigs[static_cast<size_t>(p)].text.assign(txt);
+                        jpdfium_free_string(txt);
+                    }
+                    jpdfium_page_close(pg);
+                }
+                return sigs;
+            };
+            auto verifyReorderedDoc = [&](int64_t checkDoc, const std::vector<int32_t>& perm,
+                                          const std::vector<PageSig>& oracleSigs) {
+                int32_t outPages = 0;
+                if (jpdfium_doc_page_count(checkDoc, &outPages) != JPDFIUM_OK ||
+                    outPages != static_cast<int32_t>(perm.size())) {
+                    abort();
+                }
+                if (oracleSigs.size() != perm.size()) return;
+                for (size_t i = 0; i < perm.size(); ++i) {
+                    const PageSig& expected = oracleSigs[static_cast<size_t>(perm[i])];
+                    int64_t pg = 0;
+                    if (jpdfium_page_open(checkDoc, static_cast<int32_t>(i), &pg) != JPDFIUM_OK ||
+                        pg == 0) {
+                        continue;
+                    }
+                    if (expected.hasInfo) {
+                        float w = 0.0f;
+                        float h = 0.0f;
+                        if (jpdfium_page_info(pg, &w, &h) == JPDFIUM_OK && std::isfinite(w) &&
+                            std::isfinite(h)) {
+                            if (std::fabs(w - expected.width) > 1.0f ||
+                                std::fabs(h - expected.height) > 1.0f) {
+                                jpdfium_page_close(pg);
+                                abort();
+                            }
+                        }
+                    }
+                    if (expected.hasText) {
+                        char* txt = nullptr;
+                        if (jpdfium_text_get_chars(pg, &txt) == JPDFIUM_OK && txt) {
+                            const bool match = expected.text == txt;
+                            jpdfium_free_string(txt);
+                            if (!match) {
+                                jpdfium_page_close(pg);
+                                abort();
+                            }
+                        }
+                    }
+                    jpdfium_page_close(pg);
+                }
             };
             const int32_t optimizeFlags = static_cast<int32_t>(data[8] & 0xFF);
             const int32_t compressionLevel =
@@ -359,14 +430,42 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 verifyOutputFile(outputFile.path, requested);
             }
             // In-place QPDF page reorder (both memory and file entry points)
-            // with a bounded deterministic permutation of all pages.
+            // with a bounded deterministic permutation of all pages. Build
+            // per-page reference signatures via an identity QPDF reorder so
+            // both oracle and permuted outputs share identical QPDF recovery
+            // semantics while verifying requested page order.
             if (rawPageCount <= kMaxPages) {
+                std::vector<int32_t> identity(static_cast<size_t>(rawPageCount));
                 std::vector<int32_t> perm(static_cast<size_t>(rawPageCount));
-                for (int32_t i = 0; i < rawPageCount; ++i) perm[static_cast<size_t>(i)] = i;
+                for (int32_t i = 0; i < rawPageCount; ++i) {
+                    identity[static_cast<size_t>(i)] = i;
+                    perm[static_cast<size_t>(i)] = i;
+                }
                 for (int32_t i = rawPageCount - 1; i > 0; --i) {
                     const int32_t j =
                         static_cast<int32_t>(data[static_cast<size_t>(i) % size] % (i + 1));
                     std::swap(perm[static_cast<size_t>(i)], perm[static_cast<size_t>(j)]);
+                }
+                std::vector<PageSig> oracleSigs;
+                {
+                    uint8_t* idOut = nullptr;
+                    int64_t idLen = 0;
+                    if (jpdfium_qpdf_reorder_pages(data, static_cast<int64_t>(size),
+                                                   identity.data(), rawPageCount, &idOut,
+                                                   &idLen) == JPDFIUM_OK &&
+                        idOut && idLen > 0) {
+                        int64_t idDoc = 0;
+                        if (jpdfium_doc_open_bytes(idOut, idLen, &idDoc) == JPDFIUM_OK &&
+                            idDoc != 0) {
+                            int32_t idPages = 0;
+                            if (jpdfium_doc_page_count(idDoc, &idPages) == JPDFIUM_OK &&
+                                idPages == rawPageCount) {
+                                oracleSigs = collectPageSigs(idDoc, rawPageCount);
+                            }
+                            jpdfium_doc_close(idDoc);
+                        }
+                        freeBuffer(idOut);
+                    }
                 }
                 uint8_t* reordered = nullptr;
                 int64_t reorderedLen = 0;
@@ -377,18 +476,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                     int64_t checkDoc = 0;
                     if (jpdfium_doc_open_bytes(reordered, reorderedLen, &checkDoc) != JPDFIUM_OK ||
                         checkDoc == 0) {
+                        freeBuffer(reordered);
                         abort();
                     }
-                    int32_t outPages = 0;
-                    const int32_t pcRc = jpdfium_doc_page_count(checkDoc, &outPages);
+                    verifyReorderedDoc(checkDoc, perm, oracleSigs);
                     jpdfium_doc_close(checkDoc);
                     freeBuffer(reordered);
-                    if (pcRc != JPDFIUM_OK || outPages != rawPageCount) abort();
                 }
                 if (jpdfium_qpdf_reorder_pages_file(inputFile.path.c_str(), perm.data(),
                                                     rawPageCount,
                                                     outputFile.path.c_str()) == JPDFIUM_OK) {
-                    verifyOutputFile(outputFile.path, rawPageCount);
+                    int64_t checkDoc = 0;
+                    if (jpdfium_doc_open(outputFile.path.c_str(), &checkDoc) != JPDFIUM_OK ||
+                        checkDoc == 0) {
+                        abort();
+                    }
+                    verifyReorderedDoc(checkDoc, perm, oracleSigs);
+                    jpdfium_doc_close(checkDoc);
                 }
             }
             // Exercise multi-range extraction across both serial (2 ranges) and

@@ -78,7 +78,7 @@ namespace {
                     throw std::runtime_error("cannot write the staging file");
                 }
             },
-            &error);
+            &error, /*ownerOnlyNewFile=*/true);
     } catch (...) {
         return false;
     }
@@ -194,7 +194,7 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
                     writer.forcePDFVersion("1.4");
                 }
             },
-            &writeError);
+            &writeError, /*ownerOnlyNewFile=*/true);
         if (!written) {
             errorMsg = writeError;
             return JPDFIUM_REPAIR_FAILED;

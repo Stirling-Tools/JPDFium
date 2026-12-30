@@ -733,7 +733,7 @@ public final class JpdfiumLib {
                     long cap = opts.maxOutputBytes();
                     if (cap > 0 && bytes.length > cap) {
                         throw new JPDFiumException("save output " + bytes.length
-                                + " bytes exceeds limit " + cap);
+                                + " bytes exceeds limit " + cap, ERR_TOO_LARGE);
                     }
                     Files.write(tx.staging(), bytes);
                 }

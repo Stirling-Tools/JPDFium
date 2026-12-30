@@ -131,7 +131,18 @@ public final class OutputTransaction implements AutoCloseable {
         if (published) return;
         validateStaged(staging, options);
         // destination was already resolved in begin(), so skip redundant lstat walks.
-        publishResolved(staging, destination, durable, syncParentDir);
+        publishResolved(staging, destination, durable, syncParentDir, false);
+        published = true;
+    }
+
+    /**
+     * Publish preserving existing destination permissions, or keeping owner-only
+     * ({@code 0600}) permissions when creating a brand-new destination file.
+     */
+    void publishOwnerOnly(SaveOptions options) throws IOException {
+        if (published) return;
+        validateStaged(staging, options);
+        publishResolved(staging, destination, durable, durable, true);
         published = true;
     }
 
@@ -179,21 +190,22 @@ public final class OutputTransaction implements AutoCloseable {
      */
     public static void publishStaged(Path staging, Path destination, boolean durable,
                                      boolean syncParentDir) throws IOException {
-        publishResolved(staging, resolveSymlinks(destination), durable, syncParentDir);
+        publishResolved(staging, resolveSymlinks(destination), durable, syncParentDir, false);
     }
 
     private static void publishResolved(Path staging, Path target, boolean durable,
-                                        boolean syncParentDir) throws IOException {
+                                        boolean syncParentDir, boolean ownerOnlyNewFile)
+            throws IOException {
         if (durable) {
-            publishDurableResolved(staging, target, syncParentDir);
+            publishDurableResolved(staging, target, syncParentDir, ownerOnlyNewFile);
             return;
         }
         moveIntoPlace(staging, target);
     }
 
-    private static void publishDurableResolved(Path staging, Path target, boolean syncParentDir)
-            throws IOException {
-        applyDestinationPermissions(staging, target);
+    private static void publishDurableResolved(Path staging, Path target, boolean syncParentDir,
+                                               boolean ownerOnlyNewFile) throws IOException {
+        applyDestinationPermissions(staging, target, ownerOnlyNewFile);
         // Flush file content + size (fdatasync on Linux) before the rename: without
         // this a power loss can leave the destination with zero or partial bytes
         // despite a successful rename, breaking the no-partial-destination contract.
@@ -285,10 +297,15 @@ public final class OutputTransaction implements AutoCloseable {
         throw new IOException("too many symbolic links resolving " + destination);
     }
 
-    private static void applyDestinationPermissions(Path staging, Path target) {
+    private static void applyDestinationPermissions(Path staging, Path target,
+                                                    boolean ownerOnlyNewFile) {
         try {
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                 Files.setPosixFilePermissions(staging, Files.getPosixFilePermissions(target));
+                return;
+            }
+            if (ownerOnlyNewFile) {
+                Files.setPosixFilePermissions(staging, OWNER_ONLY_ATTR.value());
                 return;
             }
             // No destination yet, so mirror what a direct Files.write would

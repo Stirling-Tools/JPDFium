@@ -175,9 +175,15 @@ class SplitFastPathTest {
             assertTrue(Files.exists(outputs.get(i)), "range " + i + " must be written");
             try (PDDocument doc = Loader.loadPDF(outputs.get(i).toFile())) {
                 assertEquals(2, doc.getNumberOfPages());
-                String text = new PDFTextStripper().getText(doc);
-                assertTrue(text.contains("Page " + (firstPages[i] + 1)), "first page of range " + i);
-                assertTrue(text.contains("Page " + (lastPages[i] + 1)), "last page of range " + i);
+                PDFTextStripper stripper = new PDFTextStripper();
+                stripper.setStartPage(1);
+                stripper.setEndPage(1);
+                assertEquals("Page " + (firstPages[i] + 1), stripper.getText(doc).trim(),
+                        "first page of range " + i);
+                stripper.setStartPage(2);
+                stripper.setEndPage(2);
+                assertEquals("Page " + (lastPages[i] + 1), stripper.getText(doc).trim(),
+                        "last page of range " + i);
                 assertNull(doc.getDocumentCatalog().getAcroForm(),
                         "form-free ranges must not acquire an AcroForm");
             }

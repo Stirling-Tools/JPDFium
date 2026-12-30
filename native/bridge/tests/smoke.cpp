@@ -7,6 +7,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -16,6 +17,10 @@
 #endif
 
 #include "jpdfium.h"
+
+extern "C" int32_t jpdfium_doc_save_incremental_to_file(int64_t doc, const char* path,
+                                                        int64_t max_bytes,
+                                                        int64_t* out_bytes) noexcept;
 
 namespace {
 
@@ -407,10 +412,59 @@ void runQpdfFileIoChecks() {
     ::unlink(corruptPath);
     ::unlink(keepPath);
 
+    // Repair creating a brand-new output file must keep 0600 owner-only mode
+    // even under umask 022 (while existing destinations retain their mode).
+    {
+        using RepairFileFn = int32_t (*)(const char*, const char*, int32_t);
+        auto repairFile =
+            reinterpret_cast<RepairFileFn>(::dlsym(RTLD_DEFAULT, "jpdfium_repair_pdf_file"));
+        CHECK(repairFile != nullptr, "jpdfium_repair_pdf_file symbol present on real bridge");
+        if (repairFile) {
+            char repairOut[128];
+            std::snprintf(repairOut, sizeof(repairOut), "/tmp/jpdfium-smoke-repair-%d.pdf",
+                          static_cast<int>(::getpid()));
+            ::unlink(repairOut);
+            const mode_t savedMask = ::umask(0022);
+            const int32_t repairRc = repairFile(inPath, repairOut, 0);
+            ::umask(savedMask);
+            CHECK(repairRc == JPDFIUM_REPAIR_CLEAN || repairRc == JPDFIUM_REPAIR_FIXED,
+                  "jpdfium_repair_pdf_file succeeds on valid PDF");
+            struct stat st;
+            std::memset(&st, 0, sizeof(st));
+            CHECK(::stat(repairOut, &st) == 0 && (st.st_mode & 0777) == 0600,
+                  "new repair output preserves 0600 owner-only mode under umask 022");
+            ::unlink(repairOut);
+        }
+    }
+
     ::unlink(inPath);
     ::unlink(outPath);
 }
 #endif
+
+void runIncompleteRedactionRefusalChecks() {
+    int64_t doc = 0;
+    CHECK(jpdfium_doc_open_bytes(reinterpret_cast<const uint8_t*>(kMinimalPdf),
+                                 static_cast<int64_t>(sizeof(kMinimalPdf) - 1), &doc) == JPDFIUM_OK,
+          "open minimal PDF for incomplete redaction check");
+    int64_t page = 0;
+    CHECK(jpdfium_page_open(doc, 0, &page) == JPDFIUM_OK, "open page 0");
+    CHECK(jpdfium_page_mark_redaction_incomplete(page) == JPDFIUM_OK,
+          "mark page redaction incomplete");
+    jpdfium_page_close(page);
+
+    uint8_t* bytes = nullptr;
+    int64_t len = 0;
+    CHECK(jpdfium_doc_save_incremental(doc, &bytes, &len) == JPDFIUM_ERR_REDACT_INCOMPLETE,
+          "save_incremental prioritizes ERR_REDACT_INCOMPLETE over ERR_REDACTED_SAVE");
+    if (bytes) jpdfium_free_buffer(bytes);
+
+    int64_t outBytes = 0;
+    CHECK(jpdfium_doc_save_incremental_to_file(doc, "/tmp/jpdfium-smoke-inc-refused.pdf", 0,
+                                               &outBytes) == JPDFIUM_ERR_REDACT_INCOMPLETE,
+          "save_incremental_to_file prioritizes ERR_REDACT_INCOMPLETE over ERR_REDACTED_SAVE");
+    jpdfium_doc_close(doc);
+}
 
 void runBoundaryChecks() {
     int64_t doc = 0;
@@ -454,6 +508,7 @@ int main() {
         std::puts("native_smoke: stub bridge detected");
     }
     runPositivePath();
+    runIncompleteRedactionRefusalChecks();
     jpdfium_destroy();
 
     if (g_failures) {

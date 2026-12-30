@@ -1,6 +1,10 @@
 package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.QpdfLib;
 
@@ -64,9 +68,25 @@ public final class PdfPageReorder {
         if (QpdfLib.reorderPagesToFile(input, indices, output)) {
             return;
         }
+        reorderWithPdfiumFallback(input, output, newOrder);
+    }
+
+    /**
+     * PDFium fallback when QPDF is unavailable or rejects the input. Preserves
+     * outline destinations via {@link PdfBookmarkEditor} and refuses inputs
+     * whose structure tree or encryption cannot be preserved by PDFium import.
+     */
+    static void reorderWithPdfiumFallback(Path input, Path output, List<Integer> newOrder)
+            throws IOException {
         try (PdfDocument doc = PdfDocument.open(input)) {
+            requireFallbackSafe(doc);
+            List<Bookmark> bookmarks = doc.bookmarks();
             applyOrder(doc, newOrder);
-            doc.save(output);
+            if (!bookmarks.isEmpty()) {
+                PdfBookmarkEditor.setBookmarks(doc, remapBookmarks(bookmarks, newOrder), output);
+            } else {
+                doc.save(output);
+            }
         }
     }
 
@@ -104,9 +124,53 @@ public final class PdfPageReorder {
                 // Fall through to PDFium reorder when QPDF output fails verification.
             }
         }
+        return reorderBytesWithPdfiumFallback(input, newOrder);
+    }
+
+    /** In-memory counterpart to {@link #reorderWithPdfiumFallback(Path, Path, List)}. */
+    static byte[] reorderBytesWithPdfiumFallback(byte[] input, List<Integer> newOrder) {
         try (PdfDocument doc = PdfDocument.open(input)) {
+            requireFallbackSafe(doc);
+            List<Bookmark> bookmarks = doc.bookmarks();
             applyOrder(doc, newOrder);
-            return doc.saveBytes();
+            byte[] saved = doc.saveBytes();
+            if (!bookmarks.isEmpty()) {
+                return PdfBookmarkEditor.setBookmarks(saved, remapBookmarks(bookmarks, newOrder));
+            }
+            return saved;
+        }
+    }
+
+    private static void requireFallbackSafe(PdfDocument doc) {
+        if (doc.securityHandlerRevision() > 0) {
+            throw new JPDFiumException(
+                    "QPDF page reorder unavailable or rejected input; refusing PDFium fallback "
+                            + "that would drop document encryption");
+        }
+        if (isCatalogTagged(doc)) {
+            throw new JPDFiumException(
+                    "QPDF page reorder unavailable or rejected input; refusing PDFium fallback "
+                            + "that would break structure tree page references");
+        }
+        int pageCount = doc.pageCount();
+        for (int i = 0; i < pageCount; i++) {
+            try (PdfPage page = doc.page(i)) {
+                if (!page.structureTree().isEmpty()) {
+                    throw new JPDFiumException(
+                            "QPDF page reorder unavailable or rejected input; refusing PDFium "
+                                    + "fallback that would break structure tree page references");
+                }
+            }
+        }
+    }
+
+    private static boolean isCatalogTagged(PdfDocument doc) {
+        if (DocBindings.FPDFCatalog_IsTagged == null) return false;
+        try {
+            return (int) DocBindings.FPDFCatalog_IsTagged.invokeExact(doc.rawHandleForRead()) != 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
         }
     }
 
@@ -380,7 +444,10 @@ public final class PdfPageReorder {
         if (isIdentity) return;
 
         int[] indices = order.stream().mapToInt(Integer::intValue).toArray();
-        PdfPageImporter.importPagesByIndex(rawDocSegment, rawDocSegment, indices, pageCount);
+        if (!PdfPageImporter.importPagesByIndex(rawDocSegment, rawDocSegment, indices, pageCount)) {
+            throw new JPDFiumException(
+                    "FPDF_ImportPagesByIndex failed; page order was not applied");
+        }
 
         for (int i = pageCount - 1; i >= 0; i--) {
             PdfPageEditor.deletePage(rawDocSegment, i);

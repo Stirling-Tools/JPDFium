@@ -103,7 +103,8 @@ const std::vector<uint8_t>& largeFixtureBytes() {
         constexpr size_t kSize = 5u * 512u * 1024u + 137u;  // 2.5 MiB + unaligned tail
         std::vector<uint8_t> b(kSize);
         for (size_t i = 0; i < kSize; ++i) {
-            b[i] = static_cast<uint8_t>((i * 73u + (i >> 8) * 29u + 17u) & 0xffu);
+            const size_t block = i >> 16;
+            b[i] = static_cast<uint8_t>((i * 73u + (i >> 8) * 29u + block * 131u + 17u) & 0xffu);
         }
         return b;
     }();

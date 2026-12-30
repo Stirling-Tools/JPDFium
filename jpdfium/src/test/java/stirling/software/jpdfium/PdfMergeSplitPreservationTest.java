@@ -2,6 +2,7 @@ package stirling.software.jpdfium;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -13,6 +14,7 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSObject;
+import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentCatalog;
@@ -21,6 +23,7 @@ import org.apache.pdfbox.pdmodel.PDDocumentNameDictionary;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.PDResources;
+import org.apache.pdfbox.pdmodel.common.PDMetadata;
 import org.apache.pdfbox.pdmodel.common.PDPageLabelRange;
 import org.apache.pdfbox.pdmodel.common.PDPageLabels;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
@@ -41,10 +44,12 @@ import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.doc.ActionType;
 import stirling.software.jpdfium.doc.Bookmark;
 import stirling.software.jpdfium.doc.PdfBookmarkEditor;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.exception.RedactIncompleteException;
 import stirling.software.jpdfium.exception.UncommittedMarksException;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.model.StorageOptions;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.QpdfLib;
 
@@ -519,6 +524,43 @@ class PdfMergeSplitPreservationTest {
             assertThrows(RedactIncompleteException.class,
                     () -> PdfSplit.extractPageRange(incomplete, 0, 0, MEMORY_ONLY),
                     "MEMORY extract must propagate incomplete-redaction save refusal");
+        }
+    }
+
+    @Test
+    void extractPageRangeRefusesUnverifiableRedactionInAutoAndMemory() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        Path redactPdf = Path.of("src/test/resources/pdfs/redact/redact-test-sanitize-remnants.pdf");
+        byte[] input;
+        try (PDDocument doc = Loader.loadPDF(redactPdf.toFile());
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            COSStream undecodable = new COSStream();
+            undecodable.setItem(COSName.FILTER, COSName.FLATE_DECODE);
+            try (var out = undecodable.createRawOutputStream()) {
+                out.write("this is not zlib data".getBytes(StandardCharsets.US_ASCII));
+            }
+            doc.getDocumentCatalog().setMetadata(new PDMetadata(undecodable));
+            doc.save(baos);
+            input = baos.toByteArray();
+        }
+
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            doc.setSanitizeOnSave(true);
+            try (PdfPage page = doc.page(0)) {
+                int n = page.redactWordsEx(new String[]{"SECRET"}, 0xFF000000, 0f,
+                        false, false, true, false);
+                assertTrue(n >= 1, "SECRET must match on the page");
+            }
+            JPDFiumException autoEx = assertThrows(JPDFiumException.class,
+                    () -> PdfSplit.extractPageRange(doc, 0, 0, StorageOptions.defaults()),
+                    "AUTO extract must propagate REDACT_UNVERIFIABLE refusal");
+            assertEquals(JpdfiumLib.ERR_REDACT_UNVERIFIABLE, autoEx.nativeCode(),
+                    "AUTO extract refusal must keep native code -8");
+            JPDFiumException memEx = assertThrows(JPDFiumException.class,
+                    () -> PdfSplit.extractPageRange(doc, 0, 0, MEMORY_ONLY),
+                    "MEMORY extract must propagate REDACT_UNVERIFIABLE refusal");
+            assertEquals(JpdfiumLib.ERR_REDACT_UNVERIFIABLE, memEx.nativeCode(),
+                    "MEMORY extract refusal must keep native code -8");
         }
     }
 }

@@ -1,19 +1,27 @@
 package stirling.software.jpdfium;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.zip.Deflater;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -88,16 +96,33 @@ class NextTierFastPathTest {
         Path outPath = tempDir.resolve("inc.pdf");
 
         try (PdfDocument doc = PdfDocument.open(src)) {
-            byte[] incBytes = doc.saveIncrementalBytes();
-            assertTrue(incBytes.length > 0);
-            try (PdfDocument reopened = PdfDocument.open(incBytes)) {
-                assertEquals(3, reopened.pageCount());
+            // Apply a non-redaction edit so both incremental saves must persist
+            // the edit alongside the retained original page text.
+            try (PdfPage page = doc.page(0)) {
+                page.setMediaBox(Rect.of(0, 0, 500, 700));
             }
 
+            byte[] incBytes = doc.saveIncrementalBytes();
+            assertTrue(incBytes.length > 0);
             doc.saveIncremental(outPath);
             assertTrue(Files.size(outPath) > 0);
-            try (PdfDocument reopened = PdfDocument.open(outPath)) {
-                assertEquals(3, reopened.pageCount());
+
+            for (byte[] saved : List.of(incBytes, Files.readAllBytes(outPath))) {
+                try (PDDocument pd = Loader.loadPDF(saved)) {
+                    assertEquals(3, pd.getNumberOfPages());
+                    PDRectangle box = pd.getPage(0).getMediaBox();
+                    assertEquals(500f, box.getWidth(), 0.5f,
+                            "incremental save must persist edited MediaBox width");
+                    assertEquals(700f, box.getHeight(), 0.5f,
+                            "incremental save must persist edited MediaBox height");
+                    PDFTextStripper stripper = new PDFTextStripper();
+                    for (int p = 1; p <= 3; p++) {
+                        stripper.setStartPage(p);
+                        stripper.setEndPage(p);
+                        assertTrue(stripper.getText(pd).contains("MARKER_PAGE_" + p),
+                                "incremental save must retain page " + p + " content");
+                    }
+                }
             }
 
             // Streaming incremental save enforces maxOutputBytes before publishing
@@ -107,7 +132,7 @@ class NextTierFastPathTest {
                     () -> doc.saveIncremental(cappedOut, SaveOptions.maxOutputBytes(64)));
             assertEquals(JpdfiumLib.ERR_TOO_LARGE, cappedEx.nativeCode(),
                     "capped incremental save must preserve ERR_TOO_LARGE");
-            assertTrue(!Files.exists(cappedOut), "capped incremental save must not publish");
+            assertFalse(Files.exists(cappedOut), "capped incremental save must not publish");
 
             try (PdfPage page = doc.page(0)) {
                 page.redactRegion(new Rect(40, 700, 200, 80), 0xFF000000, true);
@@ -187,11 +212,11 @@ class NextTierFastPathTest {
                 // original [0, 1, 2] -> reordered [2, 0, 1], so Chapter 3 -> 0,
                 // Chapter 1 -> 1, Chapter 2 -> 2.
                 PDDocumentOutline outOutline = pd.getDocumentCatalog().getDocumentOutline();
-                assertTrue(outOutline != null);
+                assertNotNull(outOutline, "reorder must preserve outline root");
                 int seenItems = 0;
                 for (PDOutlineItem item : outOutline.children()) {
                     PDPage target = item.findDestinationPage(pd);
-                    assertTrue(target != null, "outline destination must resolve: " + item.getTitle());
+                    assertNotNull(target, "outline destination must resolve: " + item.getTitle());
                     int targetIdx = pd.getPages().indexOf(target);
                     int expectedIdx = switch (item.getTitle()) {
                         case "Chapter 3" -> 0;
@@ -207,11 +232,12 @@ class NextTierFastPathTest {
                 // Verify the populated structure element's /Pg reference still
                 // points to original page 0 (now at index 1).
                 PDStructureTreeRoot outStruct = pd.getDocumentCatalog().getStructureTreeRoot();
-                assertTrue(outStruct != null && !outStruct.getKids().isEmpty());
-                Object firstKid = outStruct.getKids().getFirst();
-                assertTrue(firstKid instanceof PDStructureElement);
-                PDPage structPage = ((PDStructureElement) firstKid).getPage();
-                assertTrue(structPage != null, "structure element /Pg must resolve");
+                assertNotNull(outStruct, "reorder must preserve structure tree root");
+                assertFalse(outStruct.getKids().isEmpty());
+                PDStructureElement firstKid =
+                        assertInstanceOf(PDStructureElement.class, outStruct.getKids().getFirst());
+                PDPage structPage = firstKid.getPage();
+                assertNotNull(structPage, "structure element /Pg must resolve");
                 assertEquals(1, pd.getPages().indexOf(structPage),
                         "structure element must follow original page 0 to index 1");
                 PDFTextStripper stripper = new PDFTextStripper();
@@ -293,5 +319,60 @@ class NextTierFastPathTest {
         assertTrue(optRaw.length > 0 && optRaw.length < rawSrc.length / 2);
         assertTrue(pageText(optRaw, 1).contains("MARKER_PAGE_1"));
         assertTrue(pageText(optRaw, 16).contains("MARKER_PAGE_16"));
+    }
+
+    @Test
+    void optimizeHonorsDecodeLevelNoneBeforeLibdeflateRecompress() throws IOException {
+        assumeTrue(!NativeRuntime.isStub() && QpdfLib.isSupported(), "requires real QPDF bridge");
+        // Build a PDF with a valid stored (level-0) Flate stream containing highly
+        // compressible repeated text. When decodeLevel=0 (DECODE_LEVEL_NONE), QPDF
+        // must not decode or replace the existing filtered stream bytes even if
+        // RECOMPRESS_FLATE is set.
+        byte[] plain = ("BT /F1 12 Tf 50 750 Td (" + "A".repeat(4096) + ") Tj ET\n")
+                .getBytes(StandardCharsets.US_ASCII);
+        Deflater deflater = new Deflater(Deflater.NO_COMPRESSION);
+        byte[] level0Flate;
+        try {
+            deflater.setInput(plain);
+            deflater.finish();
+            ByteArrayOutputStream zout = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            while (!deflater.finished()) {
+                int n = deflater.deflate(buf);
+                zout.write(buf, 0, n);
+            }
+            level0Flate = zout.toByteArray();
+        } finally {
+            deflater.end();
+        }
+
+        byte[] inputPdf;
+        try (PDDocument pd = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage(PDRectangle.A4);
+            pd.addPage(page);
+            COSStream stream = pd.getDocument().createCOSStream();
+            stream.setItem(COSName.FILTER, COSName.FLATE_DECODE);
+            try (OutputStream os = stream.createRawOutputStream()) {
+                os.write(level0Flate);
+            }
+            page.getCOSObject().setItem(COSName.CONTENTS, stream);
+            pd.save(out);
+            inputPdf = out.toByteArray();
+        }
+
+        // decodeLevel = 0 corresponds to qpdf_dl_none (DECODE_LEVEL_NONE).
+        byte[] optimized = QpdfLib.optimize(inputPdf, PdfOptimizer.RECOMPRESS_FLATE, 9, -1, -1, 0);
+        assertNotNull(optimized);
+        try (PDDocument pd = Loader.loadPDF(optimized)) {
+            COSStream outStream =
+                    assertInstanceOf(COSStream.class,
+                            pd.getPage(0).getCOSObject().getDictionaryObject(COSName.CONTENTS));
+            byte[] outRaw;
+            try (var is = outStream.createRawInputStream()) {
+                outRaw = is.readAllBytes();
+            }
+            assertArrayEquals(level0Flate, outRaw,
+                    "DECODE_LEVEL_NONE must preserve existing Flate stream raw bytes");
+        }
     }
 }

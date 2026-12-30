@@ -737,7 +737,7 @@ public final class PdfSplit {
     }
 
     private static boolean isSaveRefusal(JPDFiumException e) {
-        return e.isRedactIncomplete() || e.isUncommittedMarks();
+        return e.isRedactIncomplete() || e.isUncommittedMarks() || e.isRedactUnverifiable();
     }
 
     private static Path reusableSource(PdfDocument doc, StorageOptions options) {

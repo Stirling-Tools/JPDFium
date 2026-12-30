@@ -217,9 +217,10 @@ inline int OpenUniqueSiblingFd(const std::string& out_path, std::string& staging
 #ifdef O_CLOEXEC
         flags |= O_CLOEXEC;
 #endif
+        std::string candidateUtf8 = Utf8(candidate);
         const int fd = ::open(candidate.c_str(), flags, 0600);
         if (fd < 0) continue;
-        stagingPathOut = Utf8(candidate);
+        stagingPathOut = std::move(candidateUtf8);
         return fd;
     }
     throw std::runtime_error("cannot create a temporary output file");
@@ -254,10 +255,11 @@ inline mode_t NewFileMode(const std::filesystem::path& dir) {
     return 0600;
 }
 
-inline mode_t PublishMode(const char* destination) {
+inline mode_t PublishMode(const char* destination, bool ownerOnlyNewFile = false) {
     struct stat st;
     std::memset(&st, 0, sizeof(st));
     if (::stat(destination, &st) == 0) return st.st_mode & 07777;
+    if (ownerOnlyNewFile) return 0600;
     const std::filesystem::path target = NativePath(destination);
     return NewFileMode(target.has_parent_path() ? target.parent_path()
                                                 : std::filesystem::path("."));
@@ -267,7 +269,8 @@ inline mode_t PublishMode(const char* destination) {
 // closing, checking the final close BEFORE renaming so quota/NFS errors never
 // replace the destination, and verifying the inode after the rename.
 inline bool PublishStagedFd(jpdfium_io::ScopedFd& fd, const std::string& stagingPath,
-                            const char* destination, std::string* error) {
+                            const char* destination, std::string* error,
+                            bool ownerOnlyNewFile = false) {
     if (fd.get() < 0) {
         if (error) *error = "the staging file is empty";
         return false;
@@ -280,7 +283,7 @@ inline bool PublishStagedFd(jpdfium_io::ScopedFd& fd, const std::string& staging
         if (error) *error = "the staging file is empty";
         return false;
     }
-    if (::fchmod(fd.get(), PublishMode(destination)) != 0) {
+    if (::fchmod(fd.get(), PublishMode(destination, ownerOnlyNewFile)) != 0) {
         if (error) *error = "cannot set the permissions of the staging file";
         return false;
     }
@@ -309,17 +312,19 @@ inline bool PublishStagedFd(jpdfium_io::ScopedFd& fd, const std::string& staging
 }
 #endif
 
-inline bool ApplyPublishModeTo(FILE* file, const char* destination) {
+inline bool ApplyPublishModeTo(FILE* file, const char* destination, bool ownerOnlyNewFile = false) {
 #ifndef _WIN32
-    return ::fchmod(::fileno(file), PublishMode(destination)) == 0;
+    return ::fchmod(::fileno(file), PublishMode(destination, ownerOnlyNewFile)) == 0;
 #else
     (void)file;
     (void)destination;
+    (void)ownerOnlyNewFile;
     return true;
 #endif
 }
 
-inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::string* error) {
+inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::string* error,
+                              bool ownerOnlyNewFile = false) {
     FILE* file = staged->file;
     staged->file = nullptr;
     if (file) {
@@ -381,7 +386,7 @@ inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::
             if (error) *error = "the staging file is empty";
             return false;
         }
-        if (::chmod(staged->path.c_str(), PublishMode(destination)) != 0) {
+        if (::chmod(staged->path.c_str(), PublishMode(destination, ownerOnlyNewFile)) != 0) {
             if (error) *error = "cannot set the permissions of the staging file";
             return false;
         }
@@ -401,7 +406,8 @@ inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::
 }
 
 template <typename Write>
-bool WriteAndPublish(const char* destination, Write&& write, std::string* error) {
+bool WriteAndPublish(const char* destination, Write&& write, std::string* error,
+                     bool ownerOnlyNewFile = false) {
 #if !defined(_WIN32)
     // Fast path: the caller already handed us a fresh, empty, owner-only
     // staging file (OutputTransaction.begin() or docSaveToTempFile()). Write
@@ -463,14 +469,14 @@ bool WriteAndPublish(const char* destination, Write&& write, std::string* error)
         if (std::fflush(staged.file) != 0) {
             throw std::runtime_error("cannot flush the staging file");
         }
-        if (!ApplyPublishModeTo(staged.file, destination)) {
+        if (!ApplyPublishModeTo(staged.file, destination, ownerOnlyNewFile)) {
             throw std::runtime_error("cannot set the permissions of the staging file");
         }
     } catch (...) {
         DiscardStaged(&staged);
         throw;
     }
-    if (!PublishStagedFile(&staged, destination, error)) {
+    if (!PublishStagedFile(&staged, destination, error, ownerOnlyNewFile)) {
         DiscardStaged(&staged);
         return false;
     }
@@ -480,10 +486,12 @@ bool WriteAndPublish(const char* destination, Write&& write, std::string* error)
 #if !defined(_WIN32)
 // FD-native WriteAndPublish: the callback receives the output fd directly.
 // Direct private staging takes ownership of the opened descriptor (no dup guard,
-// no FILE*, no fdopen/setvbuf); failures roll the exact inode back to zero.
+// no FILE*, no fdopen/setvbuf); failures roll the exact inode back to zero,
+// including after a delayed close() error via inode-verified reopen+ftruncate.
 // Ordinary destinations stage through an exclusive sibling fd and rename.
 template <typename WriteFdFn>
-bool WriteAndPublishFd(const char* destination, WriteFdFn&& writeFd, std::string* error) {
+bool WriteAndPublishFd(const char* destination, WriteFdFn&& writeFd, std::string* error,
+                       bool ownerOnlyNewFile = false) {
     if (!destination || !*destination) {
         if (error) *error = "invalid destination path";
         return false;
@@ -492,12 +500,15 @@ bool WriteAndPublishFd(const char* destination, WriteFdFn&& writeFd, std::string
     if (directFd >= 0) {
         jpdfium_io::ScopedFd owned(directFd);
         bool failed = false;
+        struct stat st;
+        std::memset(&st, 0, sizeof(st));
+        bool haveStat = false;
         try {
             writeFd(owned.get(), destination);
-            struct stat st;
-            std::memset(&st, 0, sizeof(st));
-            if (::fstat(owned.get(), &st) != 0 || st.st_size <= 0 ||
-                ::close(owned.release()) != 0) {
+            haveStat = ::fstat(owned.get(), &st) == 0;
+            if (!haveStat || st.st_size <= 0) {
+                failed = true;
+            } else if (::close(owned.release()) != 0) {
                 failed = true;
             } else {
                 return true;
@@ -517,6 +528,24 @@ bool WriteAndPublishFd(const char* destination, WriteFdFn&& writeFd, std::string
                 do {
                     truncRc = ::ftruncate(owned.get(), 0);
                 } while (truncRc < 0 && errno == EINTR);
+            } else if (haveStat) {
+                int flags = O_WRONLY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+                flags |= O_CLOEXEC;
+#endif
+                const int reopenFd = ::open(destination, flags);
+                if (reopenFd >= 0) {
+                    struct stat cur;
+                    std::memset(&cur, 0, sizeof(cur));
+                    if (::fstat(reopenFd, &cur) == 0 && cur.st_dev == st.st_dev &&
+                        cur.st_ino == st.st_ino) {
+                        int truncRc = 0;
+                        do {
+                            truncRc = ::ftruncate(reopenFd, 0);
+                        } while (truncRc < 0 && errno == EINTR);
+                    }
+                    ::close(reopenFd);
+                }
             }
             if (error) *error = "cannot publish the direct staging file";
             return false;
@@ -530,7 +559,7 @@ bool WriteAndPublishFd(const char* destination, WriteFdFn&& writeFd, std::string
     try {
         writeFd(owned.get(), stagingPath.c_str());
         std::string publishError;
-        ok = PublishStagedFd(owned, stagingPath, destination, &publishError);
+        ok = PublishStagedFd(owned, stagingPath, destination, &publishError, ownerOnlyNewFile);
         if (!ok && error) *error = publishError;
     } catch (...) {
         (void)::unlink(stagingPath.c_str());
@@ -689,9 +718,9 @@ class Pl_BufferedFd final : public Pipeline {
 // straight through pread(). The cache owns the descriptor.
 class PreadInputSource final : public InputSource {
    public:
-    PreadInputSource(const char* path, int fd, qpdf_offset_t file_size)
+    PreadInputSource(const char* path, jpdfium_io::ScopedFd& fd, qpdf_offset_t file_size)
         : name_(path),
-          cache_(fd, static_cast<uint64_t>(file_size < 0 ? 0 : file_size)),
+          cache_(fd.release(), static_cast<uint64_t>(file_size < 0 ? 0 : file_size)),
           file_size_(file_size) {}
     PreadInputSource(const PreadInputSource&) = delete;
     PreadInputSource& operator=(const PreadInputSource&) = delete;
@@ -858,8 +887,8 @@ inline void ProcessFileBuffered(QPDF& qpdf, const char* path, const char* passwo
         return;
     }
     jpdfium_io::ScopedFd ownedFd(fd);
-    auto source = std::make_shared<PreadInputSource>(path, ownedFd.release(),
-                                                     static_cast<qpdf_offset_t>(size));
+    auto source =
+        std::make_shared<PreadInputSource>(path, ownedFd, static_cast<qpdf_offset_t>(size));
     qpdf.processInputSource(std::move(source), password);
 #endif
 }
@@ -908,7 +937,7 @@ inline void WriteQpdfToFd(QPDF& qpdf, int fd, const char* label, int32_t compres
 template <typename ConfigureFn>
 inline bool WriteQpdfToPath(QPDF& qpdf, const char* outPath, int32_t compressionLevel,
                             bool linearized, ConfigureFn&& configure,
-                            std::string* errorOut = nullptr) {
+                            std::string* errorOut = nullptr, bool ownerOnlyNewFile = false) {
     std::string error;
     bool ok = false;
     try {
@@ -919,7 +948,7 @@ inline bool WriteQpdfToPath(QPDF& qpdf, const char* outPath, int32_t compression
                 WriteQpdfToFd(qpdf, fd, stagedPath, compressionLevel, linearized,
                               std::forward<ConfigureFn>(configure));
             },
-            &error);
+            &error, ownerOnlyNewFile);
 #else
         ok = jpdfium_staging::WriteAndPublish(
             outPath,
@@ -927,7 +956,7 @@ inline bool WriteQpdfToPath(QPDF& qpdf, const char* outPath, int32_t compression
                 WriteQpdfToOpenFile(qpdf, staged.file, staged.path.c_str(), compressionLevel,
                                     linearized, std::forward<ConfigureFn>(configure));
             },
-            &error);
+            &error, ownerOnlyNewFile);
 #endif
     } catch (const std::exception& e) {
         error = e.what();

@@ -1465,6 +1465,7 @@ int32_t jpdfium_doc_set_sanitize_on_save(int64_t doc, int32_t enable) noexcept {
 int32_t jpdfium_doc_save_incremental(int64_t handle, uint8_t** data, int64_t* len) noexcept {
     auto it = g_docs.find(handle);
     if (it != g_docs.end()) {
+        if (!it->second.incompleteRedactionPages.empty()) return JPDFIUM_ERR_REDACT_INCOMPLETE;
         if (it->second.hasMutatedRedaction) return JPDFIUM_ERR_REDACTED_SAVE;
         if (it->second.unappliedMarks() > 0) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
     }
@@ -1476,6 +1477,7 @@ extern "C" JPDFIUM_EXPORT int32_t jpdfium_doc_save_incremental_to_file(
     try {
         auto it = g_docs.find(handle);
         if (it != g_docs.end()) {
+            if (!it->second.incompleteRedactionPages.empty()) return JPDFIUM_ERR_REDACT_INCOMPLETE;
             if (it->second.hasMutatedRedaction) return JPDFIUM_ERR_REDACTED_SAVE;
             if (it->second.unappliedMarks() > 0) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
         }

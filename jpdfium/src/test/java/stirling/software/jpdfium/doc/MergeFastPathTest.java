@@ -174,7 +174,7 @@ class MergeFastPathTest {
         // dictionary keys would produce the exact same unescaped "k=v;" string:
         //   A: /W=0, /Width=1, /Width=2;/Z=3
         //   B: /W=0;/Width=1, /Width=2, /Z=3
-        byte[] raw = new byte[] {0x10, 0x20};
+        byte[] raw = {0x10, 0x20};
         byte[] pdfA = collidingImagePdf(1, raw, true);
         byte[] pdfB = collidingImagePdf(2, raw, false);
 

@@ -240,27 +240,67 @@ std::string canonicalImageDict(QPDFObjectHandle const& dict) {
     return out;
 }
 
+// Retains raw stream bytes only up to a fixed limit so a lying or absent
+// /Length cannot force an oversized stream into memory before the check runs.
+class BoundedRawStreamPipeline final : public Pipeline {
+   public:
+    explicit BoundedRawStreamPipeline(size_t limit)
+        : Pipeline("jpdfium-bounded-raw", nullptr), limit_(limit) {}
+
+    void write(unsigned char const* data, size_t len) override {
+        if (overflow_) return;
+        if (len > limit_ - buffer_.size()) {
+            overflow_ = true;
+            buffer_.clear();
+            return;
+        }
+        buffer_.insert(buffer_.end(), data, data + len);
+    }
+
+    void finish() override {}
+
+    bool overflow() const noexcept {
+        return overflow_;
+    }
+    const std::vector<uint8_t>& data() const noexcept {
+        return buffer_;
+    }
+    std::vector<uint8_t>& mutableData() noexcept {
+        return buffer_;
+    }
+
+   private:
+    size_t limit_;
+    bool overflow_ = false;
+    std::vector<uint8_t> buffer_;
+};
+
 // Hash a stream's dictionary and raw bytes so only bit-identical image
 // XObjects are candidates for deduplication. The dictionary check catches
 // images with identical pixels but different color spaces or decode arrays.
-size_t imageFingerprint(QPDFObjectHandle& image, std::string& dict) {
+size_t imageFingerprint(QPDFObjectHandle& image, std::vector<uint8_t> const& rawBytes,
+                        std::string& dict) {
     dict = canonicalImageDict(image.getDict());
     size_t hash = std::hash<std::string>{}(dict);
-    auto data = image.getRawStreamData();
-    if (data && data->getSize() > 0) {
-        uint64_t contentHash = jpdfium_hash::hash64(data->getBuffer(), data->getSize());
+    if (!rawBytes.empty()) {
+        uint64_t contentHash = jpdfium_hash::hash64(rawBytes.data(), rawBytes.size());
         hash ^=
             std::hash<uint64_t>{}(contentHash) + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
     }
     return hash;
 }
 
-bool sameImage(QPDFObjectHandle& left, QPDFObjectHandle& right, std::string const& dict) {
+bool sameImage(std::vector<uint8_t> const& leftBytes, QPDFObjectHandle& right,
+               std::string const& dict) {
     if (canonicalImageDict(right.getDict()) != dict) return false;
-    auto a = left.getRawStreamData();
-    auto b = right.getRawStreamData();
-    if (!a || !b || a->getSize() != b->getSize()) return false;
-    return std::memcmp(a->getBuffer(), b->getBuffer(), a->getSize()) == 0;
+    BoundedRawStreamPipeline rightPipe(leftBytes.size());
+    bool filteringAttempted = false;
+    if (!right.pipeStreamData(&rightPipe, &filteringAttempted, 0, qpdf_dl_none) ||
+        rightPipe.overflow() || rightPipe.data().size() != leftBytes.size()) {
+        return false;
+    }
+    return leftBytes.empty() ||
+           std::memcmp(leftBytes.data(), rightPipe.data().data(), leftBytes.size()) == 0;
 }
 
 constexpr int64_t kBilevelMaxPixels = 64LL * 1024 * 1024;
@@ -329,16 +369,18 @@ void deduplicateImages(QPDF& pdf) {
                         return;
                     }
                 }
-                auto rawData = image.getRawStreamData();
-                if (!rawData || static_cast<int64_t>(rawData->getSize()) > kDedupeMaxStreamBytes) {
+                BoundedRawStreamPipeline rawPipe(static_cast<size_t>(kDedupeMaxStreamBytes));
+                bool filteringAttempted = false;
+                if (!image.pipeStreamData(&rawPipe, &filteringAttempted, 0, qpdf_dl_none) ||
+                    rawPipe.overflow()) {
                     return;
                 }
                 std::string dict;
-                size_t fingerprint = imageFingerprint(image, dict);
+                size_t fingerprint = imageFingerprint(image, rawPipe.data(), dict);
                 auto& bucket = seen[fingerprint];
                 QPDFObjectHandle replacement = image;
                 for (auto& candidate : bucket) {
-                    if (!sameImage(image, candidate, dict)) continue;
+                    if (!sameImage(rawPipe.data(), candidate, dict)) continue;
                     replacement = candidate;
                     break;
                 }
@@ -583,7 +625,10 @@ void configureWriter(QPDFWriter& w, const OptimizeOptions& options, int32_t jbig
         w.setPreserveEncryption(false);
     }
     if (options.flags & JPDFIUM_QPDF_LINEARIZE) w.setLinearization(true);
-    if (options.flags & JPDFIUM_QPDF_RECOMPRESS_FLATE) w.setRecompressFlate(true);
+    if ((options.flags & JPDFIUM_QPDF_RECOMPRESS_FLATE) &&
+        options.decodeLevel != static_cast<int32_t>(qpdf_dl_none)) {
+        w.setRecompressFlate(true);
+    }
     if (options.flags & JPDFIUM_QPDF_COMPRESS_STREAMS) w.setCompressStreams(true);
     if (options.flags & JPDFIUM_QPDF_PRESERVE_UNREFERENCED) w.setPreserveUnreferencedObjects(true);
     if (options.flags & JPDFIUM_QPDF_NORMALIZE_CONTENT) w.setContentNormalization(true);
@@ -610,41 +655,6 @@ constexpr size_t kLibdeflateMinUncompressedBytes = 128u;
 constexpr size_t kLibdeflateParallelMinJobs = 8u;
 constexpr size_t kLibdeflateParallelMinInputBytes = 128u * 1024u;
 constexpr size_t kLibdeflateMaxThreads = 8u;
-
-// Retains raw stream bytes only up to a fixed limit so a lying /Length cannot
-// force the whole stream into memory before the size check runs.
-class BoundedRawStreamPipeline final : public Pipeline {
-   public:
-    explicit BoundedRawStreamPipeline(size_t limit)
-        : Pipeline("jpdfium-bounded-raw", nullptr), limit_(limit) {}
-
-    void write(unsigned char const* data, size_t len) override {
-        if (overflow_) return;
-        if (len > limit_ - buffer_.size()) {
-            overflow_ = true;
-            buffer_.clear();
-            return;
-        }
-        buffer_.insert(buffer_.end(), data, data + len);
-    }
-
-    void finish() override {}
-
-    bool overflow() const noexcept {
-        return overflow_;
-    }
-    const std::vector<uint8_t>& data() const noexcept {
-        return buffer_;
-    }
-    std::vector<uint8_t>& mutableData() noexcept {
-        return buffer_;
-    }
-
-   private:
-    size_t limit_;
-    bool overflow_ = false;
-    std::vector<uint8_t> buffer_;
-};
 
 struct LibdeflateCompressorDeleter {
     void operator()(libdeflate_compressor* p) const noexcept {
@@ -983,7 +993,8 @@ bool recompressFlateWithLibdeflate(QPDF& pdf, const OptimizeOptions& options) {
     if (options.streamDataMode == uncompressMode || options.streamDataMode == preserveMode) {
         return false;
     }
-    const bool recompressFlate = (options.flags & JPDFIUM_QPDF_RECOMPRESS_FLATE) != 0;
+    const bool recompressFlate = (options.flags & JPDFIUM_QPDF_RECOMPRESS_FLATE) != 0 &&
+                                 options.decodeLevel != static_cast<int32_t>(qpdf_dl_none);
     const bool compressUncompressed =
         ((options.flags & JPDFIUM_QPDF_COMPRESS_STREAMS) != 0 ||
          options.streamDataMode == static_cast<int32_t>(qpdf_s_compress)) &&
@@ -1698,6 +1709,12 @@ QpdfResult extractPages(std::span<const uint8_t> input, const int32_t* pageIndic
         auto src = QPDF::create();
         src->processMemoryFile("extract-src", reinterpret_cast<const char*>(input.data()),
                                input.size());
+        const size_t totalPages = src->getAllPages().size();
+        for (int32_t i = 0; i < pageCount; ++i) {
+            if (pageIndices[i] < 0 || static_cast<size_t>(pageIndices[i]) >= totalPages) {
+                return {nullptr, "page index out of range"};
+            }
+        }
         assemblePages(*src,
                       {{src.get(), std::vector<int32_t>(pageIndices, pageIndices + pageCount)}});
 
@@ -3847,6 +3864,12 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
     try {
         auto dest = QPDF::create();
         jpdfium_qpdf_io::ProcessFileBuffered(*dest, in_path);
+        const size_t totalPages = dest->getAllPages().size();
+        for (int32_t i = 0; i < pageCount; ++i) {
+            if (pageIndices[i] < 0 || static_cast<size_t>(pageIndices[i]) >= totalPages) {
+                return -1;
+            }
+        }
         assemblePages(*dest,
                       {{dest.get(), std::vector<int32_t>(pageIndices, pageIndices + pageCount)}});
 

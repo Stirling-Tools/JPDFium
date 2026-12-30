@@ -828,12 +828,12 @@ static FILE* open_path_read(const std::string& path) {
 }
 
 static bool save_fpdf_to_file(FPDF_DOCUMENT doc, const std::string& path) {
-    FILE* file = open_temp_pdf(path);
+    std::unique_ptr<FILE, int (*)(FILE*)> file(open_temp_pdf(path), &std::fclose);
     if (!file) return false;
     int64_t written = 0;
     const int32_t rc =
-        jpdfium_io::SavePdfToOpenFileNoClose(doc, file, 0, written, FPDF_NO_INCREMENTAL);
-    const bool closed = std::fclose(file) == 0;
+        jpdfium_io::SavePdfToOpenFileNoClose(doc, file.get(), 0, written, FPDF_NO_INCREMENTAL);
+    const bool closed = std::fclose(file.release()) == 0;
     if (rc != JPDFIUM_OK || !closed) {
         std::error_code ec;
         std::filesystem::remove(jpdfium_staging::NativePath(path), ec);
