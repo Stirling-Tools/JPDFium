@@ -2,6 +2,8 @@ package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.QpdfLib;
 
@@ -92,12 +94,85 @@ public final class PdfMerger {
         if (docs == null || docs.length == 0) {
             return null;
         }
+        List<PdfDocument> active = new ArrayList<>(docs.length);
         List<byte[]> bytes = new ArrayList<>(docs.length);
+        boolean[] fastUsed = new boolean[docs.length];
+        boolean anyFast = false;
+        int expectedPages = 0;
         for (PdfDocument doc : docs) {
             if (doc != null) {
-                bytes.add(doc.saveBytes());
+                int idx = active.size();
+                active.add(doc);
+                expectedPages += doc.pageCount();
+                byte[] fast = tryCleanDocumentBytes(doc);
+                if (fast != null) {
+                    bytes.add(fast);
+                    fastUsed[idx] = true;
+                    anyFast = true;
+                } else {
+                    bytes.add(doc.saveBytes());
+                }
             }
         }
-        return mergeBytes(bytes);
+        if (active.isEmpty()) {
+            return null;
+        }
+        byte[] merged = mergeBytes(bytes);
+        if (anyFast && NativeRuntime.isFull()
+                && (merged == null || !hasExpectedPageCount(merged, expectedPages))) {
+            // A damaged source PDF can have pages that PDFium repaired on open
+            // but QPDF drops when reading the raw bytes; fall back to PDFium save.
+            for (int i = 0; i < active.size(); i++) {
+                if (fastUsed[i]) {
+                    bytes.set(i, active.get(i).saveBytes());
+                }
+            }
+            return mergeBytes(bytes);
+        }
+        return merged;
+    }
+
+    private static boolean hasExpectedPageCount(byte[] pdfBytes, int expectedPages) {
+        if (pdfBytes.length == 0) {
+            return false;
+        }
+        try (PdfDocument check = PdfDocument.open(pdfBytes)) {
+            return check.pageCount() == expectedPages;
+        } catch (JPDFiumException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static byte[] tryCleanDocumentBytes(PdfDocument doc) {
+        if (doc.contentGeneration() == 0 && isUnencrypted(doc)) {
+            byte[] retained = doc.sourceBytes();
+            if (retained != null) {
+                return retained;
+            }
+            Path sourcePath = doc.sourcePath();
+            if (sourcePath != null && Files.isRegularFile(sourcePath)) {
+                try {
+                    return Files.readAllBytes(sourcePath);
+                } catch (IOException ignored) {
+                    // Fall through to the PDFium save path below.
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isUnencrypted(PdfDocument doc) {
+        if (!NativeRuntime.isFull()) {
+            return true;
+        }
+        if (DocBindings.FPDF_GetSecurityHandlerRevision == null) {
+            return false;
+        }
+        try {
+            return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(doc.rawHandleForRead()) < 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        }
     }
 }

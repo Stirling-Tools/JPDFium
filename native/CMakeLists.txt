@@ -289,7 +289,8 @@ if(JPDFIUM_USE_PDFIUM)
         bridge/src/jpdfium_signature.cpp)
     target_include_directories(jpdfium
         PUBLIC  bridge/include
-        PRIVATE "${PDFIUM_INCLUDE_DIR}")
+        PRIVATE "${PDFIUM_INCLUDE_DIR}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/vendor/xxhash")
     # Warnings-as-errors: the redaction engine is a security boundary - every
     # warning is a potential UB/leak. -Wno-ignored-qualifiers stays (harmless
     # const-qualifier noise from the qpdf headers).

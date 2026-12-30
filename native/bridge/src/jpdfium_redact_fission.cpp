@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_hash.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 
@@ -149,21 +150,7 @@ static bool readImageData(FPDF_PAGEOBJECT image, std::vector<uint8_t>& out) {
 }
 
 static uint64_t hashImageData(const uint8_t* data, size_t size) {
-    // 64-bit FNV-1a over 8-byte chunks, then tail bytes.
-    uint64_t h = 14695981039346656037ULL;
-    constexpr uint64_t kPrime = 1099511628211ULL;
-    while (size >= 8) {
-        uint64_t chunk = 0;
-        std::memcpy(&chunk, data, sizeof(chunk));
-        h = (h ^ chunk) * kPrime;
-        data += 8;
-        size -= 8;
-    }
-    while (size > 0) {
-        h = (h ^ *data++) * kPrime;
-        --size;
-    }
-    return h;
+    return jpdfium_hash::hash64(data, size);
 }
 
 static ImageDataKey imageDataKey(FPDF_PAGEOBJECT image, std::vector<uint8_t>& scratch) {
