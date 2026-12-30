@@ -15,6 +15,7 @@ case "${2:-}" in
   filter)       TARGET_BIN=jpdfium_filter_fuzz ;;
   document_ops) TARGET_BIN=jpdfium_document_ops_fuzz ;;
   redact)       TARGET_BIN=jpdfium_redact_fuzz ;;
+  io_cache)     TARGET_BIN=jpdfium_io_cache_fuzz ;;
 esac
 
 build() {
@@ -42,7 +43,7 @@ build() {
   cmake --build native/build-fuzz --parallel \
     --target jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz \
     jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz \
-    jpdfium_document_ops_fuzz jpdfium_redact_fuzz
+    jpdfium_document_ops_fuzz jpdfium_redact_fuzz jpdfium_io_cache_fuzz
 }
 
 seed_corpus() {

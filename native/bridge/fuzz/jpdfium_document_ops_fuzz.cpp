@@ -293,18 +293,39 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             (void)jpdfium_qpdf_optimize_file(inputFile.path.c_str(), outputFile.path.c_str(),
                                              optimizeFlags, objectStreamMode, streamDataMode,
                                              decodeLevel);
-            (void)jpdfium_qpdf_optimize_ex_file(inputFile.path.c_str(), outputFile.path.c_str(),
-                                                optimizeFlags, compressionLevel, objectStreamMode,
-                                                streamDataMode, decodeLevel, jpegQuality);
+            (void)jpdfium_qpdf_optimize_ex_file(
+                inputFile.path.c_str(), outputFile.path.c_str(),
+                optimizeFlags | JPDFIUM_QPDF_RECOMPRESS_FLATE | JPDFIUM_QPDF_COMPRESS_STREAMS,
+                compressionLevel, objectStreamMode, streamDataMode, decodeLevel, jpegQuality);
             (void)jpdfium_qpdf_sanitize_file(inputFile.path.c_str(), outputFile.path.c_str(),
                                              flags);
-            const char* mergePaths[2] = {inputFile.path.c_str(), inputFile.path.c_str()};
-            (void)jpdfium_qpdf_merge_files(mergePaths, 2, outputFile.path.c_str());
+            const char* mergePaths[3] = {inputFile.path.c_str(), inputFile.path.c_str(),
+                                         inputFile.path.c_str()};
+            (void)jpdfium_qpdf_merge_files(mergePaths, 3, outputFile.path.c_str());
             (void)jpdfium_qpdf_extract_pages_file(inputFile.path.c_str(), indices, requested,
                                                   outputFile.path.c_str());
+            // Exercise multi-range extraction (both serial and parallel split paths).
+            TempFile rangeOut0;
+            TempFile rangeOut1;
+            if (makeTempPath(&rangeOut0) && makeTempPath(&rangeOut1)) {
+                const int32_t firsts[2] = {0, pageCount > 1 ? 1 : 0};
+                const int32_t lasts[2] = {0, pageCount > 1 ? pageCount - 1 : 0};
+                const char* rangePaths[2] = {rangeOut0.path.c_str(), rangeOut1.path.c_str()};
+                (void)jpdfium_qpdf_extract_ranges_files(inputFile.path.c_str(), firsts, lasts, 2,
+                                                        rangePaths);
+            }
         }
     }
 #endif
+
+    // Incremental save path on an unredacted document.
+    {
+        uint8_t* inc = nullptr;
+        int64_t incLen = 0;
+        if (jpdfium_doc_save_incremental(doc, &inc, &incLen) == JPDFIUM_OK) {
+            freeBuffer(inc);
+        }
+    }
 
     // Encryption/decryption and PDF/X preparation are document-level security
     // and conformance paths with separate qpdf/PDFium lifetimes.

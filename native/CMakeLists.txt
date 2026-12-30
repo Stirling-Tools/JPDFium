@@ -1291,6 +1291,14 @@ if(JPDFIUM_BUILD_FUZZERS)
             target_link_libraries(${feature_target} PRIVATE jpdfium_stub)
         endif()
     endforeach()
+
+    # Standalone differential fuzzer for PreadBlockCache, BufferedFdWriter, and
+    # WriteAndPublishFd (header-only, zero PDFium startup overhead).
+    add_executable(jpdfium_io_cache_fuzz bridge/fuzz/jpdfium_io_cache_fuzz.cpp)
+    target_include_directories(jpdfium_io_cache_fuzz PRIVATE bridge/include bridge/src)
+    target_compile_options(jpdfium_io_cache_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
+                           -fno-omit-frame-pointer -g)
+    target_link_options(jpdfium_io_cache_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
 endif()
 
 # Install target
