@@ -53,23 +53,27 @@ class ScopedFd {
 };
 
 // Direct pread() cache shared by PDFium's FPDF_FILEACCESS callback and QPDF's
-// InputSource adapter. Two tiers:
-//   Tier 1: lazy whole-file slurp for files <= 2 MiB while the process-wide
-//           live slurp budget (32 MiB) allows it; the fd is closed immediately
-//           and every read becomes one contiguous memcpy.
-//   Tier 2: lazy 4-set x 4-way set-associative cache of aligned 64 KiB slots
-//           (16 slots = 1 MiB max) for larger files or when the budget is full.
-// Slots are allocated strictly lazily and reads larger than one slot bypass the
-// cache. opening a tiny file never reserves a full slot and a large multi-file
-// merge stays small.
+// InputSource adapter. Adaptive two-tier design:
+//   Tier 1: lazy whole-file slurp on first read for files <= 2 MiB while the
+//           process-wide live slurp budget (64 MiB) allows it; the fd is closed
+//           immediately and every read becomes one contiguous memcpy.
+//   Tier 2: lazy 8-set x 4-way set-associative cache of aligned 64 KiB slots
+//           (32 slots = 2 MiB max) for larger files or when the budget is full.
+//           Open-only reads touch only 3-5 blocks (0.02x-0.05x read amp); once
+//           a full-document operation incurs >= 8 Tier-2 misses on a file
+//           <= 16 MiB (within the 64 MiB global budget), the cache promotes
+//           once to a contiguous whole-file buffer, frees its Tier-2 slots, and
+//           closes the fd so save/optimize/linearize avoid 2x-16x thrashing.
 class PreadBlockCache {
    public:
     static constexpr size_t kBlockSize = 64 * 1024;
-    static constexpr size_t kSetCount = 4;
+    static constexpr size_t kSetCount = 8;
     static constexpr size_t kWayCount = 4;
     static constexpr size_t kSlotCount = kSetCount * kWayCount;
     static constexpr size_t kWholeFileThreshold = 2 * 1024 * 1024;
-    static constexpr size_t kMaxGlobalSlurpBytes = 32 * 1024 * 1024;
+    static constexpr size_t kPromoteMaxBytes = 16 * 1024 * 1024;
+    static constexpr size_t kPromoteMissThreshold = 8;
+    static constexpr size_t kMaxGlobalSlurpBytes = 64 * 1024 * 1024;
     static constexpr uint64_t kNoBlock = ~uint64_t{0};
 
     // Function-local static so the budget is shared across translation units
@@ -180,7 +184,14 @@ class PreadBlockCache {
             const size_t offset = static_cast<size_t>(cur - aligned);
             int err = 0;
             const Slot* slot = acquireSlot(aligned, err);
-            if (!slot) return false;
+            if (!slot) {
+                if (whole_) {
+                    std::memcpy(out + copied, whole_.get() + static_cast<size_t>(cur),
+                                len - copied);
+                    return true;
+                }
+                return false;
+            }
             const size_t chunk = std::min(kBlockSize - offset, len - copied);
             if (slot->validBytes < offset + chunk) return false;
             std::memcpy(out + copied, slot->data.get() + offset, chunk);
@@ -235,6 +246,12 @@ class PreadBlockCache {
             const size_t offset = static_cast<size_t>(cur - aligned);
             const Slot* slot = acquireSlot(aligned, errOut);
             if (!slot) {
+                if (whole_) {
+                    const size_t rem = want - done;
+                    std::memcpy(out + done, whole_.get() + static_cast<size_t>(cur), rem);
+                    done += rem;
+                    break;
+                }
                 bytesRead = done;
                 return false;
             }
@@ -266,7 +283,15 @@ class PreadBlockCache {
         }
         const uint64_t aligned = pos & ~(static_cast<uint64_t>(kBlockSize) - 1);
         const Slot* slot = acquireSlot(aligned, errOut);
-        if (!slot) return false;
+        if (!slot) {
+            if (whole_) {
+                out.data = whole_.get();
+                out.len = wholeSize_;
+                out.start = 0;
+                return true;
+            }
+            return false;
+        }
         out.data = slot->data.get();
         out.len = slot->validBytes;
         out.start = slot->blockPos;
@@ -386,6 +411,39 @@ class PreadBlockCache {
         return true;
     }
 
+    // Promotes a Tier-2 cache (2 MiB < fileSize <= 16 MiB) to a contiguous
+    // buffer after kPromoteMissThreshold misses, releasing its Tier-2 slots and
+    // closing the descriptor so full-document save/optimize/linearize passes do
+    // not thrash the set-associative cache.
+    bool promoteToWholeFile() noexcept {
+        promoteAttempted_ = true;
+        if (fd_ < 0 || fileSize_ <= kWholeFileThreshold || fileSize_ > kPromoteMaxBytes) {
+            return false;
+        }
+        const size_t size = static_cast<size_t>(fileSize_);
+        if (!tryReserveSlurp(size)) return false;
+        std::unique_ptr<unsigned char[]> buf(new (std::nothrow) unsigned char[size]);
+        if (!buf) {
+            globalSlurpBytes().fetch_sub(size, std::memory_order_relaxed);
+            return false;
+        }
+        if (!readExactRaw(0, buf.get(), size)) {
+            globalSlurpBytes().fetch_sub(size, std::memory_order_relaxed);
+            return false;
+        }
+        for (Slot& slot : slots_) {
+            slot.data.reset();
+            slot.blockPos = kNoBlock;
+            slot.validBytes = 0;
+        }
+        whole_ = std::move(buf);
+        wholeSize_ = size;
+        wholeCap_ = size;
+        ::close(fd_);
+        fd_ = -1;
+        return true;
+    }
+
     Slot* acquireSlot(uint64_t aligned, int& errOut) noexcept {
         const size_t setIdx =
             static_cast<size_t>((aligned / kBlockSize) & static_cast<uint64_t>(kSetCount - 1));
@@ -401,6 +459,11 @@ class PreadBlockCache {
                 (victim->blockPos != kNoBlock && slot.lastUse < victim->lastUse)) {
                 victim = &slot;
             }
+        }
+        ++tier2Misses_;
+        if (!promoteAttempted_ && tier2Misses_ >= kPromoteMissThreshold &&
+            fileSize_ > kWholeFileThreshold && fileSize_ <= kPromoteMaxBytes) {
+            if (promoteToWholeFile()) return nullptr;
         }
         if (!victim) return nullptr;
         victim->blockPos = kNoBlock;
@@ -444,7 +507,9 @@ class PreadBlockCache {
     std::unique_ptr<unsigned char[]> whole_{};
     size_t wholeSize_ = 0;
     size_t wholeCap_ = 0;
+    size_t tier2Misses_ = 0;
     bool slurpAttempted_ = false;
+    bool promoteAttempted_ = false;
 };
 
 // Re-entrancy-safe thread-local 256 KiB write buffer used by BufferedFdWriter.

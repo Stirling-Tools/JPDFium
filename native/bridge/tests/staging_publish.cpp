@@ -249,9 +249,10 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
                "Tier 1 releases the global budget on destruction");
     }
 
-    // Tier 2: a > 2 MiB file never slurps, lazily allocates at most 16 slots
-    // (4 sets x 4 ways of 64 KiB) and handles reads across > 16 blocks plus
-    // the direct > 64 KiB bypass.
+    // Tier 2 + adaptive promotion: a > 2 MiB and <= 16 MiB file stays lazy for
+    // the first 7 distinct block misses (matching open-only reads), then on
+    // miss #8 promotes once to a contiguous whole-file buffer, frees Tier-2
+    // slots, closes the fd, and releases the global budget on destruction.
     {
         const size_t tier2Size = 5 * 512 * 1024;  // 2.5 MiB = 40 blocks
         std::vector<unsigned char> tier2(tier2Size);
@@ -272,43 +273,108 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
         const size_t budgetBefore = jpdfium_io::PreadBlockCache::globalSlurpBytes().load();
         {
             jpdfium_io::PreadBlockCache cache(tfd, tsize);
-            unsigned char first[777];
-            Expect(cache.readExact(17, first, sizeof(first)), "Tier 2 first read");
-            Expect(std::memcmp(first, tier2.data() + 17, sizeof(first)) == 0,
-                   "Tier 2 first read content");
-            Expect(cache.wholeData() == nullptr, "Tier 2 does not slurp a > 2 MiB file");
-            Expect(cache.allocatedSlotBytes() == block, "Tier 2 lazily allocates one block slot");
+            for (uint64_t b = 0; b < jpdfium_io::PreadBlockCache::kPromoteMissThreshold - 1; ++b) {
+                const uint64_t at = b * block + 17;
+                unsigned char chunk[777];
+                Expect(cache.readExact(at, chunk, sizeof(chunk)), "Tier 2 pre-promote read");
+                Expect(std::memcmp(chunk, tier2.data() + at, sizeof(chunk)) == 0,
+                       "Tier 2 pre-promote content");
+            }
+            Expect(cache.wholeData() == nullptr, "Tier 2 stays lazy before miss threshold");
+            Expect(cache.allocatedSlotBytes() ==
+                       (jpdfium_io::PreadBlockCache::kPromoteMissThreshold - 1) * block,
+                   "Tier 2 lazily allocates only touched slots before promotion");
+            Expect(::fcntl(tfd, F_GETFD) != -1, "Tier 2 keeps fd open before promotion");
+            Expect(jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore,
+                   "Tier 2 does not reserve global slurp budget before promotion");
+
+            // Reading across all 40 blocks crosses kPromoteMissThreshold (8) and
+            // promotes the cache to a contiguous whole-file buffer.
             for (uint64_t b = 0; b < tsize / block; ++b) {
                 const uint64_t at = b * block + 3;
                 const size_t want = std::min<size_t>(129, static_cast<size_t>(tsize - at));
                 unsigned char chunk[129];
-                Expect(cache.readExact(at, chunk, want), "Tier 2 block read");
-                Expect(std::memcmp(chunk, tier2.data() + at, want) == 0, "Tier 2 block content");
+                Expect(cache.readExact(at, chunk, want), "Tier 2 promoted block read");
+                Expect(std::memcmp(chunk, tier2.data() + at, want) == 0,
+                       "Tier 2 promoted block content");
             }
-            Expect(cache.allocatedSlotBytes() <= jpdfium_io::PreadBlockCache::kSlotCount * block,
-                   "Tier 2 cache is bounded by 16 slots");
-            Expect(cache.allocatedSlotBytes() < tsize,
-                   "Tier 2 uses far less memory than the whole file");
-            Expect(cache.wholeData() == nullptr, "Tier 2 still has no whole-file buffer");
-
-            std::vector<unsigned char> direct(2 * block + 123);
-            const uint64_t dpos = 3 * block + 55;
-            Expect(cache.readExact(dpos, direct.data(), direct.size()),
-                   "Tier 2 direct > 64 KiB bypass read");
-            Expect(std::memcmp(direct.data(), tier2.data() + dpos, direct.size()) == 0,
-                   "Tier 2 direct bypass content");
+            Expect(cache.wholeData() != nullptr, "Tier 2 promoted after miss threshold");
+            Expect(::fcntl(tfd, F_GETFD) == -1 && errno == EBADF,
+                   "Tier 2 promotion closes the fd immediately");
+            Expect(cache.allocatedSlotBytes() == tier2Size,
+                   "Tier 2 promotion frees slot buffers and accounts only whole-file bytes");
+            Expect(
+                jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore + tier2Size,
+                "Tier 2 promotion reserves global slurp budget");
 
             size_t got = 0;
             int err = 0;
             unsigned char tail[70000];
             const uint64_t ppos = tsize - 100;
             Expect(cache.readPartial(ppos, tail, sizeof(tail), got, err),
-                   "Tier 2 readPartial clamps at EOF");
+                   "Tier 2 promoted readPartial clamps at EOF");
             Expect(got == 100 && err == 0 && std::memcmp(tail, tier2.data() + ppos, 100) == 0,
-                   "Tier 2 readPartial clamped content");
-            Expect(jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore,
-                   "Tier 2 does not reserve the global slurp budget");
+                   "Tier 2 promoted readPartial content");
+
+            jpdfium_io::PreadBlockCache::BlockSpan span;
+            Expect(cache.acquireBlock(12 * block + 7, span, err), "Tier 2 promoted acquireBlock");
+            Expect(span.start == 0 && span.len == tier2Size && span.data == cache.wholeData(),
+                   "Tier 2 promoted acquireBlock returns the full contiguous span");
         }
+        Expect(jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore,
+               "Tier 2 promotion releases global slurp budget on destruction");
+
+        // When the global slurp budget cannot fit promotion, Tier 2 stays
+        // strictly bounded by kSlotCount (32 slots = 2 MiB) and serves all
+        // reads including the direct > 64 KiB bypass and readPartial EOF clamp.
+        const size_t reserved = jpdfium_io::PreadBlockCache::kMaxGlobalSlurpBytes - 1024;
+        jpdfium_io::PreadBlockCache::globalSlurpBytes().fetch_add(reserved);
+        int bfd = -1;
+        uint64_t bsize = 0;
+        Expect(jpdfium_io::PreadBlockCache::OpenRegularFile(tier2Path.c_str(), bfd, bsize),
+               "Tier 2 fallback opens 2.5 MiB file");
+        {
+            jpdfium_io::PreadBlockCache cache(bfd, bsize);
+            for (uint64_t b = 0; b < bsize / block; ++b) {
+                const uint64_t at = b * block + 5;
+                const size_t want = std::min<size_t>(129, static_cast<size_t>(bsize - at));
+                unsigned char chunk[129];
+                Expect(cache.readExact(at, chunk, want), "Tier 2 fallback block read");
+                Expect(std::memcmp(chunk, tier2.data() + at, want) == 0,
+                       "Tier 2 fallback block content");
+            }
+            Expect(cache.wholeData() == nullptr,
+                   "Tier 2 fallback does not promote when global budget is full");
+            Expect(cache.allocatedSlotBytes() <= jpdfium_io::PreadBlockCache::kSlotCount * block,
+                   "Tier 2 fallback cache is bounded by 32 slots");
+            Expect(cache.allocatedSlotBytes() < bsize,
+                   "Tier 2 fallback uses less memory than the whole file");
+
+            std::vector<unsigned char> direct(2 * block + 123);
+            const uint64_t dpos = 3 * block + 55;
+            Expect(cache.readExact(dpos, direct.data(), direct.size()),
+                   "Tier 2 fallback direct > 64 KiB bypass read");
+            Expect(std::memcmp(direct.data(), tier2.data() + dpos, direct.size()) == 0,
+                   "Tier 2 fallback direct bypass content");
+
+            size_t got = 0;
+            int err = 0;
+            unsigned char tail[70000];
+            const uint64_t ppos = bsize - 100;
+            Expect(cache.readPartial(ppos, tail, sizeof(tail), got, err),
+                   "Tier 2 fallback readPartial clamps at EOF");
+            Expect(got == 100 && err == 0 && std::memcmp(tail, tier2.data() + ppos, 100) == 0,
+                   "Tier 2 fallback readPartial clamped content");
+
+            jpdfium_io::PreadBlockCache::BlockSpan span;
+            Expect(cache.acquireBlock(20 * block + 19, span, err), "Tier 2 fallback acquireBlock");
+            Expect(span.start == 20 * block && span.len == block &&
+                       std::memcmp(span.data, tier2.data() + 20 * block, block) == 0,
+                   "Tier 2 fallback acquireBlock returns aligned 64 KiB block");
+        }
+        jpdfium_io::PreadBlockCache::globalSlurpBytes().fetch_sub(reserved);
+        Expect(jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore,
+               "Tier 2 fallback leaves global slurp budget untouched");
     }
 
     // A readerless FIFO must be rejected immediately, not block in open().
