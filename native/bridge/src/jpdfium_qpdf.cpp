@@ -577,8 +577,8 @@ int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path,
         // extract are round-trip operations, and silently dropping the
         // source encryption would change the document's protection. QDF mode
         // opts out explicitly because readable output cannot stay encrypted.
-        // Linearized writes keep QPDF's own output file (two-pass writer);
-        // every other write coalesces tokens through the buffered pipeline.
+        // Both linearized and non-linearized writes coalesce tokens through the
+        // buffered output pipeline (direct fd on POSIX, FILE* on Windows).
         const bool linearized = (options.flags & JPDFIUM_QPDF_LINEARIZE) != 0;
         std::string error;
         const bool written = jpdfium_qpdf_io::WriteQpdfToPath(

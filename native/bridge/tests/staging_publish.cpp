@@ -131,8 +131,8 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
                "PreadBlockCache acquireBlock span fields");
     }
 
-    // Multi-block (> 5 * 64 KiB) reads: exercise LRU eviction, reads crossing
-    // block boundaries and the direct > 64 KiB bypass.
+    // Sub-2 MiB file: Tier 1 slurps the whole file as one contiguous buffer,
+    // still exercising cross-boundary and direct > 64 KiB reads.
     const size_t block = jpdfium_io::PreadBlockCache::kBlockSize;
     const size_t bigSize = 6 * block + 12345;
     std::vector<unsigned char> big(bigSize);
@@ -182,8 +182,133 @@ void PreadCacheChecks(const std::filesystem::path& dir) {
                "PreadBlockCache readPartial clamped content");
         Expect(cache.readPartial(bsize, partial, sizeof(partial), got, err) && got == 0,
                "PreadBlockCache readPartial at EOF returns zero");
-        Expect(cache.allocatedSlotBytes() <= 4 * block,
-               "PreadBlockCache slot budget is bounded by four blocks");
+        Expect(cache.wholeData() != nullptr && cache.allocatedSlotBytes() == bigSize,
+               "PreadBlockCache slurps a sub-2MiB file as one contiguous buffer");
+    }
+
+    // Tier 1: a 100 KiB file is slurped lazily on first read, the fd is closed
+    // immediately, reads are byte-exact from the contiguous buffer, and the
+    // global budget returns to its prior value on destruction.
+    {
+        const size_t warmSize = 100 * 1024;
+        std::vector<unsigned char> warm(warmSize);
+        for (size_t i = 0; i < warmSize; ++i) {
+            warm[i] = static_cast<unsigned char>((i * 29 + (i >> 7) * 13 + 5) & 0xff);
+        }
+        const auto warmPath = sub / "warm.bin";
+        {
+            std::ofstream out(warmPath, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(warm.data()),
+                      static_cast<std::streamsize>(warm.size()));
+        }
+        int wfd = -1;
+        uint64_t wsize = 0;
+        Expect(jpdfium_io::PreadBlockCache::OpenRegularFile(warmPath.c_str(), wfd, wsize),
+               "Tier 1 opens 100 KiB file");
+        Expect(wsize == warmSize, "Tier 1 file size");
+        const size_t budgetBefore = jpdfium_io::PreadBlockCache::globalSlurpBytes().load();
+        {
+            jpdfium_io::PreadBlockCache cache(wfd, wsize);
+            Expect(cache.wholeData() == nullptr, "Tier 1 is lazy before the first read");
+            unsigned char first[64];
+            Expect(cache.readExact(1234, first, sizeof(first)), "Tier 1 first read");
+            Expect(std::memcmp(first, warm.data() + 1234, sizeof(first)) == 0,
+                   "Tier 1 first read content");
+            Expect(cache.wholeData() != nullptr, "Tier 1 slurped whole file on first read");
+            Expect(cache.allocatedSlotBytes() == warmSize,
+                   "Tier 1 allocated bytes equal the file size");
+            Expect(
+                jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore + warmSize,
+                "Tier 1 reserves the global slurp budget");
+            Expect(::fcntl(wfd, F_GETFD) == -1 && errno == EBADF,
+                   "Tier 1 closes the fd immediately after slurping");
+
+            const size_t offsets[] = {0, 7, block - 10, warmSize / 2, warmSize - 100};
+            for (size_t off : offsets) {
+                const size_t want = std::min<size_t>(200, warmSize - off);
+                unsigned char buf[200];
+                Expect(cache.readExact(off, buf, want), "Tier 1 readExact across offsets");
+                Expect(std::memcmp(buf, warm.data() + off, want) == 0,
+                       "Tier 1 readExact content across offsets");
+            }
+            size_t got = 0;
+            int err = 0;
+            unsigned char partial[512];
+            Expect(cache.readPartial(warmSize - 100, partial, sizeof(partial), got, err),
+                   "Tier 1 readPartial clamps at EOF");
+            Expect(got == 100 && err == 0 &&
+                       std::memcmp(partial, warm.data() + warmSize - 100, 100) == 0,
+                   "Tier 1 readPartial content");
+
+            jpdfium_io::PreadBlockCache::BlockSpan span;
+            Expect(cache.acquireBlock(65000, span, err), "Tier 1 acquireBlock");
+            Expect(span.start == 0 && span.len == warmSize && span.data == cache.wholeData(),
+                   "Tier 1 acquireBlock returns the entire file as one span");
+        }
+        Expect(jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore,
+               "Tier 1 releases the global budget on destruction");
+    }
+
+    // Tier 2: a > 2 MiB file never slurps, lazily allocates at most 16 slots
+    // (4 sets x 4 ways of 64 KiB) and handles reads across > 16 blocks plus
+    // the direct > 64 KiB bypass.
+    {
+        const size_t tier2Size = 5 * 512 * 1024;  // 2.5 MiB = 40 blocks
+        std::vector<unsigned char> tier2(tier2Size);
+        for (size_t i = 0; i < tier2Size; ++i) {
+            tier2[i] = static_cast<unsigned char>((i * 67 + (i >> 9) * 31 + 11) & 0xff);
+        }
+        const auto tier2Path = sub / "tier2.bin";
+        {
+            std::ofstream out(tier2Path, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(tier2.data()),
+                      static_cast<std::streamsize>(tier2.size()));
+        }
+        int tfd = -1;
+        uint64_t tsize = 0;
+        Expect(jpdfium_io::PreadBlockCache::OpenRegularFile(tier2Path.c_str(), tfd, tsize),
+               "Tier 2 opens 2.5 MiB file");
+        Expect(tsize == tier2Size, "Tier 2 file size");
+        const size_t budgetBefore = jpdfium_io::PreadBlockCache::globalSlurpBytes().load();
+        {
+            jpdfium_io::PreadBlockCache cache(tfd, tsize);
+            unsigned char first[777];
+            Expect(cache.readExact(17, first, sizeof(first)), "Tier 2 first read");
+            Expect(std::memcmp(first, tier2.data() + 17, sizeof(first)) == 0,
+                   "Tier 2 first read content");
+            Expect(cache.wholeData() == nullptr, "Tier 2 does not slurp a > 2 MiB file");
+            Expect(cache.allocatedSlotBytes() == block, "Tier 2 lazily allocates one block slot");
+            for (uint64_t b = 0; b < tsize / block; ++b) {
+                const uint64_t at = b * block + 3;
+                const size_t want = std::min<size_t>(129, static_cast<size_t>(tsize - at));
+                unsigned char chunk[129];
+                Expect(cache.readExact(at, chunk, want), "Tier 2 block read");
+                Expect(std::memcmp(chunk, tier2.data() + at, want) == 0, "Tier 2 block content");
+            }
+            Expect(cache.allocatedSlotBytes() <= jpdfium_io::PreadBlockCache::kSlotCount * block,
+                   "Tier 2 cache is bounded by 16 slots");
+            Expect(cache.allocatedSlotBytes() < tsize,
+                   "Tier 2 uses far less memory than the whole file");
+            Expect(cache.wholeData() == nullptr, "Tier 2 still has no whole-file buffer");
+
+            std::vector<unsigned char> direct(2 * block + 123);
+            const uint64_t dpos = 3 * block + 55;
+            Expect(cache.readExact(dpos, direct.data(), direct.size()),
+                   "Tier 2 direct > 64 KiB bypass read");
+            Expect(std::memcmp(direct.data(), tier2.data() + dpos, direct.size()) == 0,
+                   "Tier 2 direct bypass content");
+
+            size_t got = 0;
+            int err = 0;
+            unsigned char tail[70000];
+            const uint64_t ppos = tsize - 100;
+            Expect(cache.readPartial(ppos, tail, sizeof(tail), got, err),
+                   "Tier 2 readPartial clamps at EOF");
+            Expect(got == 100 && err == 0 && std::memcmp(tail, tier2.data() + ppos, 100) == 0,
+                   "Tier 2 readPartial clamped content");
+            Expect(jpdfium_io::PreadBlockCache::globalSlurpBytes().load() == budgetBefore,
+                   "Tier 2 does not reserve the global slurp budget");
+        }
     }
 
     // A readerless FIFO must be rejected immediately, not block in open().
@@ -309,6 +434,217 @@ void DirectStagingChecks(const std::filesystem::path& dir) {
     }
 }
 
+void BufferedFdWriterChecks(const std::filesystem::path& dir) {
+    const auto sub = dir / "fd-writer";
+    std::filesystem::create_directories(sub);
+
+    // Small writes buffer without touching the fd; flush writes them.
+    {
+        const auto path = sub / "small.bin";
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        Expect(fd >= 0, "BufferedFdWriter create small fixture");
+        if (fd >= 0) {
+            jpdfium_io::BufferedFdWriter writer(fd);
+            const std::string text = "hello buffered fd";
+            Expect(writer.write(text.data(), 6), "BufferedFdWriter write part 1");
+            Expect(writer.write(text.data() + 6, text.size() - 6), "BufferedFdWriter write part 2");
+            struct stat st;
+            std::memset(&st, 0, sizeof(st));
+            Expect(::fstat(fd, &st) == 0 && st.st_size == 0,
+                   "BufferedFdWriter small writes stay buffered before flush");
+            Expect(writer.flush(), "BufferedFdWriter flush");
+            Expect(::fstat(fd, &st) == 0 && st.st_size == static_cast<off_t>(text.size()),
+                   "BufferedFdWriter flush writes buffered bytes");
+            Expect(writer.bytesWritten() == text.size(), "BufferedFdWriter byte count");
+            Expect(!writer.failed() && writer.writeErrno() == 0, "BufferedFdWriter success state");
+            ::close(fd);
+            Expect(Read(path) == text, "BufferedFdWriter small content");
+        }
+    }
+
+    // maxBytes budget enforcement (subtraction form).
+    {
+        const auto path = sub / "budget.bin";
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        Expect(fd >= 0, "BufferedFdWriter create budget fixture");
+        if (fd >= 0) {
+            jpdfium_io::BufferedFdWriter writer(fd, 8);
+            Expect(writer.write("12345678", 8), "BufferedFdWriter fits exact budget");
+            Expect(!writer.write("9", 1), "BufferedFdWriter rejects over-budget write");
+            Expect(writer.budgetExceeded() && writer.failed(),
+                   "BufferedFdWriter records budget failure");
+            Expect(writer.bytesWritten() == 8,
+                   "BufferedFdWriter preserves accepted count on budget failure");
+            ::close(fd);
+        }
+    }
+
+    // A write >= 256 KiB bypasses the buffer and is visible before flush.
+    {
+        const size_t cap = jpdfium_io::BufferedFdWriter::kWriteBufBytes;
+        const size_t largeSize = cap + 12345;
+        std::vector<unsigned char> large(largeSize);
+        for (size_t i = 0; i < largeSize; ++i) {
+            large[i] = static_cast<unsigned char>((i * 53 + (i >> 10) * 7 + 19) & 0xff);
+        }
+        const auto path = sub / "large.bin";
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        Expect(fd >= 0, "BufferedFdWriter create large fixture");
+        if (fd >= 0) {
+            jpdfium_io::BufferedFdWriter writer(fd);
+            // Leave a pending small write so the large write must flush it
+            // before bypassing the buffer.
+            Expect(writer.write("head", 4), "BufferedFdWriter pending small write");
+            Expect(writer.write(large.data(), large.size()), "BufferedFdWriter large direct write");
+            struct stat st;
+            std::memset(&st, 0, sizeof(st));
+            Expect(::fstat(fd, &st) == 0 && st.st_size == static_cast<off_t>(4 + largeSize),
+                   "BufferedFdWriter >=256 KiB write bypasses the buffer");
+            Expect(writer.flush(), "BufferedFdWriter post-large flush");
+            Expect(writer.bytesWritten() == 4 + largeSize, "BufferedFdWriter large byte count");
+            ::close(fd);
+            const std::string content = Read(path);
+            Expect(content.size() == 4 + largeSize, "BufferedFdWriter large file size");
+            Expect(content.compare(0, 4, "head") == 0 &&
+                       std::memcmp(content.data() + 4, large.data(), large.size()) == 0,
+                   "BufferedFdWriter large content");
+        }
+    }
+}
+
+void FdStagingChecks(const std::filesystem::path& dir) {
+    // Direct private staging writes in place and preserves the exact inode.
+    {
+        const auto sub = dir / "fd-direct";
+        std::filesystem::create_directories(sub);
+        const auto dest = MakeEmptyPrivateFile(sub / ".jpdfium-save-fd-direct.pdf");
+        struct stat before;
+        std::memset(&before, 0, sizeof(before));
+        Expect(::stat(dest.c_str(), &before) == 0, "fd direct staging stat before");
+        std::string error;
+        const bool ok = jpdfium_staging::WriteAndPublishFd(
+            dest.c_str(),
+            [](int fd, const char*) {
+                jpdfium_io::BufferedFdWriter writer(fd);
+                const char text[] = "direct-fd";
+                if (!writer.write(text, sizeof(text) - 1) || !writer.flush()) {
+                    throw std::runtime_error("fd write failed");
+                }
+            },
+            &error);
+        Expect(ok, "fd direct private staging publish succeeds");
+        Expect(Read(dest) == "direct-fd", "fd direct private staging content");
+        struct stat after;
+        std::memset(&after, 0, sizeof(after));
+        Expect(::stat(dest.c_str(), &after) == 0, "fd direct staging stat after");
+        Expect(after.st_ino == before.st_ino && after.st_dev == before.st_dev,
+               "fd direct private staging preserves the exact inode");
+        Expect(OnlyEntry(sub, dest), "fd direct private staging leaves no sibling temp file");
+    }
+
+    // An exception rolls the exact inode back to zero bytes.
+    {
+        const auto sub = dir / "fd-direct-fail";
+        std::filesystem::create_directories(sub);
+        const auto dest = MakeEmptyPrivateFile(sub / ".jpdfium-save-fd-fail.pdf");
+        struct stat before;
+        std::memset(&before, 0, sizeof(before));
+        Expect(::stat(dest.c_str(), &before) == 0, "fd direct failure stat before");
+        std::string error;
+        bool threw = false;
+        try {
+            (void)jpdfium_staging::WriteAndPublishFd(
+                dest.c_str(),
+                [](int fd, const char*) {
+                    const char partial[] = "partial-fd";
+                    const ssize_t n = ::write(fd, partial, sizeof(partial) - 1);
+                    (void)n;
+                    throw std::runtime_error("simulated fd failure");
+                },
+                &error);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        Expect(threw, "fd direct staging exception propagates");
+        struct stat after;
+        std::memset(&after, 0, sizeof(after));
+        Expect(::stat(dest.c_str(), &after) == 0, "fd direct failure stat after");
+        Expect(after.st_ino == before.st_ino && after.st_dev == before.st_dev,
+               "fd direct failure preserves the exact inode");
+        Expect(after.st_size == 0 && Read(dest).empty(),
+               "fd direct failure rolls the exact inode back to zero bytes");
+
+        // Empty output is rejected and keeps the inode at zero bytes.
+        const bool ok =
+            jpdfium_staging::WriteAndPublishFd(dest.c_str(), [](int, const char*) {}, &error);
+        Expect(!ok, "empty fd direct staging write is rejected");
+        struct stat emptyAfter;
+        std::memset(&emptyAfter, 0, sizeof(emptyAfter));
+        Expect(::stat(dest.c_str(), &emptyAfter) == 0, "fd empty direct staging stat");
+        Expect(emptyAfter.st_ino == before.st_ino && emptyAfter.st_dev == before.st_dev &&
+                   emptyAfter.st_size == 0,
+               "fd empty direct staging keeps the inode at zero bytes");
+    }
+
+    // An ordinary empty filename is replaced atomically via sibling staging.
+    {
+        const auto sub = dir / "fd-ordinary";
+        std::filesystem::create_directories(sub);
+        const auto dest = MakeEmptyPrivateFile(sub / "ordinary-fd.pdf");
+        struct stat before;
+        std::memset(&before, 0, sizeof(before));
+        Expect(::stat(dest.c_str(), &before) == 0, "fd ordinary stat before");
+        const auto shared = std::filesystem::perms::owner_read |
+                            std::filesystem::perms::owner_write |
+                            std::filesystem::perms::group_read;
+        std::filesystem::permissions(dest, shared);
+        std::string error;
+        const bool ok = jpdfium_staging::WriteAndPublishFd(
+            dest.c_str(),
+            [](int fd, const char*) {
+                const char text[] = "ordinary-fd-content";
+                if (::write(fd, text, sizeof(text) - 1) != static_cast<ssize_t>(sizeof(text) - 1)) {
+                    throw std::runtime_error("fd ordinary write failed");
+                }
+            },
+            &error);
+        Expect(ok, "fd ordinary file publish succeeds");
+        Expect(Read(dest) == "ordinary-fd-content", "fd ordinary file content");
+        struct stat after;
+        std::memset(&after, 0, sizeof(after));
+        Expect(::stat(dest.c_str(), &after) == 0, "fd ordinary stat after");
+        Expect(after.st_ino != before.st_ino || after.st_dev != before.st_dev,
+               "fd ordinary filename is replaced through sibling staging");
+        Expect(
+            (std::filesystem::status(dest).permissions() & std::filesystem::perms::all) == shared,
+            "fd sibling publish preserves destination mode");
+        Expect(OnlyEntry(sub, dest), "fd ordinary sibling staging leaves no temp file");
+    }
+
+    // A readerless staging-prefixed FIFO must not block and is replaced.
+    {
+        const auto sub = dir / "fd-fifo";
+        std::filesystem::create_directories(sub);
+        const auto dest = sub / ".jpdfium-save-fd-fifo.pdf";
+        Expect(::mkfifo(dest.c_str(), 0600) == 0, "fd staging FIFO fixture");
+        std::string error;
+        const bool ok = jpdfium_staging::WriteAndPublishFd(
+            dest.c_str(),
+            [](int fd, const char*) {
+                const char text[] = "fifo-fd-replaced";
+                if (::write(fd, text, sizeof(text) - 1) != static_cast<ssize_t>(sizeof(text) - 1)) {
+                    throw std::runtime_error("fd fifo write failed");
+                }
+            },
+            &error);
+        Expect(ok, "fd staging-prefixed FIFO publish succeeds without blocking");
+        Expect(std::filesystem::is_regular_file(dest),
+               "fd staging-prefixed FIFO is replaced with a regular file");
+        Expect(Read(dest) == "fifo-fd-replaced", "fd replaced FIFO content");
+        Expect(OnlyEntry(sub, dest), "fd FIFO replacement leaves no temp file");
+    }
+}
+
 void PosixChecks(const std::filesystem::path& dir) {
     const auto nothing = [](const std::filesystem::path&) {};
     const std::filesystem::path dest = dir / "out.pdf";
@@ -370,6 +706,8 @@ int Run() {
     PosixChecks(dir);
     PreadCacheChecks(dir);
     DirectStagingChecks(dir);
+    BufferedFdWriterChecks(dir);
+    FdStagingChecks(dir);
 #endif
     std::filesystem::remove_all(dir);
     if (failures == 0) std::printf("staging_publish: ok\n");

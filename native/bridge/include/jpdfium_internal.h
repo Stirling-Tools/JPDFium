@@ -243,6 +243,39 @@ inline int32_t SavePdfToOpenFile(FPDF_DOCUMENT doc, FILE* f, int64_t maxBytes,
     return JPDFIUM_OK;
 }
 
+#if !defined(_WIN32)
+// Streams PDFium's serialization directly into a POSIX fd through the shared
+// lock-free BufferedFdWriter. The caller owns |fd|; on success the buffered
+// bytes have been flushed. Returns JPDFIUM_OK, JPDFIUM_ERR_TOO_LARGE when the
+// byte budget is exceeded, or JPDFIUM_ERR_IO on any write/save failure.
+inline int32_t SavePdfToFd(FPDF_DOCUMENT doc, int fd, int64_t maxBytes, int64_t& bytesWritten,
+                           FPDF_DWORD flags = FPDF_NO_INCREMENTAL) {
+    if (fd < 0) return JPDFIUM_ERR_IO;
+    struct FdWriteContext : FPDF_FILEWRITE {
+        jpdfium_io::BufferedFdWriter* writer = nullptr;
+        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
+            auto* ctx = static_cast<FdWriteContext*>(self);
+            if (!ctx || !ctx->writer) return 0;
+            if (size == 0) return 1;
+            return ctx->writer->write(data, static_cast<size_t>(size)) ? 1 : 0;
+        }
+    } ctx;
+    ctx.version = 1;
+    ctx.WriteBlock = FdWriteContext::Write;
+    jpdfium_io::BufferedFdWriter writer(fd, maxBytes > 0 ? static_cast<uint64_t>(maxBytes) : 0);
+    ctx.writer = &writer;
+    const int pdfiumOk = FPDF_SaveAsCopy(doc, &ctx, flags);
+    const bool flushed = writer.flush();
+    ctx.writer = nullptr;
+    if (writer.budgetExceeded()) return JPDFIUM_ERR_TOO_LARGE;
+    if (!pdfiumOk || !flushed || writer.failed() || writer.bytesWritten() == 0) {
+        return JPDFIUM_ERR_IO;
+    }
+    bytesWritten = static_cast<int64_t>(writer.bytesWritten());
+    return JPDFIUM_OK;
+}
+#endif
+
 }  // namespace jpdfium_io
 
 struct RedactionCoverTag {

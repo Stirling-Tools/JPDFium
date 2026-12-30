@@ -381,37 +381,38 @@ static void test_writer_rejects_bad_inputs(const std::vector<uint8_t>& pdf) {
 }
 
 #if !defined(_WIN32) && !defined(JPDFIUM_STUB_BUILD)
-// A descriptor table with no room for the dup() guard must still save: the
-// direct private-staging fast path closes its unused stream and falls back to
-// sibling staging before serializing. The published file is a different inode
-// because the fallback creates and renames a sibling.
+// Direct FD staging no longer needs a dup() guard: with a single spare
+// descriptor it writes straight into the private staging inode (same inode).
+// A budget-exceeded failure under the same 1-spare-fd pressure must roll that
+// exact inode back to zero bytes, release its descriptor, and leave the next
+// save able to succeed again.
 static void test_direct_staging_dup_failure_falls_back(const std::vector<uint8_t>& pdf) {
     if (pdf.empty()) {
-        CHECK(false, "dup_fallback: no fixture");
+        CHECK(false, "fd_pressure: no fixture");
         return;
     }
     int64_t doc = 0;
     if (jpdfium_doc_open_bytes(pdf.data(), static_cast<int64_t>(pdf.size()), &doc) != JPDFIUM_OK) {
-        CHECK(false, "dup_fallback: doc_open_bytes failed");
+        CHECK(false, "fd_pressure: doc_open_bytes failed");
         return;
     }
-    const std::string path = scratch_path("jpdfium-save-dup-pressure.pdf");
+    const std::string path = scratch_path("jpdfium-save-fd-pressure.pdf");
     std::remove(path.c_str());
     FILE* seed = create_private_file(path.c_str());
     if (!seed) {
-        CHECK(false, "dup_fallback: cannot create private staging file");
+        CHECK(false, "fd_pressure: cannot create private staging file");
         jpdfium_doc_close(doc);
         return;
     }
     std::fclose(seed);
     struct stat before;
     std::memset(&before, 0, sizeof(before));
-    CHECK(::stat(path.c_str(), &before) == 0, "dup_fallback: seed staging stat succeeds");
+    CHECK(::stat(path.c_str(), &before) == 0, "fd_pressure: seed staging stat succeeds");
 
     struct rlimit old_limit;
     std::memset(&old_limit, 0, sizeof(old_limit));
     if (::getrlimit(RLIMIT_NOFILE, &old_limit) != 0) {
-        CHECK(false, "dup_fallback: getrlimit failed");
+        CHECK(false, "fd_pressure: getrlimit failed");
         std::remove(path.c_str());
         jpdfium_doc_close(doc);
         return;
@@ -419,31 +420,54 @@ static void test_direct_staging_dup_failure_falls_back(const std::vector<uint8_t
     struct rlimit limited = old_limit;
     if (limited.rlim_cur > 256) limited.rlim_cur = 256;
     const bool limit_set = ::setrlimit(RLIMIT_NOFILE, &limited) == 0;
-    CHECK(limit_set, "dup_fallback: lowered RLIMIT_NOFILE");
+    CHECK(limit_set, "fd_pressure: lowered RLIMIT_NOFILE");
 
     std::vector<int> fillers;
     if (limit_set) {
         int fd = -1;
         while ((fd = ::open("/dev/null", O_RDONLY)) >= 0) fillers.push_back(fd);
-        CHECK(errno == EMFILE, "dup_fallback: descriptor table filled to EMFILE");
+        CHECK(errno == EMFILE, "fd_pressure: descriptor table filled to EMFILE");
         if (!fillers.empty()) {
             ::close(fillers.back());
             fillers.pop_back();
         }
     }
 
+    // Exactly one spare descriptor: direct FD staging succeeds on the same inode.
     int64_t written = 0;
-    const int32_t rc = jpdfium_doc_save_to_file(doc, path.c_str(), 0, &written);
-    for (int fd : fillers) ::close(fd);
-    ::setrlimit(RLIMIT_NOFILE, &old_limit);
-
-    CHECK(rc == JPDFIUM_OK, "dup_fallback: save succeeds through sibling staging");
-    CHECK(written > 0, "dup_fallback: fallback reports bytes written");
+    int32_t rc = jpdfium_doc_save_to_file(doc, path.c_str(), 0, &written);
+    CHECK(rc == JPDFIUM_OK, "fd_pressure: direct save succeeds with one spare fd");
+    CHECK(written > 0, "fd_pressure: direct save reports bytes written");
     struct stat after;
     std::memset(&after, 0, sizeof(after));
-    CHECK(::stat(path.c_str(), &after) == 0, "dup_fallback: published file exists");
-    CHECK(after.st_ino != before.st_ino || after.st_dev != before.st_dev,
-          "dup_fallback: published file came from sibling publish, not direct write");
+    CHECK(::stat(path.c_str(), &after) == 0, "fd_pressure: saved staging file exists");
+    CHECK(after.st_ino == before.st_ino && after.st_dev == before.st_dev,
+          "fd_pressure: one-spare-fd save wrote the direct staging inode");
+
+    // Reset the staging file to empty without needing an fd, then force a
+    // budget failure under the same 1-spare-fd pressure.
+    CHECK(::truncate(path.c_str(), 0) == 0, "fd_pressure: reset staging file to empty");
+    written = -1;
+    rc = jpdfium_doc_save_to_file(doc, path.c_str(), 4, &written);
+    CHECK(rc == JPDFIUM_ERR_TOO_LARGE,
+          "fd_pressure: budget-exceeded direct save reports TOO_LARGE");
+    CHECK(written == 0, "fd_pressure: budget-exceeded save reports zero bytes");
+    struct stat failed;
+    std::memset(&failed, 0, sizeof(failed));
+    CHECK(::stat(path.c_str(), &failed) == 0, "fd_pressure: failed staging file exists");
+    CHECK(failed.st_ino == before.st_ino && failed.st_dev == before.st_dev,
+          "fd_pressure: budget failure kept the exact staging inode");
+    CHECK(failed.st_size == 0, "fd_pressure: budget failure truncated the inode to zero");
+
+    // If the failure leaked its descriptor, this direct save cannot even open
+    // the staging file with only one spare descriptor left.
+    written = 0;
+    rc = jpdfium_doc_save_to_file(doc, path.c_str(), 0, &written);
+    CHECK(rc == JPDFIUM_OK, "fd_pressure: save succeeds again (failed save leaked no fd)");
+    CHECK(written > 0, "fd_pressure: retry reports bytes written");
+
+    for (int fd : fillers) ::close(fd);
+    ::setrlimit(RLIMIT_NOFILE, &old_limit);
     std::remove(path.c_str());
     jpdfium_doc_close(doc);
 }

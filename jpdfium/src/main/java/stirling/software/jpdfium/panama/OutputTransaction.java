@@ -11,7 +11,11 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Transactional file publication for document saves.
@@ -22,6 +26,14 @@ import java.nio.file.attribute.PosixFilePermissions;
  * the destination when possible so the final move is a rename.
  */
 public final class OutputTransaction implements AutoCloseable {
+
+    private static final FileAttribute<Set<PosixFilePermission>> OWNER_ONLY_ATTR =
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
+
+    /** Bounded per-parent cache of default new-file permissions (umask + dir ACL). */
+    private static final int MAX_DIR_PERM_CACHE = 64;
+    private static final ConcurrentHashMap<Path, Set<PosixFilePermission>> DIR_DEFAULT_PERMS =
+            new ConcurrentHashMap<>();
 
     private final Path destination;
     private final Path staging;
@@ -64,16 +76,13 @@ public final class OutputTransaction implements AutoCloseable {
             Files.createDirectories(parent);
             try {
                 staging = Files.createTempFile(parent, ".jpdfium-save-",
-                        ".pdf", PosixFilePermissions.asFileAttribute(
-                                PosixFilePermissions.fromString("rw-------")));
+                        ".pdf", OWNER_ONLY_ATTR);
             } catch (UnsupportedOperationException e) {
                 staging = Files.createTempFile(parent, ".jpdfium-save-", ".pdf");
             }
         } else {
             try {
-                staging = Files.createTempFile("jpdfium-save-", ".pdf",
-                        PosixFilePermissions.asFileAttribute(
-                                PosixFilePermissions.fromString("rw-------")));
+                staging = Files.createTempFile("jpdfium-save-", ".pdf", OWNER_ONLY_ATTR);
             } catch (UnsupportedOperationException e) {
                 staging = Files.createTempFile("jpdfium-save-", ".pdf");
             }
@@ -116,7 +125,13 @@ public final class OutputTransaction implements AutoCloseable {
     public void publish(SaveOptions options) throws IOException {
         if (published) return;
         validateStaged(staging, options);
-        publishStaged(staging, destination, durable);
+        // destination was already resolved in begin(), so skip redundant lstat walks.
+        publishResolved(staging, destination, durable);
+        published = true;
+    }
+
+    /** Mark already published by a package-local helper so close() skips a redundant unlink. */
+    void markPublished() {
         published = true;
     }
 
@@ -149,21 +164,25 @@ public final class OutputTransaction implements AutoCloseable {
      */
     public static void publishStaged(Path staging, Path destination, boolean durable)
             throws IOException {
-        if (durable) {
-            publishDurable(staging, destination);
-            return;
-        }
-        moveIntoPlace(staging, resolveSymlinks(destination));
+        publishResolved(staging, resolveSymlinks(destination), durable);
     }
 
-    private static void publishDurable(Path staging, Path destination) throws IOException {
-        Path target = resolveSymlinks(destination);
+    private static void publishResolved(Path staging, Path target, boolean durable)
+            throws IOException {
+        if (durable) {
+            publishDurableResolved(staging, target);
+            return;
+        }
+        moveIntoPlace(staging, target);
+    }
+
+    private static void publishDurableResolved(Path staging, Path target) throws IOException {
         applyDestinationPermissions(staging, target);
-        // Flush file content before the rename: without this a power loss can
-        // leave the destination with zero or partial bytes despite a
-        // successful rename, breaking the no-partial-destination contract.
+        // Flush file content + size (fdatasync on Linux) before the rename: without
+        // this a power loss can leave the destination with zero or partial bytes
+        // despite a successful rename, breaking the no-partial-destination contract.
         try (FileChannel channel = FileChannel.open(staging, StandardOpenOption.WRITE)) {
-            channel.force(true);
+            channel.force(false);
         }
         moveIntoPlace(staging, target);
         // Flush the directory entry so the rename itself survives a crash.
@@ -215,13 +234,24 @@ public final class OutputTransaction implements AutoCloseable {
             // derives from the already-unique staging name.
             Path parent = staging.getParent();
             if (parent == null) return;
+            Set<PosixFilePermission> cached = DIR_DEFAULT_PERMS.get(parent);
+            if (cached != null) {
+                Files.setPosixFilePermissions(staging, cached);
+                return;
+            }
             Path probe = parent.resolve(staging.getFileName() + ".perm");
             Files.createFile(probe);
+            Set<PosixFilePermission> perms;
             try {
-                Files.setPosixFilePermissions(staging, Files.getPosixFilePermissions(probe));
+                perms = Set.copyOf(Files.getPosixFilePermissions(probe));
             } finally {
                 Files.deleteIfExists(probe);
             }
+            if (DIR_DEFAULT_PERMS.size() >= MAX_DIR_PERM_CACHE) {
+                DIR_DEFAULT_PERMS.clear();
+            }
+            DIR_DEFAULT_PERMS.put(parent, perms);
+            Files.setPosixFilePermissions(staging, perms);
         } catch (UnsupportedOperationException _) {
             // Non-POSIX: a move keeps the file, and Windows inherits the
             // destination directory's ACL, so there is nothing to copy.

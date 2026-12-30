@@ -6,12 +6,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 
 #if defined(_WIN32)
@@ -50,16 +52,46 @@ class ScopedFd {
     int fd_ = -1;
 };
 
-// Direct pread() block cache shared by PDFium's FPDF_FILEACCESS callback and
-// QPDF's InputSource adapter. Four aligned 64 KiB LRU slots absorb small reads
-// without lseek/fread; reads larger than one slot bypass the cache. Slots are
-// allocated lazily and sized to min(fileSize, 64 KiB), so opening a tiny file
-// never reserves a full slot and a large multi-file merge stays small.
+// Direct pread() cache shared by PDFium's FPDF_FILEACCESS callback and QPDF's
+// InputSource adapter. Two tiers:
+//   Tier 1: lazy whole-file slurp for files <= 2 MiB while the process-wide
+//           live slurp budget (32 MiB) allows it; the fd is closed immediately
+//           and every read becomes one contiguous memcpy.
+//   Tier 2: lazy 4-set x 4-way set-associative cache of aligned 64 KiB slots
+//           (16 slots = 1 MiB max) for larger files or when the budget is full.
+// Slots are allocated strictly lazily and reads larger than one slot bypass the
+// cache. opening a tiny file never reserves a full slot and a large multi-file
+// merge stays small.
 class PreadBlockCache {
    public:
     static constexpr size_t kBlockSize = 64 * 1024;
-    static constexpr size_t kSlotCount = 4;
+    static constexpr size_t kSetCount = 4;
+    static constexpr size_t kWayCount = 4;
+    static constexpr size_t kSlotCount = kSetCount * kWayCount;
+    static constexpr size_t kWholeFileThreshold = 2 * 1024 * 1024;
+    static constexpr size_t kMaxGlobalSlurpBytes = 32 * 1024 * 1024;
     static constexpr uint64_t kNoBlock = ~uint64_t{0};
+
+    // Function-local static so the budget is shared across translation units
+    // and the header stays ODR-safe.
+    static std::atomic<size_t>& globalSlurpBytes() noexcept {
+        static std::atomic<size_t> bytes{0};
+        return bytes;
+    }
+
+    static bool tryReserveSlurp(size_t n) noexcept {
+        std::atomic<size_t>& current = globalSlurpBytes();
+        size_t observed = current.load(std::memory_order_relaxed);
+        while (true) {
+            if (observed > kMaxGlobalSlurpBytes || n > kMaxGlobalSlurpBytes - observed) {
+                return false;
+            }
+            if (current.compare_exchange_weak(observed, observed + n, std::memory_order_acq_rel,
+                                              std::memory_order_relaxed)) {
+                return true;
+            }
+        }
+    }
 
     struct BlockSpan {
         const unsigned char* data = nullptr;
@@ -106,15 +138,39 @@ class PreadBlockCache {
     PreadBlockCache(int fd, uint64_t fileSize) noexcept : fd_(fd), fileSize_(fileSize) {}
     ~PreadBlockCache() {
         if (fd_ >= 0) ::close(fd_);
+        if (wholeSize_ > 0) {
+            if (wholeCap_ == kWholeFileThreshold && whole_) {
+                releaseSlurpBuffer(std::move(whole_));
+            }
+            globalSlurpBytes().fetch_sub(wholeSize_, std::memory_order_relaxed);
+        }
     }
     PreadBlockCache(const PreadBlockCache&) = delete;
     PreadBlockCache& operator=(const PreadBlockCache&) = delete;
+
+    // Contiguous whole-file view once Tier 1 has loaded; null before the first
+    // read or when this cache is using Tier 2.
+    const unsigned char* wholeData() const noexcept {
+        return whole_.get();
+    }
+
+    // Attempts the one-shot Tier 1 slurp on first call, then returns the
+    // contiguous buffer when available.
+    const unsigned char* ensureWholeLoaded() noexcept {
+        if (whole_) return whole_.get();
+        if (slurpAttempted_) return nullptr;
+        return loadWholeFile() ? whole_.get() : nullptr;
+    }
 
     // PDFium FPDF_FILEACCESS::m_GetBlock semantics: all bytes or failure.
     bool readExact(uint64_t pos, void* dst, size_t len) noexcept {
         if (len == 0) return true;
         if (!dst) return false;
         if (pos >= fileSize_ || static_cast<uint64_t>(len) > fileSize_ - pos) return false;
+        if (const unsigned char* whole = ensureWholeLoaded()) {
+            std::memcpy(dst, whole + static_cast<size_t>(pos), len);
+            return true;
+        }
         auto* out = static_cast<unsigned char*>(dst);
         if (len > kBlockSize) return readExactRaw(pos, out, len);
         size_t copied = 0;
@@ -146,6 +202,11 @@ class PreadBlockCache {
         const uint64_t remaining = fileSize_ - pos;
         const size_t want =
             remaining < static_cast<uint64_t>(len) ? static_cast<size_t>(remaining) : len;
+        if (const unsigned char* whole = ensureWholeLoaded()) {
+            std::memcpy(dst, whole + static_cast<size_t>(pos), want);
+            bytesRead = want;
+            return true;
+        }
         auto* out = static_cast<unsigned char*>(dst);
         if (want > kBlockSize) {
             size_t done = 0;
@@ -191,11 +252,18 @@ class PreadBlockCache {
     }
 
     // Zero-copy block view for scanners: guarantees the aligned block spanning
-    // |pos| is cached and returns its populated bytes.
+    // |pos| is cached and returns its populated bytes. With Tier 1 loaded this
+    // is the entire file as one contiguous span.
     bool acquireBlock(uint64_t pos, BlockSpan& out, int& errOut) noexcept {
         errOut = 0;
         out = BlockSpan{};
         if (pos >= fileSize_) return false;
+        if (const unsigned char* whole = ensureWholeLoaded()) {
+            out.data = whole;
+            out.len = static_cast<size_t>(wholeSize_);
+            out.start = 0;
+            return true;
+        }
         const uint64_t aligned = pos & ~(static_cast<uint64_t>(kBlockSize) - 1);
         const Slot* slot = acquireSlot(aligned, errOut);
         if (!slot) return false;
@@ -211,7 +279,7 @@ class PreadBlockCache {
 
     size_t allocatedSlotBytes() const noexcept {
         const size_t allocSize = allocationSize();
-        size_t total = 0;
+        size_t total = wholeSize_ > 0 ? static_cast<size_t>(wholeSize_) : 0;
         for (const Slot& slot : slots_) {
             if (slot.data) total += allocSize;
         }
@@ -228,6 +296,78 @@ class PreadBlockCache {
 
     size_t allocationSize() const noexcept {
         return fileSize_ < kBlockSize ? static_cast<size_t>(fileSize_) : kBlockSize;
+    }
+
+    // Tiny warm pool of 2 reusable 2 MiB buffers (4 MiB max) so medium PDFs
+    // (64 KiB .. 2 MiB) avoid per-open mmap() + minor page faults + munmap()
+    // TLB shootdowns across threads. Small files (<= 64 KiB) keep exact-sized
+    // small-object allocations so multi-file merges stay compact.
+    struct SlurpPool {
+        std::mutex mu;
+        std::array<std::unique_ptr<unsigned char[]>, 2> freeList{};
+        size_t count = 0;
+    };
+
+    static SlurpPool& slurpPool() noexcept {
+        static SlurpPool pool;
+        return pool;
+    }
+
+    static std::unique_ptr<unsigned char[]> acquireSlurpBuffer(size_t size,
+                                                               size_t& capOut) noexcept {
+        if (size > kBlockSize && size <= kWholeFileThreshold) {
+            SlurpPool& pool = slurpPool();
+            {
+                std::lock_guard<std::mutex> lock(pool.mu);
+                if (pool.count > 0) {
+                    capOut = kWholeFileThreshold;
+                    return std::move(pool.freeList[--pool.count]);
+                }
+            }
+            std::unique_ptr<unsigned char[]> buf(
+                new (std::nothrow) unsigned char[kWholeFileThreshold]);
+            if (buf) {
+                capOut = kWholeFileThreshold;
+                return buf;
+            }
+        }
+        capOut = size;
+        return std::unique_ptr<unsigned char[]>(new (std::nothrow) unsigned char[size]);
+    }
+
+    static void releaseSlurpBuffer(std::unique_ptr<unsigned char[]> buf) noexcept {
+        if (!buf) return;
+        SlurpPool& pool = slurpPool();
+        std::lock_guard<std::mutex> lock(pool.mu);
+        if (pool.count < pool.freeList.size()) {
+            pool.freeList[pool.count++] = std::move(buf);
+        }
+    }
+
+    bool loadWholeFile() noexcept {
+        slurpAttempted_ = true;
+        if (fileSize_ == 0 || fileSize_ > kWholeFileThreshold) return false;
+        const size_t size = static_cast<size_t>(fileSize_);
+        if (!tryReserveSlurp(size)) return false;
+        size_t cap = 0;
+        std::unique_ptr<unsigned char[]> buf = acquireSlurpBuffer(size, cap);
+        if (!buf) {
+            globalSlurpBytes().fetch_sub(size, std::memory_order_relaxed);
+            return false;
+        }
+        if (!readExactRaw(0, buf.get(), size)) {
+            if (cap == kWholeFileThreshold) releaseSlurpBuffer(std::move(buf));
+            globalSlurpBytes().fetch_sub(size, std::memory_order_relaxed);
+            return false;
+        }
+        whole_ = std::move(buf);
+        wholeSize_ = size;
+        wholeCap_ = cap;
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+        return true;
     }
 
     bool readExactRaw(uint64_t pos, unsigned char* out, size_t len) noexcept {
@@ -247,8 +387,12 @@ class PreadBlockCache {
     }
 
     Slot* acquireSlot(uint64_t aligned, int& errOut) noexcept {
+        const size_t setIdx =
+            static_cast<size_t>((aligned / kBlockSize) & static_cast<uint64_t>(kSetCount - 1));
+        Slot* const ways = slots_.data() + setIdx * kWayCount;
         Slot* victim = nullptr;
-        for (Slot& slot : slots_) {
+        for (size_t way = 0; way < kWayCount; ++way) {
+            Slot& slot = ways[way];
             if (slot.blockPos == aligned && slot.data) {
                 slot.lastUse = ++tick_;
                 return &slot;
@@ -297,6 +441,141 @@ class PreadBlockCache {
     uint64_t fileSize_ = 0;
     std::array<Slot, kSlotCount> slots_{};
     uint64_t tick_ = 0;
+    std::unique_ptr<unsigned char[]> whole_{};
+    size_t wholeSize_ = 0;
+    size_t wholeCap_ = 0;
+    bool slurpAttempted_ = false;
+};
+
+// Re-entrancy-safe thread-local 256 KiB write buffer used by BufferedFdWriter.
+// Nested writers on the same thread fall back to a private allocation so a
+// callback that re-enters the write path cannot corrupt its caller's buffer.
+struct ThreadWriteBuf {
+    bool inUse = false;
+    std::unique_ptr<unsigned char[]> data;
+};
+
+inline ThreadWriteBuf& threadWriteBuf() noexcept {
+    thread_local ThreadWriteBuf buf;
+    return buf;
+}
+
+// Direct POSIX fd writer: no FILE*, no flockfile, no double buffering. Small
+// writes coalesce into a thread-local 256 KiB buffer; writes of at least that
+// size bypass the buffer and go straight to ::write(). The caller owns |fd|.
+class BufferedFdWriter {
+   public:
+    static constexpr size_t kWriteBufBytes = 256 * 1024;
+
+    explicit BufferedFdWriter(int fd, uint64_t maxBytes = 0) noexcept
+        : fd_(fd), maxBytes_(maxBytes) {
+        if (fd_ < 0) {
+            failed_ = true;
+            return;
+        }
+        ThreadWriteBuf& tb = threadWriteBuf();
+        if (!tb.inUse) {
+            if (!tb.data) {
+                tb.data.reset(new (std::nothrow) unsigned char[kWriteBufBytes]);
+            }
+            if (tb.data) {
+                tb.inUse = true;
+                usesTls_ = true;
+                buf_ = tb.data.get();
+                cap_ = kWriteBufBytes;
+                return;
+            }
+        }
+        ownedBuf_.reset(new (std::nothrow) unsigned char[kWriteBufBytes]);
+        if (ownedBuf_) {
+            buf_ = ownedBuf_.get();
+            cap_ = kWriteBufBytes;
+        }
+    }
+    ~BufferedFdWriter() {
+        if (usesTls_) threadWriteBuf().inUse = false;
+    }
+    BufferedFdWriter(const BufferedFdWriter&) = delete;
+    BufferedFdWriter& operator=(const BufferedFdWriter&) = delete;
+
+    bool write(const void* data, size_t len) noexcept {
+        if (failed_) return false;
+        if (len == 0) return true;
+        if (!data) {
+            failed_ = true;
+            return false;
+        }
+        if (maxBytes_ > 0) {
+            if (bytesWritten_ >= maxBytes_ || len > maxBytes_ - bytesWritten_) {
+                budgetExceeded_ = true;
+                failed_ = true;
+                return false;
+            }
+        }
+        if (buf_ == nullptr || len >= cap_) {
+            if (!flush()) return false;
+            if (!writeAll(static_cast<const unsigned char*>(data), len)) return false;
+        } else if (len > cap_ - used_) {
+            if (!flush()) return false;
+            std::memcpy(buf_ + used_, data, len);
+            used_ += len;
+        } else {
+            std::memcpy(buf_ + used_, data, len);
+            used_ += len;
+        }
+        bytesWritten_ += len;
+        return true;
+    }
+
+    bool flush() noexcept {
+        if (used_ == 0 || buf_ == nullptr) return true;
+        const size_t count = used_;
+        used_ = 0;
+        return writeAll(buf_, count);
+    }
+
+    size_t bytesWritten() const noexcept {
+        return bytesWritten_;
+    }
+    bool failed() const noexcept {
+        return failed_;
+    }
+    bool budgetExceeded() const noexcept {
+        return budgetExceeded_;
+    }
+    int writeErrno() const noexcept {
+        return writeErrno_;
+    }
+
+   private:
+    bool writeAll(const unsigned char* p, size_t n) noexcept {
+        while (n > 0) {
+            const ssize_t got = ::write(fd_, p, n);
+            if (got > 0) {
+                p += static_cast<size_t>(got);
+                n -= static_cast<size_t>(got);
+            } else if (got < 0 && errno == EINTR) {
+                continue;
+            } else {
+                writeErrno_ = got < 0 ? errno : EIO;
+                failed_ = true;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    int fd_ = -1;
+    uint64_t maxBytes_ = 0;
+    unsigned char* buf_ = nullptr;
+    size_t cap_ = 0;
+    size_t used_ = 0;
+    size_t bytesWritten_ = 0;
+    int writeErrno_ = 0;
+    bool failed_ = false;
+    bool budgetExceeded_ = false;
+    bool usesTls_ = false;
+    std::unique_ptr<unsigned char[]> ownedBuf_{};
 };
 
 #else  // defined(_WIN32)

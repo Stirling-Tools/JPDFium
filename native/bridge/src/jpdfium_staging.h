@@ -170,21 +170,27 @@ inline void DiscardStaged(StagedFile* staged) {
 // staging prefixes preserves atomic sibling-staging visibility for ordinary
 // destination files, and O_NONBLOCK prevents blocking on a readerless FIFO
 // before fstat rejects it.
-inline FILE* OpenEmptyPrivateStaging(const char* path) {
-    if (!IsJpdfiumStagingName(path)) return nullptr;
+inline int OpenEmptyPrivateStagingFd(const char* path) {
+    if (!IsJpdfiumStagingName(path)) return -1;
     int flags = O_WRONLY | O_NOFOLLOW | O_NONBLOCK;
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
 #endif
     const int fd = ::open(path, flags);
-    if (fd < 0) return nullptr;
+    if (fd < 0) return -1;
     struct stat st;
     std::memset(&st, 0, sizeof(st));
     if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size != 0 ||
         (st.st_mode & 0777) != 0600 || st.st_nlink != 1 || st.st_uid != ::geteuid()) {
         ::close(fd);
-        return nullptr;
+        return -1;
     }
+    return fd;
+}
+
+inline FILE* OpenEmptyPrivateStaging(const char* path) {
+    const int fd = OpenEmptyPrivateStagingFd(path);
+    if (fd < 0) return nullptr;
     FILE* f = ::fdopen(fd, "wb");
     if (!f) {
         ::close(fd);
@@ -192,6 +198,31 @@ inline FILE* OpenEmptyPrivateStaging(const char* path) {
     }
     ConfigureStdioBuffer(f);
     return f;
+}
+
+// FD-native sibling staging: exclusive owner-only create that refuses a
+// symlink, with no fdopen/setvbuf allocation.
+inline int OpenUniqueSiblingFd(const std::string& out_path, std::string& stagingPathOut) {
+    const std::filesystem::path target = NativePath(out_path);
+    const std::filesystem::path dir =
+        target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+    const std::u8string stem = target.filename().u8string();
+    std::random_device rd;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const uint64_t token = (static_cast<uint64_t>(rd()) << 32) | rd();
+        const std::string suffix = "." + std::to_string(token) + ".jpdfium-tmp";
+        const std::filesystem::path candidate =
+            dir / (stem + std::u8string(suffix.begin(), suffix.end()));
+        int flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        const int fd = ::open(candidate.c_str(), flags, 0600);
+        if (fd < 0) continue;
+        stagingPathOut = Utf8(candidate);
+        return fd;
+    }
+    throw std::runtime_error("cannot create a temporary output file");
 }
 
 // A new destination gets the mode a plain create in its directory would give it,
@@ -230,6 +261,50 @@ inline mode_t PublishMode(const char* destination) {
     const std::filesystem::path target = NativePath(destination);
     return NewFileMode(target.has_parent_path() ? target.parent_path()
                                                 : std::filesystem::path("."));
+}
+
+// Publishes an open FD-staged sibling atomically, verifying the inode before
+// and after the rename and checking the final close so quota/NFS errors surface.
+inline bool PublishStagedFd(jpdfium_io::ScopedFd& fd, const std::string& stagingPath,
+                            const char* destination, std::string* error) {
+    if (fd.get() < 0) {
+        if (error) *error = "the staging file is empty";
+        return false;
+    }
+    struct stat own;
+    struct stat entry;
+    struct stat after;
+    std::memset(&own, 0, sizeof(own));
+    if (::fstat(fd.get(), &own) != 0 || own.st_size <= 0) {
+        if (error) *error = "the staging file is empty";
+        return false;
+    }
+    if (::fchmod(fd.get(), PublishMode(destination)) != 0) {
+        if (error) *error = "cannot set the permissions of the staging file";
+        return false;
+    }
+    std::memset(&entry, 0, sizeof(entry));
+    if (::lstat(stagingPath.c_str(), &entry) != 0 || !S_ISREG(entry.st_mode) ||
+        entry.st_dev != own.st_dev || entry.st_ino != own.st_ino) {
+        if (error) *error = "the staging file was replaced before publication";
+        return false;
+    }
+    if (std::rename(stagingPath.c_str(), destination) != 0) {
+        if (error) *error = "cannot publish the staging file";
+        return false;
+    }
+    std::memset(&after, 0, sizeof(after));
+    const bool same = ::lstat(destination, &after) == 0 && after.st_dev == own.st_dev &&
+                      after.st_ino == own.st_ino;
+    if (!same) {
+        if (error) *error = "the destination was replaced during publication";
+        return false;
+    }
+    if (::close(fd.release()) != 0) {
+        if (error) *error = "cannot close the published staging file";
+        return false;
+    }
+    return true;
 }
 #endif
 
@@ -375,6 +450,74 @@ bool WriteAndPublish(const char* destination, Write&& write, std::string* error)
     return true;
 }
 
+#if !defined(_WIN32)
+// FD-native WriteAndPublish: the callback receives the output fd directly.
+// Direct private staging takes ownership of the opened descriptor (no dup guard,
+// no FILE*, no fdopen/setvbuf); failures roll the exact inode back to zero.
+// Ordinary destinations stage through an exclusive sibling fd and rename.
+template <typename WriteFdFn>
+bool WriteAndPublishFd(const char* destination, WriteFdFn&& writeFd, std::string* error) {
+    if (!destination || !*destination) {
+        if (error) *error = "invalid destination path";
+        return false;
+    }
+    const int directFd = OpenEmptyPrivateStagingFd(destination);
+    if (directFd >= 0) {
+        jpdfium_io::ScopedFd owned(directFd);
+        bool failed = false;
+        try {
+            writeFd(owned.get(), destination);
+            struct stat st;
+            std::memset(&st, 0, sizeof(st));
+            if (::fstat(owned.get(), &st) != 0 || st.st_size <= 0) {
+                failed = true;
+            } else if (::close(owned.release()) != 0) {
+                failed = true;
+            } else {
+                return true;
+            }
+        } catch (...) {
+            if (owned.get() >= 0) {
+                int truncRc = 0;
+                do {
+                    truncRc = ::ftruncate(owned.get(), 0);
+                } while (truncRc < 0 && errno == EINTR);
+            }
+            throw;
+        }
+        if (failed) {
+            if (owned.get() >= 0) {
+                int truncRc = 0;
+                do {
+                    truncRc = ::ftruncate(owned.get(), 0);
+                } while (truncRc < 0 && errno == EINTR);
+            }
+            if (error) *error = "cannot publish the direct staging file";
+            return false;
+        }
+    }
+
+    std::string stagingPath;
+    const int sibFd = OpenUniqueSiblingFd(destination, stagingPath);
+    jpdfium_io::ScopedFd owned(sibFd);
+    bool ok = false;
+    try {
+        writeFd(owned.get(), stagingPath.c_str());
+        std::string publishError;
+        ok = PublishStagedFd(owned, stagingPath, destination, &publishError);
+        if (!ok && error) *error = publishError;
+    } catch (...) {
+        (void)::unlink(stagingPath.c_str());
+        throw;
+    }
+    if (!ok) {
+        (void)::unlink(stagingPath.c_str());
+        return false;
+    }
+    return true;
+}
+#endif
+
 }  // namespace jpdfium_staging
 
 #ifdef JPDFIUM_HAS_QPDF
@@ -464,8 +607,8 @@ class Pl_BufferedFile final : public Pipeline {
     size_t used_ = 0;
 };
 
-// Non-linearized writer output: QPDFWriter calls finish() on the pipeline, and
-// the caller retains ownership of the FILE*.
+// Buffered writer output: QPDFWriter calls finish() on the pipeline, and the
+// caller retains ownership of the FILE*.
 class BufferedFileWriter {
    public:
     BufferedFileWriter(char const* identifier, FILE* file) : pipeline_(identifier, file) {}
@@ -483,6 +626,35 @@ class BufferedFileWriter {
    private:
     Pl_BufferedFile pipeline_;
 };
+
+#if !defined(_WIN32)
+// QPDF output pipeline writing straight to a POSIX fd through the thread-local
+// BufferedFdWriter: no FILE*, no flockfile, no double buffering.
+class Pl_BufferedFd final : public Pipeline {
+   public:
+    Pl_BufferedFd(char const* identifier, int fd) : Pipeline(identifier, nullptr), writer_(fd) {}
+    Pl_BufferedFd(const Pl_BufferedFd&) = delete;
+    Pl_BufferedFd& operator=(const Pl_BufferedFd&) = delete;
+
+    void write(unsigned char const* data, size_t len) override {
+        if (len == 0) return;
+        if (!writer_.write(data, len)) {
+            throw std::runtime_error(std::string(getIdentifier()) +
+                                     ": failed writing buffered output");
+        }
+    }
+
+    void finish() override {
+        if (!writer_.flush()) {
+            throw std::runtime_error(std::string(getIdentifier()) +
+                                     ": failed writing buffered output");
+        }
+    }
+
+   private:
+    jpdfium_io::BufferedFdWriter writer_;
+};
+#endif  // !defined(_WIN32)
 
 #if !defined(_WIN32)
 // QPDF InputSource backed by the shared PreadBlockCache. Four aligned 64 KiB
@@ -543,6 +715,39 @@ class PreadInputSource final : public InputSource {
             return file_size_;
         }
         last_offset = pos_;
+        if (const unsigned char* whole = cache_.ensureWholeLoaded()) {
+            const uint64_t start = static_cast<uint64_t>(pos_);
+            const uint64_t size = cache_.fileSize();
+            if (start >= size) {
+                pos_ = file_size_;
+                return file_size_;
+            }
+            const unsigned char* begin = whole + static_cast<size_t>(start);
+            const size_t available = static_cast<size_t>(size - start);
+            const void* cr = std::memchr(begin, '\r', available);
+            const void* lf = std::memchr(begin, '\n', available);
+            const unsigned char* hit = nullptr;
+            if (cr && lf) {
+                hit = std::min(static_cast<const unsigned char*>(cr),
+                               static_cast<const unsigned char*>(lf));
+            } else if (cr) {
+                hit = static_cast<const unsigned char*>(cr);
+            } else if (lf) {
+                hit = static_cast<const unsigned char*>(lf);
+            }
+            if (hit) {
+                const qpdf_offset_t result = pos_ + static_cast<qpdf_offset_t>(hit - begin);
+                pos_ = result + 1;
+                while (pos_ < file_size_) {
+                    const unsigned char ch = whole[static_cast<size_t>(pos_)];
+                    if (ch != '\r' && ch != '\n') break;
+                    ++pos_;
+                }
+                return result;
+            }
+            pos_ = file_size_;
+            return file_size_;
+        }
         qpdf_offset_t cursor = pos_;
         while (cursor < file_size_) {
             jpdfium_io::PreadBlockCache::BlockSpan span;
@@ -645,28 +850,44 @@ inline void ProcessFileBuffered(QPDF& qpdf, const char* path, const char* passwo
 #endif
 }
 
-// Shared QPDF write path. The FILE* remains owned by the caller; the final
-// flush is checked here and any failure propagates as std::runtime_error.
+// Shared QPDF FILE* write path (Windows, and FILE* callers). The FILE* remains
+// owned by the caller; both linearized and non-linearized writes run through
+// the buffered pipeline, and the final flush is checked here.
 template <typename ConfigureFn>
 inline void WriteQpdfToOpenFile(QPDF& qpdf, FILE* out, const char* label, int32_t compressionLevel,
                                 bool linearized, ConfigureFn&& configure) {
+    (void)linearized;
     const char* name = (label && *label) ? label : "jpdfium-out";
     QPDFWriter writer{qpdf};
-    std::optional<BufferedFileWriter> buffered;
-    if (linearized) {
-        writer.setOutputFile(name, out, false);
-    } else {
-        buffered.emplace(name, out);
-        buffered->attach(writer);
-    }
+    BufferedFileWriter buffered{name, out};
+    buffered.attach(writer);
     configure(writer);
     jpdfium_qpdf_internal::WriterLock lock{compressionLevel};
     writer.write();
-    if (buffered) buffered->finish();
+    buffered.finish();
     if (std::fflush(out) != 0 || std::ferror(out) != 0) {
         throw std::runtime_error(std::string(name) + ": failed writing output");
     }
 }
+
+#if !defined(_WIN32)
+// Direct fd QPDF write path. Both linearized and non-linearized output run
+// through the unbuffered-fd pipeline so QPDF's token-sized writes coalesce into
+// the thread-local 256 KiB Buffer without stdio locking or double buffering.
+template <typename ConfigureFn>
+inline void WriteQpdfToFd(QPDF& qpdf, int fd, const char* label, int32_t compressionLevel,
+                          bool linearized, ConfigureFn&& configure) {
+    (void)linearized;
+    const char* name = (label && *label) ? label : "jpdfium-out";
+    QPDFWriter writer{qpdf};
+    Pl_BufferedFd pipe{name, fd};
+    writer.setOutputPipeline(&pipe);
+    configure(writer);
+    jpdfium_qpdf_internal::WriterLock lock{compressionLevel};
+    writer.write();
+    pipe.finish();
+}
+#endif
 
 // Stage |outPath| atomically (with the direct private-staging fast path) and
 // write the QPDF document into it. Returns false and fills *errorOut on failure.
@@ -677,6 +898,15 @@ inline bool WriteQpdfToPath(QPDF& qpdf, const char* outPath, int32_t compression
     std::string error;
     bool ok = false;
     try {
+#if !defined(_WIN32)
+        ok = jpdfium_staging::WriteAndPublishFd(
+            outPath,
+            [&](int fd, const char* stagedPath) {
+                WriteQpdfToFd(qpdf, fd, stagedPath, compressionLevel, linearized,
+                              std::forward<ConfigureFn>(configure));
+            },
+            &error);
+#else
         ok = jpdfium_staging::WriteAndPublish(
             outPath,
             [&](jpdfium_staging::StagedFile& staged) {
@@ -684,6 +914,7 @@ inline bool WriteQpdfToPath(QPDF& qpdf, const char* outPath, int32_t compression
                                     linearized, std::forward<ConfigureFn>(configure));
             },
             &error);
+#endif
     } catch (const std::exception& e) {
         error = e.what();
         ok = false;

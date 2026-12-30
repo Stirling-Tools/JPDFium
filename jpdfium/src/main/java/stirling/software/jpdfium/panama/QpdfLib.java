@@ -19,6 +19,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -1096,6 +1097,7 @@ public final class QpdfLib {
                 return false;
             }
             publish(staging, output, durable);
+            tx.markPublished();
             staging = null;
             return true;
         } catch (Throwable t) {
@@ -1142,7 +1144,7 @@ public final class QpdfLib {
         try (QpdfCall call = new QpdfCall();
                 OutputTransaction tx = OutputTransaction.begin(output, durable)) {
             MemorySegment inSeg = call.cString(input.toAbsolutePath().toString());
-            MemorySegment indicesSeg = call.copyInts(pageIndices.clone());
+            MemorySegment indicesSeg = call.copyInts(pageIndices);
             rejectAlias(List.of(input), output);
             staging = tx.staging();
             MemorySegment outSeg = call.cString(staging.toAbsolutePath().toString());
@@ -1152,6 +1154,7 @@ public final class QpdfLib {
                 return false;
             }
             publish(staging, output, durable);
+            tx.markPublished();
             staging = null;
             return true;
         } catch (Throwable t) {
@@ -1189,7 +1192,7 @@ public final class QpdfLib {
             }
             int written = (int) EXTRACT_RANGES_FILES_HANDLE.invokeExact(
                     call.cString(input.toAbsolutePath().toString()),
-                    call.copyInts(firstPages.clone()), call.copyInts(lastPages.clone()), count, paths);
+                    call.copyInts(firstPages), call.copyInts(lastPages), count, paths);
             for (int i = 0; i < written; i++) {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new IOException("qpdf extract interrupted before publication");
@@ -1217,7 +1220,7 @@ public final class QpdfLib {
         Semaphore held = acquireSlotOrThrow("page extraction");
         try (QpdfCall call = new QpdfCall()) {
             MemorySegment inputSeg = call.copyBytes(input);
-            MemorySegment indicesSeg = call.copyInts(pageIndices.clone());
+            MemorySegment indicesSeg = call.copyInts(pageIndices);
 
             int rc = JpdfiumH.jpdfium_qpdf_extract_pages(
                     inputSeg, input.length, indicesSeg, pageIndices.length,
@@ -1442,13 +1445,34 @@ public final class QpdfLib {
 
     private static void rejectAlias(List<Path> inputs, Path output) throws IOException {
         Path absOut = output.toAbsolutePath().normalize();
+        // Stat output once instead of calling Files.isSameFile per input: when
+        // output does not exist yet (the common case), throwing and catching
+        // NoSuchFileException N times wastes N stack traces and 2N stat() calls.
+        boolean outExists = false;
+        Object outKey = null;
+        try {
+            outKey = Files.readAttributes(absOut, BasicFileAttributes.class).fileKey();
+            outExists = true;
+        } catch (NoSuchFileException ignored) {
+            outExists = false;
+        }
         for (Path in : inputs) {
             if (in == null) continue;
             Path absIn = in.toAbsolutePath().normalize();
             if (absIn.equals(absOut)) {
                 throw new JPDFiumException("qpdf input and output must differ: " + output);
             }
+            if (!outExists) {
+                continue;
+            }
             try {
+                if (outKey != null) {
+                    Object inKey = Files.readAttributes(absIn, BasicFileAttributes.class).fileKey();
+                    if (outKey.equals(inKey)) {
+                        throw new JPDFiumException("qpdf input and output must differ: " + output);
+                    }
+                    continue;
+                }
                 if (Files.isSameFile(absIn, absOut)) {
                     throw new JPDFiumException("qpdf input and output must differ: " + output);
                 }

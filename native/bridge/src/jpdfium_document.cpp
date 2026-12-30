@@ -430,8 +430,9 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
         const bool hasGrayStage = !w->core->erasedGrayImages.empty();
 
         if (!hasStructureStage && !hasGrayStage) {
-            // WriteAndPublish owns the direct private-staging fast path, the
-            // EMFILE dup() fallback, and sibling publish in one place.
+            // The POSIX path owns the direct private-staging fast path and
+            // sibling publish entirely through fds: no FILE*, no fdopen, no
+            // setvbuf allocation, no flockfile, no dup() guard.
             struct SaveFailure {
                 int32_t rc;
             };
@@ -439,6 +440,18 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
             std::string error;
             bool published = false;
             try {
+#if !defined(_WIN32)
+                published = jpdfium_staging::WriteAndPublishFd(
+                    path,
+                    [&](int fd, const char*) {
+                        int64_t fileBytes = 0;
+                        const int32_t rc =
+                            jpdfium_io::SavePdfToFd(w->core->doc, fd, max_bytes, fileBytes);
+                        if (rc != JPDFIUM_OK) throw SaveFailure{rc};
+                        written = fileBytes;
+                    },
+                    &error);
+#else
                 published = jpdfium_staging::WriteAndPublish(
                     path,
                     [&](jpdfium_staging::StagedFile& staged) {
@@ -449,6 +462,7 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
                         written = fileBytes;
                     },
                     &error);
+#endif
             } catch (const SaveFailure& e) {
                 return e.rc;
             } catch (const std::runtime_error&) {

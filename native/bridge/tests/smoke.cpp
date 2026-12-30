@@ -262,8 +262,9 @@ void runColorChecks() {
 }
 
 #if !defined(_WIN32)
-// Linearized writes use QPDF's own two-pass FILE* path, while other writes go
-// through BufferedFileWriter. Both must report errors from the final flush.
+// Both linearized and non-linearized writes go through the buffered fd
+// pipeline. Both must report errors from the final flush, and linearized output
+// must round-trip as a valid linearized PDF.
 void runQpdfFileIoChecks() {
     char inPath[] = "/tmp/jpdfium-smoke-in-XXXXXX";
     char outPath[] = "/tmp/jpdfium-smoke-out-XXXXXX";
@@ -297,6 +298,33 @@ void runQpdfFileIoChecks() {
         if (out) std::fclose(out);
         CHECK(std::string(header, got).find("/Linearized") != std::string::npos,
               "linearized file carries /Linearized");
+    }
+
+    // Round trip through jpdfium_qpdf_optimize_file: the buffered fd pipeline
+    // must produce a valid linearized PDF that QPDF validates and PDFium opens.
+    {
+        rc = jpdfium_qpdf_optimize_file(inPath, outPath, JPDFIUM_QPDF_LINEARIZE, -1, -1, -1);
+        CHECK(rc == JPDFIUM_OK, "qpdf optimize_file linearize round trip succeeds");
+        char* json = nullptr;
+        if (jpdfium_qpdf_inspect_file(outPath, nullptr, &json) == JPDFIUM_OK && json) {
+            const std::string info(json);
+            CHECK(info.find("\"linearized\":true") != std::string::npos,
+                  "round-trip linearized PDF reports linearized");
+            CHECK(info.find("\"linearization_valid\":true") != std::string::npos,
+                  "round-trip linearized PDF passes linearization check");
+            jpdfium_free_string(json);
+        } else {
+            CHECK(false, "round-trip linearized PDF inspect succeeds");
+        }
+        int64_t doc = 0;
+        rc = jpdfium_doc_open(outPath, &doc);
+        CHECK(rc == JPDFIUM_OK && doc != 0, "round-trip linearized PDF opens in PDFium");
+        if (rc == JPDFIUM_OK && doc != 0) {
+            int32_t pages = 0;
+            CHECK(jpdfium_doc_page_count(doc, &pages) == JPDFIUM_OK && pages >= 1,
+                  "round-trip linearized PDF has a page");
+            jpdfium_doc_close(doc);
+        }
     }
 
     struct rlimit oldLimit;
