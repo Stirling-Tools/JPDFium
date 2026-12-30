@@ -7,6 +7,7 @@
 #include <fpdf_save.h>
 #include <fpdfview.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -14,6 +15,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -32,7 +35,181 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 
+#if defined(_WIN32)
+BufferedPreadReader::BufferedPreadReader(int fd, uint64_t fileLen) noexcept : fileLen_(fileLen) {
+    (void)fd;
+}
+BufferedPreadReader::~BufferedPreadReader() = default;
+bool BufferedPreadReader::readAt(uint64_t, void*, size_t) noexcept {
+    return false;
+}
+bool BufferedPreadReader::fillSlot(size_t, uint64_t) noexcept {
+    return false;
+}
+int BufferedPreadReader::GetBlock(void*, unsigned long, unsigned char*, unsigned long) noexcept {
+    return 0;
+}
+#else
+BufferedPreadReader::BufferedPreadReader(int fd, uint64_t fileLen) noexcept
+    : fd_(fd), fileLen_(fileLen) {
+    access_.m_FileLen = static_cast<unsigned long>(fileLen);
+    access_.m_GetBlock = &BufferedPreadReader::GetBlock;
+    access_.m_Param = this;
+}
+
+BufferedPreadReader::~BufferedPreadReader() {
+    if (fd_ >= 0) ::close(fd_);
+    fd_ = -1;
+}
+
+bool BufferedPreadReader::readAt(uint64_t pos, void* dst, size_t size) noexcept {
+    auto* out = static_cast<unsigned char*>(dst);
+    size_t done = 0;
+    while (done < size) {
+        const ssize_t n = ::pread(fd_, out + done, size - done, static_cast<off_t>(pos + done));
+        if (n > 0) {
+            done += static_cast<size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool BufferedPreadReader::fillSlot(size_t slot, uint64_t alignedPos) noexcept {
+    slots_[slot].blockPos = kNoBlock;
+    slots_[slot].validBytes = 0;
+    const uint64_t remaining = fileLen_ - alignedPos;
+    const size_t want = remaining < kBlockSize ? static_cast<size_t>(remaining) : kBlockSize;
+    if (want == 0) return false;
+    if (slots_[slot].capacity < want) {
+        const size_t allocSize = fileLen_ < kBlockSize ? static_cast<size_t>(fileLen_) : kBlockSize;
+        unsigned char* raw = new (std::nothrow) unsigned char[allocSize];
+        if (!raw) return false;
+        slots_[slot].data.reset(raw);
+        slots_[slot].capacity = allocSize;
+    }
+    if (!readAt(alignedPos, slots_[slot].data.get(), want)) return false;
+    slots_[slot].blockPos = alignedPos;
+    slots_[slot].validBytes = want;
+    slots_[slot].lastUse = ++tick_;
+    return true;
+}
+
+int BufferedPreadReader::GetBlock(void* param, unsigned long position, unsigned char* pBuf,
+                                  unsigned long size) noexcept {
+    auto* self = static_cast<BufferedPreadReader*>(param);
+    if (!self || self->fd_ < 0) return 0;
+    if (size == 0) return 1;
+    if (!pBuf) return 0;
+    const uint64_t pos = static_cast<uint64_t>(position);
+    const uint64_t len = static_cast<uint64_t>(size);
+    if (pos >= self->fileLen_ || len > self->fileLen_ - pos) return 0;
+    if (len > kBlockSize) {
+        return self->readAt(pos, pBuf, static_cast<size_t>(len)) ? 1 : 0;
+    }
+    size_t copied = 0;
+    while (copied < static_cast<size_t>(len)) {
+        const uint64_t cur = pos + copied;
+        const uint64_t aligned = cur & ~(static_cast<uint64_t>(kBlockSize) - 1);
+        const size_t offset = static_cast<size_t>(cur - aligned);
+        const size_t chunk = std::min(kBlockSize - offset, static_cast<size_t>(len) - copied);
+        size_t slot = kSlotCount;
+        for (size_t i = 0; i < kSlotCount; ++i) {
+            if (self->slots_[i].blockPos == aligned && self->slots_[i].validBytes > offset) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot == kSlotCount) {
+            size_t victim = 0;
+            for (size_t i = 0; i < kSlotCount; ++i) {
+                if (self->slots_[i].blockPos == kNoBlock) {
+                    victim = i;
+                    break;
+                }
+                if (self->slots_[i].lastUse < self->slots_[victim].lastUse) victim = i;
+            }
+            if (!self->fillSlot(victim, aligned)) return 0;
+            slot = victim;
+        } else {
+            self->slots_[slot].lastUse = ++self->tick_;
+        }
+        if (self->slots_[slot].validBytes < offset + chunk) return 0;
+        std::memcpy(pBuf + copied, self->slots_[slot].data.get() + offset, chunk);
+        copied += chunk;
+    }
+    return 1;
+}
+#endif
+
 namespace {
+
+#if !defined(_WIN32)
+// Owns a descriptor only until BufferedPreadReader takes it, so a throwing
+// allocation cannot leak the fd.
+struct ScopedFd {
+    int fd = -1;
+    explicit ScopedFd(int value) noexcept : fd(value) {}
+    ~ScopedFd() {
+        if (fd >= 0) ::close(fd);
+    }
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+    int release() noexcept {
+        const int value = fd;
+        fd = -1;
+        return value;
+    }
+};
+#endif
+
+// Opens `path` for PDFium. POSIX regular files go through a buffered pread
+// reader via FPDF_LoadCustomDocument; everything else falls back to the
+// regular FPDF_LoadDocument path unchanged.
+int32_t openPdfDocument(const char* path, const char* password, FPDF_DOCUMENT& docOut,
+                        std::unique_ptr<BufferedPreadReader>& readerOut) {
+#if defined(_WIN32)
+    (void)readerOut;
+    docOut = FPDF_LoadDocument(path, password);
+    return docOut ? JPDFIUM_OK : translatePdfiumError();
+#else
+    int flags = O_RDONLY | O_NONBLOCK;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    const int rawFd = ::open(path, flags);
+    if (rawFd < 0) {
+        docOut = FPDF_LoadDocument(path, password);
+        return docOut ? JPDFIUM_OK : translatePdfiumError();
+    }
+    struct stat st;
+    std::memset(&st, 0, sizeof(st));
+    const bool regular = ::fstat(rawFd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+                         static_cast<uint64_t>(st.st_size) <=
+                             static_cast<uint64_t>(std::numeric_limits<unsigned long>::max());
+    if (!regular) {
+        ::close(rawFd);
+        docOut = FPDF_LoadDocument(path, password);
+        return docOut ? JPDFIUM_OK : translatePdfiumError();
+    }
+    ScopedFd fd(rawFd);
+    std::unique_ptr<BufferedPreadReader> reader;
+    reader = std::make_unique<BufferedPreadReader>(rawFd, static_cast<uint64_t>(st.st_size));
+    fd.release();
+    docOut = FPDF_LoadCustomDocument(reader->fileAccess(), password);
+    if (!docOut) {
+        // Capture the error before reader destruction closes the fd / runs
+        // cleanup that could disturb FPDF_GetLastError().
+        const int32_t rc = translatePdfiumError();
+        return rc;
+    }
+    readerOut = std::move(reader);
+    return JPDFIUM_OK;
+#endif
+}
 
 // Exclusive, no-follow creation for staging files. The sibling name carries
 // only the PID plus a counter, so another local user with write access to the
@@ -386,12 +563,14 @@ int32_t jpdfium_doc_create(int64_t* handle) {
 int32_t jpdfium_doc_open(const char* path, int64_t* handle) {
     try {
         if (!path || !handle) return JPDFIUM_ERR_INVALID;
-        FPDF_DOCUMENT doc = FPDF_LoadDocument(path, nullptr);
-        if (!doc) return translatePdfiumError();
+        FPDF_DOCUMENT doc = nullptr;
+        std::unique_ptr<BufferedPreadReader> reader;
+        const int32_t openRc = openPdfDocument(path, nullptr, doc, reader);
+        if (openRc != JPDFIUM_OK) return openRc;
 
         auto w = std::make_unique<DocWrapper>();
         // Record the source path so a later save can refuse to overwrite it.
-        w->core = makeDocCore(doc, nullptr, 0, path);
+        w->core = makeDocCore(doc, nullptr, 0, path, std::move(reader));
         auto* raw = w.release();
         DocHandleRegistry::instance().add(raw);
         *handle = encodeHandle(raw);
@@ -458,14 +637,16 @@ int32_t jpdfium_doc_open_bytes_protected(const uint8_t* data, int64_t len, const
 int32_t jpdfium_doc_open_protected(const char* path, const char* password, int64_t* handle) {
     try {
         if (!path || !handle) return JPDFIUM_ERR_INVALID;
-        FPDF_DOCUMENT doc = FPDF_LoadDocument(path, password);
-        if (!doc) return translatePdfiumError();
+        FPDF_DOCUMENT doc = nullptr;
+        std::unique_ptr<BufferedPreadReader> reader;
+        const int32_t openRc = openPdfDocument(path, password, doc, reader);
+        if (openRc != JPDFIUM_OK) return openRc;
 
         auto w = std::make_unique<DocWrapper>();
         // Record the source path like jpdfium_doc_open so a later save refuses
         // to overwrite its own backing file (O_TRUNC would destroy the input
         // PDFium is still reading).
-        w->core = makeDocCore(doc, nullptr, 0, path);
+        w->core = makeDocCore(doc, nullptr, 0, path, std::move(reader));
         auto* raw = w.release();
         DocHandleRegistry::instance().add(raw);
         *handle = encodeHandle(raw);
