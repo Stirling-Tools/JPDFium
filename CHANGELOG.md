@@ -130,6 +130,12 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- QPDF range extraction now caches document form, page-label, and catalog
+  metadata once per source, skips `getFormFieldsForPage` and full-object page
+  cleanup when not needed, preserves object streams instead of recompressing
+  them on every split/merge, and writes large multi-range file splits in
+  parallel.
+
 - `IccCmykTransform` caches up to 4 validated 33x33x33 RGB-to-CMYK lookup
   tables by profile SHA-256 and byte equality (about 576 KB maximum), keeping
   LUT generation local and thread-safe. `PdfFontEmbedder.embedMissing` and
