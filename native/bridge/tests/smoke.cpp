@@ -9,6 +9,7 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <csignal>
@@ -320,6 +321,56 @@ void runQpdfFileIoChecks() {
         ::setrlimit(RLIMIT_FSIZE, &oldLimit);
     }
     if (ignored) ::sigaction(SIGXFSZ, &oldAction, nullptr);
+
+    // A readerless FIFO input must fail immediately, never block.
+    char fifoPath[] = "/tmp/jpdfium-smoke-fifo-XXXXXX";
+    const int fifoSeed = ::mkstemp(fifoPath);
+    bool fifoReady = false;
+    if (fifoSeed >= 0) {
+        ::close(fifoSeed);
+        ::unlink(fifoPath);
+        fifoReady = ::mkfifo(fifoPath, 0600) == 0;
+    }
+    CHECK(fifoReady, "create qpdf FIFO input fixture");
+    if (fifoReady) {
+        rc = jpdfium_qpdf_optimize_file(fifoPath, outPath, 0, -1, -1, -1);
+        CHECK(rc != JPDFIUM_OK, "qpdf optimize rejects readerless FIFO input without blocking");
+        ::unlink(fifoPath);
+    }
+
+    // A failed write on corrupt input must leave an existing ordinary
+    // destination byte-for-byte untouched.
+    char corruptPath[] = "/tmp/jpdfium-smoke-corrupt-XXXXXX";
+    char keepPath[] = "/tmp/jpdfium-smoke-keep-XXXXXX";
+    const int corruptFd = ::mkstemp(corruptPath);
+    const int keepFd = ::mkstemp(keepPath);
+    if (corruptFd >= 0 && keepFd >= 0) {
+        const char garbage[] = "this is not a PDF document";
+        const char sentinel[] = "KEEP-DESTINATION-BYTES";
+        const ssize_t gWrote = ::write(corruptFd, garbage, sizeof(garbage) - 1);
+        const ssize_t kWrote = ::write(keepFd, sentinel, sizeof(sentinel) - 1);
+        ::close(corruptFd);
+        ::close(keepFd);
+        CHECK(gWrote == static_cast<ssize_t>(sizeof(garbage) - 1),
+              "write corrupt qpdf smoke input");
+        CHECK(kWrote == static_cast<ssize_t>(sizeof(sentinel) - 1),
+              "write existing destination sentinel");
+        rc = jpdfium_qpdf_optimize_file(corruptPath, keepPath, 0, -1, -1, -1);
+        CHECK(rc != JPDFIUM_OK, "qpdf optimize fails on corrupt input");
+        FILE* keep = std::fopen(keepPath, "rb");
+        char kept[128] = {};
+        const size_t got = keep ? std::fread(kept, 1, sizeof(kept), keep) : 0;
+        if (keep) std::fclose(keep);
+        CHECK(std::string(kept, got) == std::string(sentinel, sizeof(sentinel) - 1),
+              "failed qpdf file write leaves the existing destination untouched");
+    } else {
+        if (corruptFd >= 0) ::close(corruptFd);
+        if (keepFd >= 0) ::close(keepFd);
+        CHECK(false, "create qpdf corrupt-input fixtures");
+    }
+    ::unlink(corruptPath);
+    ::unlink(keepPath);
+
     ::unlink(inPath);
     ::unlink(outPath);
 }

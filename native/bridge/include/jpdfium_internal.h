@@ -1,6 +1,7 @@
 #pragma once
 #include <fpdf_annot.h>
 #include <fpdf_edit.h>
+#include <fpdf_save.h>
 #include <fpdf_text.h>
 #include <fpdfview.h>
 
@@ -23,6 +24,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "jpdfium_io.h"
 #include "jpdfium_registry.h"
 
 // True when regenerating content on `doc` cannot make PDFium enumerate a
@@ -56,7 +58,10 @@ struct TransparentStringEqual {
 #define JPDFIUM_ERR_UNCOMMITTED_MARKS (-6)    // save refused: uncommitted REDACT annotations
 #define JPDFIUM_ERR_REDACT_INCOMPLETE (-7)    // post-redaction audit found remaining text
 #define JPDFIUM_ERR_REDACT_UNVERIFIABLE (-8)  // redaction could not run/verify (no silent degrade)
-#define JPDFIUM_ERR_CONTENT_MUTATED (-10)     // operation modified content, then failed
+#ifndef JPDFIUM_ERR_TOO_LARGE
+#define JPDFIUM_ERR_TOO_LARGE (-9)  // save aborted: output exceeded the byte budget
+#endif
+#define JPDFIUM_ERR_CONTENT_MUTATED (-10)  // operation modified content, then failed
 #define JPDFIUM_ERR_NATIVE (-99)
 
 inline int translatePdfiumError() {
@@ -100,6 +105,145 @@ constexpr size_t kMaxInMemorySaveBytes = static_cast<size_t>(INT32_MAX);
 constexpr bool inMemorySaveFits(size_t buffered, size_t more) {
     return more <= kMaxInMemorySaveBytes && buffered <= kMaxInMemorySaveBytes - more;
 }
+
+namespace jpdfium_io {
+
+// Shared in-memory FPDF serialization. Returns JPDFIUM_OK,
+// JPDFIUM_ERR_TOO_LARGE when the output exceeds |maxBytes| (or the process-wide
+// in-memory cap), or JPDFIUM_ERR_IO on a save failure.
+inline int32_t SavePdfToMemory(FPDF_DOCUMENT doc, std::vector<uint8_t>& out,
+                               FPDF_DWORD flags = FPDF_NO_INCREMENTAL,
+                               uint64_t maxBytes = kMaxInMemorySaveBytes) {
+    struct Writer : FPDF_FILEWRITE {
+        std::vector<uint8_t>* out = nullptr;
+        uint64_t maxBytes = 0;
+        bool overflowed = false;
+        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
+            auto* w = static_cast<Writer*>(self);
+            if (!w || !w->out) return 0;
+            if (size == 0) return 1;
+            if (!data) {
+                w->overflowed = true;
+                return 0;
+            }
+            const uint64_t used = static_cast<uint64_t>(w->out->size());
+            if (!inMemorySaveFits(static_cast<size_t>(used), size) || used >= w->maxBytes ||
+                static_cast<uint64_t>(size) > w->maxBytes - used) {
+                w->overflowed = true;
+                return 0;
+            }
+            try {
+                const auto* src = static_cast<const uint8_t*>(data);
+                w->out->insert(w->out->end(), src, src + size);
+                return 1;
+            } catch (...) {
+                return 0;  // never let exceptions cross the C callback
+            }
+        }
+    } writer;
+    writer.out = &out;
+    writer.maxBytes = maxBytes;
+    writer.version = 1;
+    writer.WriteBlock = Writer::Write;
+    const bool ok = FPDF_SaveAsCopy(doc, &writer, flags) != 0;
+    if (writer.overflowed) return JPDFIUM_ERR_TOO_LARGE;
+    if (!ok) return JPDFIUM_ERR_IO;
+    return JPDFIUM_OK;
+}
+
+struct FileWriteContext : FPDF_FILEWRITE {
+    FILE* file = nullptr;
+    uint64_t bytes_written = 0;
+    uint64_t max_bytes = 0;  // 0 = unlimited
+    int write_errno = 0;
+    bool failed = false;
+    // True when the failure was the byte budget rather than the filesystem, so
+    // callers can report "output too large" instead of "I/O error".
+    bool budget_exceeded = false;
+
+    // Named Write, not WriteBlock: a member function with the same name as the
+    // inherited FPDF_FILEWRITE field would hide that field, and the assignment
+    // `ctx.WriteBlock = FileWriteContext::WriteBlock` would then try to assign
+    // a function to itself instead of to the inherited pointer.
+    static int Write(FPDF_FILEWRITE* writer, const void* data, unsigned long size) {
+        auto* ctx = static_cast<FileWriteContext*>(writer);
+        if (!ctx || ctx->failed || !ctx->file) return 0;
+        // A zero-length block is legal and is not an error; PDFium may emit one
+        // at the end of a stream.
+        if (size == 0) return 1;
+        if (!data) {
+            ctx->failed = true;
+            return 0;
+        }
+        if (ctx->max_bytes > 0) {
+            // Subtraction form: never computes bytes_written + size, so the
+            // cumulative total cannot overflow uint64_t.
+            if (ctx->bytes_written >= ctx->max_bytes ||
+                static_cast<uint64_t>(size) > ctx->max_bytes - ctx->bytes_written) {
+                ctx->failed = true;
+                ctx->budget_exceeded = true;
+                return 0;
+            }
+        }
+        const size_t written = std::fwrite(data, 1, size, ctx->file);
+        if (written != size) {
+            // Partial write: the destination now holds a prefix that is not a
+            // valid PDF. Marking failed makes the caller discard the file
+            // rather than publish it.
+            ctx->failed = true;
+            ctx->write_errno = errno;
+            return 0;
+        }
+        ctx->bytes_written += size;
+        return 1;
+    }
+};
+
+// Streams PDFium's serialization into an already-open FILE* without closing it.
+// On success |bytesWritten| is its size and the stream has been flushed. On
+// failure returns the error category; the caller owns |f| either way.
+inline int32_t SavePdfToOpenFileNoClose(FPDF_DOCUMENT doc, FILE* f, int64_t maxBytes,
+                                        int64_t& bytesWritten,
+                                        FPDF_DWORD flags = FPDF_NO_INCREMENTAL) {
+    if (!f) return JPDFIUM_ERR_IO;
+    FileWriteContext ctx;
+    ctx.version = 1;
+    ctx.WriteBlock = FileWriteContext::Write;
+    ctx.file = f;
+    ctx.max_bytes = maxBytes > 0 ? static_cast<uint64_t>(maxBytes) : 0;
+
+    // PDFium's own outcome and the sink's are recorded separately: a save can
+    // return true while the sink failed, or fail while everything written so
+    // far was fine. Reporting only one of them would misattribute the cause.
+    const int pdfium_ok = FPDF_SaveAsCopy(doc, &ctx, flags);
+    const int flushRc = std::fflush(f);
+    ctx.file = nullptr;
+
+    if (!pdfium_ok || ctx.failed || flushRc != 0 || std::ferror(f)) {
+        if (ctx.budget_exceeded) return JPDFIUM_ERR_TOO_LARGE;
+        return JPDFIUM_ERR_IO;
+    }
+    // An empty result is not a valid PDF, so treat it as a failure rather than
+    // reporting a zero-byte success.
+    if (ctx.bytes_written == 0) return JPDFIUM_ERR_IO;
+    bytesWritten = static_cast<int64_t>(ctx.bytes_written);
+    return JPDFIUM_OK;
+}
+
+// Streams PDFium's serialization into |f| and takes ownership of it via
+// fflush + fclose. Returns JPDFIUM_OK / JPDFIUM_ERR_TOO_LARGE /
+// JPDFIUM_ERR_IO.
+inline int32_t SavePdfToOpenFile(FPDF_DOCUMENT doc, FILE* f, int64_t maxBytes,
+                                 int64_t& bytesWritten, FPDF_DWORD flags = FPDF_NO_INCREMENTAL) {
+    if (!f) return JPDFIUM_ERR_IO;
+    const int32_t rc = SavePdfToOpenFileNoClose(doc, f, maxBytes, bytesWritten, flags);
+    const int closeRc = std::fclose(f);
+    if (rc != JPDFIUM_OK) return rc;
+    if (closeRc != 0) return JPDFIUM_ERR_IO;
+    return JPDFIUM_OK;
+}
+
+}  // namespace jpdfium_io
 
 struct RedactionCoverTag {
     int mcid = -1;
@@ -170,17 +314,20 @@ struct RedactArea {
 };
 
 // Buffered pread() reader backing FPDF_LoadCustomDocument on POSIX. The owning
-// DocCore keeps it alive until after FPDF_CloseDocument; its destructor closes
-// the file descriptor. Four 64 KiB LRU slots cut PDFium's repeated
-// fstat/lseek/read bursts down to one pread per cached block.
+// DocCore keeps it alive until after FPDF_CloseDocument; the shared
+// PreadBlockCache owns the file descriptor and the four 64 KiB LRU slots.
 class BufferedPreadReader {
    public:
-    static constexpr size_t kBlockSize = 65536;
-    static constexpr size_t kSlotCount = 4;
-    static constexpr uint64_t kNoBlock = ~uint64_t{0};
+    static constexpr size_t kBlockSize = jpdfium_io::PreadBlockCache::kBlockSize;
+    static constexpr size_t kSlotCount = jpdfium_io::PreadBlockCache::kSlotCount;
+    static constexpr uint64_t kNoBlock = jpdfium_io::PreadBlockCache::kNoBlock;
 
-    BufferedPreadReader(int fd, uint64_t fileLen) noexcept;
-    ~BufferedPreadReader();
+    BufferedPreadReader(int fd, uint64_t fileLen) noexcept : cache_(fd, fileLen) {
+        access_.m_FileLen = static_cast<unsigned long>(fileLen);
+        access_.m_GetBlock = &BufferedPreadReader::GetBlock;
+        access_.m_Param = this;
+    }
+    ~BufferedPreadReader() = default;
     BufferedPreadReader(const BufferedPreadReader&) = delete;
     BufferedPreadReader& operator=(const BufferedPreadReader&) = delete;
 
@@ -188,25 +335,18 @@ class BufferedPreadReader {
         return &access_;
     }
     static int GetBlock(void* param, unsigned long position, unsigned char* pBuf,
-                        unsigned long size) noexcept;
+                        unsigned long size) noexcept {
+        auto* self = static_cast<BufferedPreadReader*>(param);
+        if (!self) return 0;
+        return self->cache_.readExact(static_cast<uint64_t>(position), pBuf,
+                                      static_cast<size_t>(size))
+                   ? 1
+                   : 0;
+    }
 
    private:
-    bool readAt(uint64_t pos, void* dst, size_t size) noexcept;
-    bool fillSlot(size_t slot, uint64_t alignedPos) noexcept;
-
-    struct BlockSlot {
-        uint64_t blockPos = kNoBlock;
-        uint64_t lastUse = 0;
-        size_t validBytes = 0;
-        size_t capacity = 0;
-        std::unique_ptr<unsigned char[]> data{};
-    };
-
-    int fd_ = -1;
-    uint64_t fileLen_ = 0;
+    jpdfium_io::PreadBlockCache cache_;
     FPDF_FILEACCESS access_{};
-    BlockSlot slots_[kSlotCount]{};
-    uint64_t tick_ = 0;
 };
 
 // Shared document state.

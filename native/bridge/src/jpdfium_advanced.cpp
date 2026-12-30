@@ -36,6 +36,7 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_rust.h"
+#include "jpdfium_staging.h"
 
 // PCRE2 JIT Pattern Engine
 
@@ -733,35 +734,6 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 
 #include "jpdfium_qpdf_writer_lock.h"
 
-// Save an FPDF_DOCUMENT to a byte vector. Returns JPDFIUM_ERR_TOO_LARGE when the
-// output would pass kMaxInMemorySaveBytes, JPDFIUM_ERR_IO for any other failure.
-static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
-    struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t>* buf = nullptr;
-        bool overflowed = false;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* bw = static_cast<BufWriter*>(self);
-            if (!inMemorySaveFits(bw->buf->size(), size)) {
-                bw->overflowed = true;
-                return 0;
-            }
-            try {
-                const auto* src = static_cast<const uint8_t*>(data);
-                bw->buf->insert(bw->buf->end(), src, src + size);
-                return 1;
-            } catch (...) {
-                return 0;  // never let exceptions cross the C callback
-            }
-        }
-    } bw;
-    bw.version = 1;
-    bw.WriteBlock = BufWriter::Write;
-    bw.buf = &out;
-    const bool ok = FPDF_SaveAsCopy(doc, &bw, FPDF_NO_INCREMENTAL) != 0;
-    if (bw.overflowed) return JPDFIUM_ERR_TOO_LARGE;
-    return ok ? JPDFIUM_OK : JPDFIUM_ERR_IO;
-}
-
 // Write a QPDF document to a byte vector.
 static std::vector<uint8_t> qpdf_write(QPDF& pdf) {
     QPDFWriter writer(pdf);
@@ -781,21 +753,6 @@ static std::vector<uint8_t> qpdf_write(QPDF& pdf) {
 
 // File-backed variants avoid materializing a document-sized byte vector for
 // large PDFs. The input and output are temp files owned by the caller.
-static std::filesystem::path utf8_to_path(const std::string& path) {
-    return std::filesystem::path(
-        std::u8string(reinterpret_cast<const char8_t*>(path.data()),
-                      reinterpret_cast<const char8_t*>(path.data()) + path.size()));
-}
-
-static std::string path_to_utf8(const std::filesystem::path& path) {
-#ifdef _WIN32
-    const auto u8 = path.u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-#else
-    return path.string();
-#endif
-}
-
 struct TempPdfFile {
     std::string path;
     bool keep = false;
@@ -804,7 +761,7 @@ struct TempPdfFile {
     ~TempPdfFile() {
         if (keep || !owns || path.empty()) return;
         std::error_code ec;
-        std::filesystem::remove(utf8_to_path(path), ec);
+        std::filesystem::remove(jpdfium_staging::NativePath(path), ec);
     }
 };
 
@@ -824,14 +781,14 @@ static std::string temp_pdf_path(const char* tag) {
         const uint64_t id = nonce ^ sequence.fetch_add(1, std::memory_order_relaxed);
         std::filesystem::path candidate =
             dir / (std::string("jpdfium-") + tag + "-" + std::to_string(id) + ".pdf");
-        if (!std::filesystem::exists(candidate, ec)) return path_to_utf8(candidate);
+        if (!std::filesystem::exists(candidate, ec)) return jpdfium_staging::Utf8(candidate);
     }
     return {};
 }
 
 static FILE* open_temp_pdf(const std::string& path) {
 #ifdef _WIN32
-    const std::wstring wide = utf8_to_path(path).wstring();
+    const std::wstring wide = jpdfium_staging::NativePath(path).wstring();
     const int fd =
         _wopen(wide.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
     if (fd < 0) return nullptr;
@@ -839,25 +796,31 @@ static FILE* open_temp_pdf(const std::string& path) {
     if (!f) {
         _close(fd);
         std::error_code ec;
-        std::filesystem::remove(utf8_to_path(path), ec);
+        std::filesystem::remove(jpdfium_staging::NativePath(path), ec);
+        return nullptr;
     }
-    return f;
 #else
-    const int fd = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    int flags = O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    const int fd = ::open(path.c_str(), flags, 0600);
     if (fd < 0) return nullptr;
-    FILE* f = fdopen(fd, "wb");
+    FILE* f = ::fdopen(fd, "wb");
     if (!f) {
         ::close(fd);
         std::error_code ec;
-        std::filesystem::remove(utf8_to_path(path), ec);
+        std::filesystem::remove(jpdfium_staging::NativePath(path), ec);
+        return nullptr;
     }
-    return f;
 #endif
+    jpdfium_staging::ConfigureStdioBuffer(f);
+    return f;
 }
 
 static FILE* open_path_read(const std::string& path) {
 #ifdef _WIN32
-    const std::wstring wide = utf8_to_path(path).wstring();
+    const std::wstring wide = jpdfium_staging::NativePath(path).wstring();
     return _wfopen(wide.c_str(), L"rb");
 #else
     return fopen(path.c_str(), "rb");
@@ -865,22 +828,15 @@ static FILE* open_path_read(const std::string& path) {
 }
 
 static bool save_fpdf_to_file(FPDF_DOCUMENT doc, const std::string& path) {
-    std::unique_ptr<FILE, int (*)(FILE*)> file(open_temp_pdf(path), &std::fclose);
+    FILE* file = open_temp_pdf(path);
     if (!file) return false;
-    struct FileWriter : FPDF_FILEWRITE {
-        FILE* file;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* fw = static_cast<FileWriter*>(self);
-            return std::fwrite(data, 1, size, fw->file) == size ? 1 : 0;
-        }
-    } fw;
-    fw.version = 1;
-    fw.WriteBlock = FileWriter::Write;
-    fw.file = file.get();
-    const bool ok = FPDF_SaveAsCopy(doc, &fw, FPDF_NO_INCREMENTAL) != 0;
-    if (std::fclose(file.release()) != 0 || !ok) {
+    int64_t written = 0;
+    const int32_t rc =
+        jpdfium_io::SavePdfToOpenFileNoClose(doc, file, 0, written, FPDF_NO_INCREMENTAL);
+    const bool closed = std::fclose(file) == 0;
+    if (rc != JPDFIUM_OK || !closed) {
         std::error_code ec;
-        std::filesystem::remove(utf8_to_path(path), ec);
+        std::filesystem::remove(jpdfium_staging::NativePath(path), ec);
         return false;
     }
     return true;
@@ -890,35 +846,24 @@ static bool qpdf_write_to_file(QPDF& pdf, const std::string& path) {
     std::unique_ptr<FILE, int (*)(FILE*)> file(open_temp_pdf(path), &std::fclose);
     if (!file) return false;
     try {
-        QPDFWriter writer(pdf);
         // setOutputFilename uses fopen with the process umask (typically 0644).
         // Hand qpdf the descriptor opened 0600 instead so a document being
         // redacted is never world-readable, even before the rewrite completes.
-        FILE* raw = file.get();
-        // QPDFWriter ignores Pl_StdioFile::finish()/fclose() errors, so keep
-        // ownership here and check the flush and close explicitly before the
-        // candidate can replace the live document.
-        writer.setOutputFile("jpdfium-xmp-out", raw, false);
-        writer.setLinearization(false);
-        writer.setCompressStreams(true);
-        writer.setNewlineBeforeEndstream(true);
-        jpdfium_qpdf_internal::WriterLock lock{-1};
-        writer.write();
-        if (std::fflush(raw) != 0 || std::ferror(raw) != 0) {
-            std::fclose(file.release());
-            std::error_code ec;
-            std::filesystem::remove(utf8_to_path(path), ec);
-            return false;
-        }
+        jpdfium_qpdf_io::WriteQpdfToOpenFile(pdf, file.get(), "jpdfium-xmp-out", -1, false,
+                                             [](QPDFWriter& writer) {
+                                                 writer.setLinearization(false);
+                                                 writer.setCompressStreams(true);
+                                                 writer.setNewlineBeforeEndstream(true);
+                                             });
         if (std::fclose(file.release()) != 0) {
             std::error_code ec;
-            std::filesystem::remove(utf8_to_path(path), ec);
+            std::filesystem::remove(jpdfium_staging::NativePath(path), ec);
             return false;
         }
         return true;
     } catch (...) {
         std::error_code ec;
-        std::filesystem::remove(utf8_to_path(path), ec);
+        std::filesystem::remove(jpdfium_staging::NativePath(path), ec);
         return false;
     }
 }
@@ -1024,7 +969,7 @@ static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newB
         const std::vector<unsigned int> oldPageObjects = page_object_numbers(w->core->doc);
         const std::string oldOwned = w->core->ownedPath;
         const std::filesystem::path oldOwnedPath =
-            oldOwned.empty() ? std::filesystem::path{} : utf8_to_path(oldOwned);
+            oldOwned.empty() ? std::filesystem::path{} : jpdfium_staging::NativePath(oldOwned);
         std::optional<PageState> state = prepare_page_state(*w->core, candidate, oldPageObjects);
         if (!state) {
             FPDF_CloseDocument(candidate);
@@ -1075,7 +1020,7 @@ static int32_t docwrapper_reload_file(DocWrapper* w, const std::string& path) {
         const std::vector<unsigned int> oldPageObjects = page_object_numbers(w->core->doc);
         const std::string oldOwned = w->core->ownedPath;
         const std::filesystem::path oldOwnedPath =
-            oldOwned.empty() ? std::filesystem::path{} : utf8_to_path(oldOwned);
+            oldOwned.empty() ? std::filesystem::path{} : jpdfium_staging::NativePath(oldOwned);
         std::string newOwned = path;
         std::optional<PageState> state = prepare_page_state(*w->core, candidate, oldPageObjects);
         if (!state) {
@@ -1115,7 +1060,8 @@ int32_t jpdfium_metadata_strip(int64_t doc, const char** keys, int32_t key_count
     if (!w || !w->core->doc || !keys || key_count <= 0) return JPDFIUM_ERR_INVALID;
 
     std::vector<uint8_t> pdfBytes;
-    if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdfBytes); rc != JPDFIUM_OK) return rc;
+    if (int32_t rc = jpdfium_io::SavePdfToMemory(w->core->doc, pdfBytes); rc != JPDFIUM_OK)
+        return rc;
 
     try {
         QPDF pdf;
@@ -1148,7 +1094,8 @@ int32_t jpdfium_metadata_strip_all(int64_t doc) {
     if (!w || !w->core->doc) return JPDFIUM_ERR_INVALID;
 
     std::vector<uint8_t> pdfBytes;
-    if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdfBytes); rc != JPDFIUM_OK) return rc;
+    if (int32_t rc = jpdfium_io::SavePdfToMemory(w->core->doc, pdfBytes); rc != JPDFIUM_OK)
+        return rc;
 
     try {
         QPDF pdf;
@@ -1177,7 +1124,8 @@ int32_t jpdfium_strip_fonts(int64_t doc, int32_t* fonts_removed) {
     if (!w || !w->core->doc || !fonts_removed) return JPDFIUM_ERR_INVALID;
 
     std::vector<uint8_t> pdfBytes;
-    if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdfBytes); rc != JPDFIUM_OK) return rc;
+    if (int32_t rc = jpdfium_io::SavePdfToMemory(w->core->doc, pdfBytes); rc != JPDFIUM_OK)
+        return rc;
 
     try {
         QPDF pdf;
@@ -1680,7 +1628,7 @@ int32_t jpdfium_xmp_redact_file(const char* inputPath, const char** patterns, in
     *outputPath = strdup(candidate.c_str());
     if (!*outputPath) {
         std::error_code ec;
-        std::filesystem::remove(utf8_to_path(candidate), ec);
+        std::filesystem::remove(jpdfium_staging::NativePath(candidate), ec);
         return JPDFIUM_ERR_ALLOC;
     }
     return JPDFIUM_OK;
@@ -1695,13 +1643,13 @@ int32_t jpdfium_xmp_redact_commit(int64_t doc, const char* outputPath, int64_t m
         if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
         if (w->core->metadataRevision != mutation_revision) {
             std::error_code ec;
-            std::filesystem::remove(utf8_to_path(outputPath), ec);
+            std::filesystem::remove(jpdfium_staging::NativePath(outputPath), ec);
             return JPDFIUM_ERR_CONTENT_MUTATED;
         }
         const int32_t reload = docwrapper_reload_file(w, outputPath);
         if (reload != JPDFIUM_OK) {
             std::error_code ec;
-            std::filesystem::remove(utf8_to_path(outputPath), ec);
+            std::filesystem::remove(jpdfium_staging::NativePath(outputPath), ec);
             return reload;
         }
         // docwrapper_reload_file transfers ownership of outputPath to the
@@ -1727,7 +1675,7 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
     char* candidate = nullptr;
     rc = jpdfium_xmp_redact_file(snapshot, patterns, pattern_count, &candidate, fields_redacted);
     std::error_code ec;
-    std::filesystem::remove(utf8_to_path(snapshot), ec);
+    std::filesystem::remove(jpdfium_staging::NativePath(snapshot), ec);
     jpdfium_free_string(snapshot);
     if (rc != JPDFIUM_OK) return rc;
     if (!candidate) return JPDFIUM_OK;

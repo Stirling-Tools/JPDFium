@@ -1833,19 +1833,9 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfx_prepare_file(const char* in_path, const char
         jpdfium_qpdf_io::ProcessFileBuffered(*pdf, in_path);
         Normalise(*pdf, options);
         std::string error;
-        const bool published = jpdfium_staging::WriteAndPublish(
-            out_path,
-            [&](jpdfium_staging::StagedFile& staged) {
-                QPDFWriter writer{*pdf};
-                jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", staged.file};
-                ConfigureWriter(writer);
-                buffered.attach(writer);
-                jpdfium_qpdf_internal::WriterLock lock{-1};
-                writer.write();
-                buffered.finish();
-            },
-            &error);
-        if (!published) {
+        const bool written = jpdfium_qpdf_io::WriteQpdfToPath(
+            *pdf, out_path, -1, false, [](QPDFWriter& writer) { ConfigureWriter(writer); }, &error);
+        if (!written) {
             CopyMessage(error, message, message_cap);
             return JPDFIUM_ERR_IO;
         }

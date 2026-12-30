@@ -9,19 +9,25 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
+
+#include "jpdfium_io.h"
 #ifdef JPDFIUM_HAS_QPDF
 #include <qpdf/InputSource.hh>
 #include <qpdf/Pipeline.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFWriter.hh>
+
+#include "jpdfium_qpdf_writer_lock.h"
 #endif
 
 #if defined(_WIN32)
@@ -48,6 +54,45 @@ inline std::filesystem::path NativePath(const std::string& utf8) {
 inline std::string Utf8(const std::filesystem::path& path) {
     const std::u8string text = path.u8string();
     return std::string(text.begin(), text.end());
+}
+
+// True when saving to |destPath| would overwrite the document's own backing
+// file. String equality misses /a/../x.pdf, relative paths and symlinks, so
+// compare filesystem identity when both exist, otherwise normalized paths.
+inline bool IsSaveAlias(const std::string& sourcePath, const char* destPath) {
+    if (sourcePath.empty() || !destPath || !*destPath) return false;
+    const std::filesystem::path src = NativePath(sourcePath);
+    const std::filesystem::path dst = NativePath(destPath);
+    std::error_code ec;
+    if (std::filesystem::exists(src, ec) && std::filesystem::exists(dst, ec)) {
+        std::error_code ec2;
+        if (std::filesystem::equivalent(src, dst, ec2) && !ec2) return true;
+        if (!ec2) return false;
+    }
+    try {
+        const auto srcAbs = std::filesystem::absolute(src).lexically_normal();
+        const auto dstAbs = std::filesystem::absolute(dst).lexically_normal();
+        return srcAbs == dstAbs;
+    } catch (...) {
+        return sourcePath == destPath;
+    }
+}
+
+// Names JPDFium itself hands out for private staging files. Only these may use
+// the direct in-place fast path; ordinary destination names always publish
+// atomically through a sibling. Deliberately excludes arbitrary names such as
+// "ordinary-native-empty.pdf".
+inline bool IsJpdfiumStagingName(const char* path) {
+    if (!path || !*path) return false;
+    const char* slash = std::strrchr(path, '/');
+    const char* base = slash ? slash + 1 : path;
+    static constexpr const char* kPrefixes[] = {
+        ".jpdfium-save-", "jpdfium-save-", "jpdfium-stage",    "jpdfium-merge",
+        "jpdfium-split",  "jpdfium-pdfx-", "jpdfium-pipeline-"};
+    for (const char* prefix : kPrefixes) {
+        if (std::strncmp(base, prefix, std::strlen(prefix)) == 0) return true;
+    }
+    return false;
 }
 
 struct StagedFile {
@@ -84,7 +129,11 @@ inline void OpenUniqueSibling(const std::string& out_path, StagedFile* staged) {
         }
         ConfigureStdioBuffer(file);
 #else
-        const int fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        int flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        const int fd = ::open(candidate.c_str(), flags, 0600);
         if (fd < 0) continue;
         FILE* file = ::fdopen(fd, "wb");
         if (!file) {
@@ -95,7 +144,6 @@ inline void OpenUniqueSibling(const std::string& out_path, StagedFile* staged) {
         }
         ConfigureStdioBuffer(file);
 #endif
-        (void)std::setvbuf(file, nullptr, _IOFBF, static_cast<size_t>(256) * 1024);
         staged->path = Utf8(candidate);
         staged->file = file;
         return;
@@ -114,7 +162,38 @@ inline void DiscardStaged(StagedFile* staged) {
     }
 }
 
-#ifndef _WIN32
+#if !defined(_WIN32)
+// Opens a caller-supplied JPDFium staging path (.jpdfium-save-* or
+// jpdfium-save-*) that is already a brand-new, empty, exclusive, owner-only
+// staging file. Writing straight into it avoids creating a second sibling temp
+// file and renaming over an empty file. Restricting to JPDFium's explicit
+// staging prefixes preserves atomic sibling-staging visibility for ordinary
+// destination files, and O_NONBLOCK prevents blocking on a readerless FIFO
+// before fstat rejects it.
+inline FILE* OpenEmptyPrivateStaging(const char* path) {
+    if (!IsJpdfiumStagingName(path)) return nullptr;
+    int flags = O_WRONLY | O_NOFOLLOW | O_NONBLOCK;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    const int fd = ::open(path, flags);
+    if (fd < 0) return nullptr;
+    struct stat st;
+    std::memset(&st, 0, sizeof(st));
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size != 0 ||
+        (st.st_mode & 0777) != 0600 || st.st_nlink != 1 || st.st_uid != ::geteuid()) {
+        ::close(fd);
+        return nullptr;
+    }
+    FILE* f = ::fdopen(fd, "wb");
+    if (!f) {
+        ::close(fd);
+        return nullptr;
+    }
+    ConfigureStdioBuffer(f);
+    return f;
+}
+
 // A new destination gets the mode a plain create in its directory would give it,
 // less world write.
 // That is measured on a throwaway file rather than by reading the umask, because
@@ -124,7 +203,11 @@ inline mode_t NewFileMode(const std::filesystem::path& dir) {
     for (int attempt = 0; attempt < 64; ++attempt) {
         const uint64_t token = (static_cast<uint64_t>(rd()) << 32) | rd();
         const std::filesystem::path probe = dir / (".jpdfium-mode." + std::to_string(token));
-        const int fd = ::open(probe.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0664);
+        int flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        const int fd = ::open(probe.c_str(), flags, 0664);
         if (fd < 0) {
             if (errno == EEXIST) continue;
             break;
@@ -165,7 +248,7 @@ inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::
     staged->file = nullptr;
     if (std::fflush(file) != 0) {
         std::fclose(file);
-        *error = "cannot flush the staging file";
+        if (error) *error = "cannot flush the staging file";
         return false;
     }
 #if defined(_WIN32)
@@ -173,13 +256,13 @@ inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::
     const bool sized = ::_fstat64(::_fileno(file), &own) == 0 && own.st_size > 0;
     std::fclose(file);
     if (!sized) {
-        *error = "the staging file is empty";
+        if (error) *error = "the staging file is empty";
         return false;
     }
     // MoveFileEx replaces an existing destination atomically; std::rename cannot.
     if (!::MoveFileExW(NativePath(staged->path).c_str(), NativePath(destination).c_str(),
                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        *error = "cannot publish the staging file";
+        if (error) *error = "cannot publish the staging file";
         return false;
     }
     return true;
@@ -190,25 +273,25 @@ inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::
     const int fd = ::fileno(file);
     if (::fstat(fd, &own) != 0 || own.st_size == 0) {
         std::fclose(file);
-        *error = "the staging file is empty";
+        if (error) *error = "the staging file is empty";
         return false;
     }
     if (::lstat(staged->path.c_str(), &entry) != 0 || !S_ISREG(entry.st_mode) ||
         entry.st_dev != own.st_dev || entry.st_ino != own.st_ino) {
         std::fclose(file);
-        *error = "the staging file was replaced before publication";
+        if (error) *error = "the staging file was replaced before publication";
         return false;
     }
     if (std::rename(staged->path.c_str(), destination) != 0) {
         std::fclose(file);
-        *error = "cannot publish the staging file";
+        if (error) *error = "cannot publish the staging file";
         return false;
     }
     const bool same = ::lstat(destination, &after) == 0 && after.st_dev == own.st_dev &&
                       after.st_ino == own.st_ino;
     std::fclose(file);
     if (!same) {
-        *error = "the destination was replaced during publication";
+        if (error) *error = "the destination was replaced during publication";
         return false;
     }
     return true;
@@ -217,6 +300,60 @@ inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::
 
 template <typename Write>
 bool WriteAndPublish(const char* destination, Write&& write, std::string* error) {
+#if !defined(_WIN32)
+    // Fast path: the caller already handed us a fresh, empty, owner-only
+    // staging file (OutputTransaction.begin() or docSaveToTempFile()). Write
+    // straight into it instead of creating a second sibling temp file.
+    FILE* direct = OpenEmptyPrivateStaging(destination);
+    if (direct) {
+        const int guardFd = ::dup(::fileno(direct));
+        if (guardFd < 0) {
+            // Without a retained descriptor we cannot safely roll back the
+            // exact inode on error; fall through to sibling staging before
+            // writing anything.
+            std::fclose(direct);
+        } else {
+            StagedFile directStaged{destination, direct};
+            bool failed = false;
+            try {
+                write(directStaged);
+                const bool flushed =
+                    std::fflush(directStaged.file) == 0 && std::ferror(directStaged.file) == 0;
+                struct stat st;
+                std::memset(&st, 0, sizeof(st));
+                const bool sized = ::fstat(guardFd, &st) == 0 && st.st_size > 0;
+                FILE* stream = directStaged.file;
+                directStaged.file = nullptr;
+                const bool closed = std::fclose(stream) == 0;
+                if (flushed && sized && closed) {
+                    ::close(guardFd);
+                    return true;
+                }
+                failed = true;
+            } catch (...) {
+                if (directStaged.file) {
+                    std::fclose(directStaged.file);
+                    directStaged.file = nullptr;
+                }
+                int truncRc = 0;
+                do {
+                    truncRc = ::ftruncate(guardFd, 0);
+                } while (truncRc < 0 && errno == EINTR);
+                ::close(guardFd);
+                throw;
+            }
+            if (failed) {
+                int truncRc = 0;
+                do {
+                    truncRc = ::ftruncate(guardFd, 0);
+                } while (truncRc < 0 && errno == EINTR);
+                ::close(guardFd);
+                if (error) *error = "cannot publish the direct staging file";
+                return false;
+            }
+        }
+    }
+#endif
     StagedFile staged;
     try {
         OpenUniqueSibling(destination, &staged);
@@ -348,20 +485,16 @@ class BufferedFileWriter {
 };
 
 #if !defined(_WIN32)
-// QPDF InputSource backed by direct pread(). Four 64 KiB aligned cache slots
-// absorb QPDF's small reads with no lseek()/fread() calls; tell/seek/rewind/
-// unreadCh are pure memory operations. Reads larger than one slot go straight
-// through pread().
+// QPDF InputSource backed by the shared PreadBlockCache. Four aligned 64 KiB
+// slots absorb QPDF's small reads with no lseek()/fread() calls; tell/seek/
+// rewind/unreadCh are pure memory operations and reads larger than one slot go
+// straight through pread(). The cache owns the descriptor.
 class PreadInputSource final : public InputSource {
    public:
-    static constexpr size_t kBlockSize = 64 * 1024;
-    static constexpr size_t kSlotCount = 4;
-
     PreadInputSource(const char* path, int fd, qpdf_offset_t file_size)
-        : name_(path), fd_(fd), file_size_(file_size) {}
-    ~PreadInputSource() override {
-        if (fd_ >= 0) (void)::close(fd_);
-    }
+        : name_(path),
+          cache_(fd, static_cast<uint64_t>(file_size < 0 ? 0 : file_size)),
+          file_size_(file_size) {}
     PreadInputSource(const PreadInputSource&) = delete;
     PreadInputSource& operator=(const PreadInputSource&) = delete;
 
@@ -412,13 +545,18 @@ class PreadInputSource final : public InputSource {
         last_offset = pos_;
         qpdf_offset_t cursor = pos_;
         while (cursor < file_size_) {
-            const Slot& slot = AcquireSlot(cursor);
-            const size_t offset_in_block = static_cast<size_t>(cursor - slot.start);
-            if (offset_in_block >= slot.len) {
+            jpdfium_io::PreadBlockCache::BlockSpan span;
+            int err = 0;
+            if (!cache_.acquireBlock(static_cast<uint64_t>(cursor), span, err)) {
                 throw std::runtime_error(name_ + ": file truncated while scanning for end of line");
             }
-            const unsigned char* begin = slot.data.data() + offset_in_block;
-            const size_t available = slot.len - offset_in_block;
+            const size_t offset_in_block =
+                static_cast<size_t>(static_cast<uint64_t>(cursor) - span.start);
+            if (offset_in_block >= span.len) {
+                throw std::runtime_error(name_ + ": file truncated while scanning for end of line");
+            }
+            const unsigned char* begin = span.data + offset_in_block;
+            const size_t available = span.len - offset_in_block;
             const void* cr = std::memchr(begin, '\r', available);
             const void* lf = std::memchr(begin, '\n', available);
             const unsigned char* hit = nullptr;
@@ -449,94 +587,37 @@ class PreadInputSource final : public InputSource {
     size_t read(char* buffer, size_t length) override {
         last_offset = pos_;
         if (length == 0 || pos_ >= file_size_) return 0;
-        const uint64_t remaining = static_cast<uint64_t>(file_size_ - pos_);
-        const size_t want =
-            remaining < static_cast<uint64_t>(length) ? static_cast<size_t>(remaining) : length;
-        if (want == 0) return 0;
-        size_t done = 0;
-        if (want > kBlockSize) {
-            done = PreadLoop(buffer, want, pos_);
-            pos_ += static_cast<qpdf_offset_t>(done);
-        } else {
-            while (done < want) {
-                const qpdf_offset_t at = pos_;
-                const Slot& slot = AcquireSlot(at);
-                const size_t offset_in_block = static_cast<size_t>(at - slot.start);
-                if (offset_in_block >= slot.len) {
-                    throw std::runtime_error(name_ + ": file truncated while reading");
-                }
-                const size_t chunk = std::min(want - done, slot.len - offset_in_block);
-                std::memcpy(buffer + done, slot.data.data() + offset_in_block, chunk);
-                done += chunk;
-                pos_ += static_cast<qpdf_offset_t>(chunk);
+        size_t bytesRead = 0;
+        int err = 0;
+        if (!cache_.readPartial(static_cast<uint64_t>(pos_), buffer, length, bytesRead, err)) {
+            if (err != 0) {
+                throw std::runtime_error(name_ + ": pread failed: " + std::strerror(err));
             }
+            throw std::runtime_error(name_ + ": file truncated while reading");
         }
-        return done;
+        pos_ += static_cast<qpdf_offset_t>(bytesRead);
+        return bytesRead;
     }
 
    private:
-    struct Slot {
-        qpdf_offset_t start = -1;
-        size_t len = 0;
-        uint64_t last_use = 0;
-        std::array<unsigned char, kBlockSize> data{};
-    };
-
-    size_t PreadLoop(char* out, size_t length, qpdf_offset_t offset) const {
-        size_t total = 0;
-        while (total < length) {
-            const ssize_t got =
-                ::pread(fd_, out + total, length - total,
-                        static_cast<off_t>(offset + static_cast<qpdf_offset_t>(total)));
-            if (got < 0) {
-                if (errno == EINTR) continue;
-                throw std::runtime_error(name_ + ": pread failed: " + std::strerror(errno));
-            }
-            if (got == 0) break;
-            total += static_cast<size_t>(got);
-        }
-        return total;
-    }
-
-    Slot& AcquireSlot(qpdf_offset_t offset) {
-        const qpdf_offset_t start = (offset / static_cast<qpdf_offset_t>(kBlockSize)) *
-                                    static_cast<qpdf_offset_t>(kBlockSize);
-        Slot* victim = nullptr;
-        for (Slot& slot : slots_) {
-            if (slot.start == start) {
-                slot.last_use = ++tick_;
-                return slot;
-            }
-            if (victim == nullptr || (slot.start < 0 && victim->start >= 0) ||
-                (victim->start >= 0 && slot.last_use < victim->last_use)) {
-                victim = &slot;
-            }
-        }
-        victim->start = start;
-        victim->len = 0;
-        victim->last_use = ++tick_;
-        const qpdf_offset_t remaining = file_size_ - start;
-        const size_t to_read = static_cast<size_t>(
-            std::min<qpdf_offset_t>(remaining, static_cast<qpdf_offset_t>(kBlockSize)));
-        victim->len = PreadLoop(reinterpret_cast<char*>(victim->data.data()), to_read, start);
-        return *victim;
-    }
-
     unsigned char ByteAt(qpdf_offset_t offset) {
-        const Slot& slot = AcquireSlot(offset);
-        const size_t offset_in_block = static_cast<size_t>(offset - slot.start);
-        if (offset_in_block >= slot.len) {
+        jpdfium_io::PreadBlockCache::BlockSpan span;
+        int err = 0;
+        if (!cache_.acquireBlock(static_cast<uint64_t>(offset), span, err)) {
             throw std::runtime_error(name_ + ": file truncated while scanning for end of line");
         }
-        return slot.data[offset_in_block];
+        const size_t offset_in_block =
+            static_cast<size_t>(static_cast<uint64_t>(offset) - span.start);
+        if (offset_in_block >= span.len) {
+            throw std::runtime_error(name_ + ": file truncated while scanning for end of line");
+        }
+        return span.data[offset_in_block];
     }
 
     std::string name_;
-    int fd_ = -1;
+    jpdfium_io::PreadBlockCache cache_;
     qpdf_offset_t file_size_ = 0;
     qpdf_offset_t pos_ = 0;
-    std::array<Slot, kSlotCount> slots_{};
-    uint64_t tick_ = 0;
 };
 #endif  // !defined(_WIN32)
 
@@ -546,19 +627,87 @@ inline void ProcessFileBuffered(QPDF& qpdf, const char* path, const char* passwo
 #if defined(_WIN32)
     qpdf.processFile(path, password);
 #else
-    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
-    struct stat st;
-    std::memset(&st, 0, sizeof(st));
-    if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
-        if (fd >= 0) (void)::close(fd);
+    int fd = -1;
+    uint64_t size = 0;
+    bool nonRegular = false;
+    if (!jpdfium_io::PreadBlockCache::OpenRegularFile(path, fd, size, &nonRegular)) {
+        if (nonRegular) {
+            throw std::runtime_error(std::string(path) + ": cannot read non-regular file");
+        }
         // Let QPDF raise its usual error for the unreadable path.
         qpdf.processFile(path, password);
         return;
     }
-    auto source =
-        std::make_shared<PreadInputSource>(path, fd, static_cast<qpdf_offset_t>(st.st_size));
+    jpdfium_io::ScopedFd ownedFd(fd);
+    auto source = std::make_shared<PreadInputSource>(path, ownedFd.release(),
+                                                     static_cast<qpdf_offset_t>(size));
     qpdf.processInputSource(std::move(source), password);
 #endif
+}
+
+// Shared QPDF write path. The FILE* remains owned by the caller; the final
+// flush is checked here and any failure propagates as std::runtime_error.
+template <typename ConfigureFn>
+inline void WriteQpdfToOpenFile(QPDF& qpdf, FILE* out, const char* label, int32_t compressionLevel,
+                                bool linearized, ConfigureFn&& configure) {
+    const char* name = (label && *label) ? label : "jpdfium-out";
+    QPDFWriter writer{qpdf};
+    std::optional<BufferedFileWriter> buffered;
+    if (linearized) {
+        writer.setOutputFile(name, out, false);
+    } else {
+        buffered.emplace(name, out);
+        buffered->attach(writer);
+    }
+    configure(writer);
+    jpdfium_qpdf_internal::WriterLock lock{compressionLevel};
+    writer.write();
+    if (buffered) buffered->finish();
+    if (std::fflush(out) != 0 || std::ferror(out) != 0) {
+        throw std::runtime_error(std::string(name) + ": failed writing output");
+    }
+}
+
+// Stage |outPath| atomically (with the direct private-staging fast path) and
+// write the QPDF document into it. Returns false and fills *errorOut on failure.
+template <typename ConfigureFn>
+inline bool WriteQpdfToPath(QPDF& qpdf, const char* outPath, int32_t compressionLevel,
+                            bool linearized, ConfigureFn&& configure,
+                            std::string* errorOut = nullptr) {
+    std::string error;
+    bool ok = false;
+    try {
+        ok = jpdfium_staging::WriteAndPublish(
+            outPath,
+            [&](jpdfium_staging::StagedFile& staged) {
+                WriteQpdfToOpenFile(qpdf, staged.file, staged.path.c_str(), compressionLevel,
+                                    linearized, std::forward<ConfigureFn>(configure));
+            },
+            &error);
+    } catch (const std::exception& e) {
+        error = e.what();
+        ok = false;
+    } catch (...) {
+        error = "unknown error";
+        ok = false;
+    }
+    if (!ok && errorOut) *errorOut = error;
+    return ok;
+}
+
+// Copy a QPDF Buffer into a malloc'd array owned by the caller (freed with free).
+inline bool CopyBufferToMalloc(const std::shared_ptr<Buffer>& buf, uint8_t** output,
+                               int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
+    if (!output || !outputLen || !buf) return false;
+    const size_t size = buf->getSize();
+    uint8_t* copy = static_cast<uint8_t*>(std::malloc(size ? size : 1));
+    if (!copy) return false;
+    if (size) std::memcpy(copy, buf->getBuffer(), size);
+    *output = copy;
+    *outputLen = static_cast<int64_t>(size);
+    return true;
 }
 
 }  // namespace jpdfium_qpdf_io

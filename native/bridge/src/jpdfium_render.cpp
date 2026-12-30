@@ -827,13 +827,6 @@ int32_t prepare_replacement_page(DocWrapper* dw, int32_t insertAt, UniquePage& p
 // failing a valid operation; explicit verifiers pass false so success
 // always means the verification actually ran.
 bool documentRoundTrips(FPDF_DOCUMENT doc, bool maySkip) {
-    struct FileWriter : FPDF_FILEWRITE {
-        FILE* file = nullptr;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* writer = static_cast<FileWriter*>(self);
-            return std::fwrite(data, 1, size, writer->file) == size ? 1 : 0;
-        }
-    };
     std::error_code ec;
     std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
     if (ec) dir = ".";
@@ -865,12 +858,10 @@ bool documentRoundTrips(FPDF_DOCUMENT doc, bool maySkip) {
     staged.file = nullptr;
     const std::filesystem::path path = jpdfium_staging::NativePath(staged.path);
     FILE* file = guard.file;
-    FileWriter writer;
-    writer.version = 1;
-    writer.WriteBlock = FileWriter::Write;
-    writer.file = file;
-    const bool saved =
-        FPDF_SaveAsCopy(doc, &writer, FPDF_NO_INCREMENTAL | FPDF_REMOVE_SECURITY) != 0;
+    int64_t written = 0;
+    const int32_t saveRc = jpdfium_io::SavePdfToOpenFileNoClose(
+        doc, file, 0, written, FPDF_NO_INCREMENTAL | FPDF_REMOVE_SECURITY);
+    const bool saved = saveRc == JPDFIUM_OK;
     const bool closed = std::fclose(file) == 0;
     guard.file = nullptr;  // fclose already attempted; guard must not retry
     if (!saved || !closed) {

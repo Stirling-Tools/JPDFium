@@ -513,9 +513,6 @@ std::string NormaliseString(const char* value, const char* fallback) {
     return std::string(fallback);
 }
 
-using jpdfium_staging::StagedFile;
-using jpdfium_staging::WriteAndPublish;
-
 // Preserve the input stream representation. Letting QPDFWriter recompress
 // unfiltered metadata streams produced zlib data without a /Filter entry on
 // some Acrobat-generated files, which breaks XMP readers.
@@ -1440,22 +1437,15 @@ JPDFIUM_EXPORT int32_t jpdfium_color_output_intent_file(const char* in_path, con
         // Write a unique sibling then replace the destination, so an aliased or
         // in-place target can never be truncated while qpdf still streams it.
         auto qpdf = QPDF::create();
-        qpdf->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*qpdf, in_path);
         qpdf->getRoot().replaceKey("/OutputIntents",
                                    MergeOutputIntents(qpdf.get(), icc, static_cast<size_t>(icc_len),
                                                       subtype, condition_identifier, info));
         std::string error;
-        const bool published = WriteAndPublish(
-            out_path,
-            [&](StagedFile& staged) {
-                QPDFWriter writer{*qpdf};
-                ConfigureWriter(writer);
-                writer.setOutputFile(staged.path.c_str(), staged.file, false);
-                jpdfium_qpdf_internal::WriterLock lock{-1};
-                writer.write();
-            },
+        const bool written = jpdfium_qpdf_io::WriteQpdfToPath(
+            *qpdf, out_path, -1, false, [](QPDFWriter& writer) { ConfigureWriter(writer); },
             &error);
-        if (!published) {
+        if (!written) {
             std::fprintf(stderr, "jpdfium color output intent file: %s\n", error.c_str());
             return JPDFIUM_ERR_IO;
         }
@@ -1536,23 +1526,16 @@ JPDFIUM_EXPORT int32_t jpdfium_color_pdfx_file(const char* in_path, const char* 
             return JPDFIUM_ERR_INVALID;
         }
         auto qpdf = QPDF::create();
-        qpdf->processFile(in_path);
+        jpdfium_qpdf_io::ProcessFileBuffered(*qpdf, in_path);
         qpdf->getRoot().replaceKey("/OutputIntents",
                                    MergeOutputIntents(qpdf.get(), icc, static_cast<size_t>(icc_len),
                                                       "GTS_PDFX", condition_identifier, info));
         UpdateOrCreatePdfxMetadata(qpdf.get(), version, conformance);
         std::string error;
-        const bool published = WriteAndPublish(
-            out_path,
-            [&](StagedFile& staged) {
-                QPDFWriter writer{*qpdf};
-                ConfigurePdfxWriter(writer, version);
-                writer.setOutputFile(staged.path.c_str(), staged.file, false);
-                jpdfium_qpdf_internal::WriterLock lock{-1};
-                writer.write();
-            },
-            &error);
-        if (!published) {
+        const bool written = jpdfium_qpdf_io::WriteQpdfToPath(
+            *qpdf, out_path, -1, false,
+            [&](QPDFWriter& writer) { ConfigurePdfxWriter(writer, version); }, &error);
+        if (!written) {
             std::fprintf(stderr, "jpdfium pdfx file: %s\n", error.c_str());
             return JPDFIUM_ERR_IO;
         }

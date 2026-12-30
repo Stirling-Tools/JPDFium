@@ -165,39 +165,15 @@ static int sanitizeFile(const char* in_path, const char* out_path, int32_t flags
         jpdfium_qpdf_io::ProcessFileBuffered(*qpdf, in_path);
         applySanitize(*qpdf, flags);
 
-        // Java-created staging: truncate is correct, but refuse a symlink
-        // swapped in after creation (see createOutputFile in jpdfium_qpdf.cpp).
-        FILE* out = nullptr;
-#ifdef _WIN32
-        // NOLINTBEGIN(clang-analyzer-unix.Stream)
-        out = std::fopen(out_path, "wb");
-#else
-        int fd = ::open(out_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-        if (fd >= 0) {
-            out = ::fdopen(fd, "wb");
-            if (!out) ::close(fd);
-        }
-#endif
-        if (!out) return -1;
-        jpdfium_staging::ConfigureStdioBuffer(out);
-        jpdfium_qpdf_io::UniqueFile outGuard{out};
-        try {
-            QPDFWriter w(*qpdf);
-            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", out};
-            buffered.attach(w);
-            WriterLock lock{-1};
-            w.write();
-            buffered.finish();
-            if (!outGuard.close()) return -1;
-            return 0;
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "jpdfium qpdf sanitize file: %s\n", e.what());
-            return -1;
-        } catch (...) {
-            std::fprintf(stderr, "jpdfium qpdf sanitize file: unknown error\n");
+        std::string error;
+        const bool written = jpdfium_qpdf_io::WriteQpdfToPath(
+            *qpdf, out_path, -1, false, [](QPDFWriter&) {}, &error);
+        if (!written) {
+            std::fprintf(stderr, "jpdfium qpdf sanitize file: %s\n",
+                         error.empty() ? "failed writing output" : error.c_str());
             return -1;
         }
-        // NOLINTEND(clang-analyzer-unix.Stream)
+        return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf sanitize file: %s\n", e.what());
         return -1;

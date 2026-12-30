@@ -37,6 +37,7 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
+#include "jpdfium_staging.h"
 
 namespace {
 
@@ -571,22 +572,15 @@ bool compactErasedGrayImages(const DocCore& core, std::vector<uint8_t>& bytes) {
 bool compactErasedGrayImagesFile(const DocCore& core, const char* inputPath, std::FILE* output) {
     if (core.erasedGrayImages.empty() || !inputPath || !*inputPath || !output) return false;
     try {
-        // processFile keeps stream data file-backed; QPDFWriter writes straight
-        // to |output|, so the save never holds a document-sized buffer.
+        // PreadInputSource keeps stream data file-backed; WriteQpdfToOpenFile
+        // writes straight to |output| through the shared buffered pipeline, so
+        // the save never holds a document-sized buffer.
         QPDF q;
-        q.processFile(inputPath);
+        jpdfium_qpdf_io::ProcessFileBuffered(q, inputPath);
         if (!rewriteErasedGrayImages(q, core)) return false;
-        try {
-            QPDFWriter writer(q);
-            // The staging FILE* stays owned by the caller, which closes it and
-            // discards the file when this function returns false.
-            writer.setOutputFile("erased-images-out", output, false);
-            jpdfium_qpdf_internal::WriterLock lock{-1};
-            writer.write();
-            return true;
-        } catch (...) {
-            return false;
-        }
+        jpdfium_qpdf_io::WriteQpdfToOpenFile(q, output, "erased-images-out", -1, false,
+                                             [](QPDFWriter&) {});
+        return true;
     } catch (...) {
         // PDFium's file is already a complete redaction; keep it.
         return false;

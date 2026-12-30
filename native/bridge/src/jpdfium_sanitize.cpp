@@ -25,6 +25,7 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
+#include "jpdfium_staging.h"
 
 #ifdef JPDFIUM_HAS_PUGIXML
 #include <pugixml.hpp>
@@ -1098,14 +1099,12 @@ bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) 
 StructurePrune dropUnusedStructureFormsFile(const char* inputPath, std::FILE* output) {
     if (!inputPath || !*inputPath || !output) return StructurePrune::Failed;
     try {
-        // processFile keeps stream data file-backed; no document-sized buffer.
+        // ProcessFileBuffered keeps stream data file-backed; no document-sized buffer.
         QPDF q;
-        q.processFile(inputPath);
+        jpdfium_qpdf_io::ProcessFileBuffered(q, inputPath);
         if (!dropUnusedStructureForms(q)) return StructurePrune::Unchanged;
-        QPDFWriter writer(q);
-        writer.setOutputFile("redacted-structure-out", output, false);
-        jpdfium_qpdf_internal::WriterLock lock{-1};
-        writer.write();
+        jpdfium_qpdf_io::WriteQpdfToOpenFile(q, output, "redacted-structure-out", -1, false,
+                                             [](QPDFWriter&) {});
         return StructurePrune::Rewritten;
     } catch (...) {
         return StructurePrune::Failed;

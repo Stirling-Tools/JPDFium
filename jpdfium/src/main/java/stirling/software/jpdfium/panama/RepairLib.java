@@ -8,11 +8,8 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.Objects;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -135,36 +132,12 @@ public final class RepairLib {
             RepairResult result = repair(Files.readAllBytes(input), flags);
             byte[] bytes = result.repairedPdf();
             if (bytes != null) {
-                // Publish atomically: stage a sibling temp file, then move it over the
-                // destination, so a partial write never truncates an existing output.
-                Path parent = Objects.requireNonNull(
-                        output.toAbsolutePath().getParent(),
-                        "output must not be a filesystem root");
-                Path tmp = Files.createTempFile(parent, ".jpdfium-repair-", ".tmp");
-                try {
-                    Files.write(tmp, bytes);
-                    // createTempFile is 0600; when replacing an existing file keep its
-                    // mode so a fallback repair does not drop permissions.
-                    if (Files.exists(output)
-                            && Files.getFileStore(tmp)
-                                    .supportsFileAttributeView(PosixFileAttributeView.class)) {
-                        try {
-                            Files.setPosixFilePermissions(tmp, Files.getPosixFilePermissions(output));
-                        } catch (UnsupportedOperationException _) {
-                            // Destination is not on a POSIX filesystem; keep the temp mode.
-                        }
-                    }
-                    try {
-                        Files.move(
-                                tmp,
-                                output,
-                                StandardCopyOption.REPLACE_EXISTING,
-                                StandardCopyOption.ATOMIC_MOVE);
-                    } catch (AtomicMoveNotSupportedException e) {
-                        Files.move(tmp, output, StandardCopyOption.REPLACE_EXISTING);
-                    }
-                } finally {
-                    Files.deleteIfExists(tmp);
+                // Publish atomically through the shared transaction: stage a sibling
+                // file, then move it over the destination so a partial write never
+                // truncates an existing output.
+                try (OutputTransaction tx = OutputTransaction.begin(output)) {
+                    Files.write(tx.staging(), bytes);
+                    tx.publish(null);
                 }
             }
             return result.status();

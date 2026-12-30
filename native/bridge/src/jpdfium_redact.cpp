@@ -793,33 +793,6 @@ bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
 #ifdef JPDFIUM_HAS_QPDF
 namespace {
 
-bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out,
-                   FPDF_DWORD flags = FPDF_NO_INCREMENTAL) {
-    struct Writer : FPDF_FILEWRITE {
-        std::vector<uint8_t>* out = nullptr;
-        bool overflowed = false;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* writer = static_cast<Writer*>(self);
-            if (!inMemorySaveFits(writer->out->size(), size)) {
-                writer->overflowed = true;
-                return 0;
-            }
-            try {
-                const auto* bytes = static_cast<const uint8_t*>(data);
-                writer->out->insert(writer->out->end(), bytes, bytes + size);
-                return 1;
-            } catch (...) {
-                return 0;
-            }
-        }
-    } writer;
-    writer.version = 1;
-    writer.WriteBlock = Writer::Write;
-    writer.out = &out;
-    const bool ok = FPDF_SaveAsCopy(doc, &writer, flags) != 0;
-    return ok && !writer.overflowed;
-}
-
 bool appearanceValueSafe(const QPDFObjectHandle& value, const QPDFObjectHandle& annot) {
     if (value.isStream()) return true;
     if (!value.isDictionary()) return false;
@@ -884,7 +857,8 @@ bool pageTreeLeafSafe(QPDFObjectHandle const& node, std::set<QPDFObjGen>& visite
 // check. One save and qpdf parse yields the safe/unsafe verdict for every page.
 std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
     std::vector<uint8_t> bytes;
-    if (!doc || !saveFpdfBytes(doc, bytes) || bytes.empty()) return std::nullopt;
+    if (!doc || jpdfium_io::SavePdfToMemory(doc, bytes) != JPDFIUM_OK || bytes.empty())
+        return std::nullopt;
     try {
         QPDF pdf;
         pdf.setSuppressWarnings(true);
@@ -912,7 +886,8 @@ std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
 // hand back a non-leaf node; GenerateContent must refuse those pages.
 std::optional<std::vector<bool>> pageLeafPages(FPDF_DOCUMENT doc) {
     std::vector<uint8_t> bytes;
-    if (!doc || !saveFpdfBytes(doc, bytes) || bytes.empty()) return std::nullopt;
+    if (!doc || jpdfium_io::SavePdfToMemory(doc, bytes) != JPDFIUM_OK || bytes.empty())
+        return std::nullopt;
     try {
         QPDF pdf;
         pdf.setSuppressWarnings(true);
@@ -1031,7 +1006,7 @@ bool computePageTreeGenerateSafe(FPDF_DOCUMENT doc) {
                                  ? (FPDF_NO_INCREMENTAL | FPDF_REMOVE_SECURITY)
                                  : FPDF_NO_INCREMENTAL;
     std::vector<uint8_t> bytes;
-    if (!saveFpdfBytes(doc, bytes, flags) || bytes.empty()) return false;
+    if (jpdfium_io::SavePdfToMemory(doc, bytes, flags) != JPDFIUM_OK || bytes.empty()) return false;
     try {
         QPDF pdf;
         pdf.setSuppressWarnings(true);
@@ -1884,35 +1859,14 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
     if (w->core->contentRedacted) return JPDFIUM_ERR_REDACTED_SAVE;
     if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
 
-    struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t> buf;
-        bool overflowed = false;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* bw = static_cast<BufWriter*>(self);
-            if (!inMemorySaveFits(bw->buf.size(), size)) {
-                bw->overflowed = true;
-                return 0;
-            }
-            try {
-                auto* src = static_cast<const uint8_t*>(data);
-                bw->buf.insert(bw->buf.end(), src, src + size);
-                return 1;
-            } catch (...) {
-                return 0;  // never let exceptions cross the C callback
-            }
-        }
-    } bw;
-    bw.version = 1;
-    bw.WriteBlock = BufWriter::Write;
+    std::vector<uint8_t> buf;
+    const int32_t saveRc = jpdfium_io::SavePdfToMemory(w->core->doc, buf, FPDF_INCREMENTAL);
+    if (saveRc != JPDFIUM_OK) return saveRc;
 
-    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_INCREMENTAL)) {
-        return bw.overflowed ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
-    }
-
-    size_t sz = bw.buf.size();
+    size_t sz = buf.size();
     uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
     if (!out) return JPDFIUM_ERR_NATIVE;
-    memcpy(out, bw.buf.data(), sz);
+    memcpy(out, buf.data(), sz);
     *data = out;
     *len = static_cast<int64_t>(sz);
     return JPDFIUM_OK;

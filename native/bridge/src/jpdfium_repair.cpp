@@ -30,105 +30,16 @@
 #include <cstring>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_staging.h"
 
 // File helpers shared by the in-memory and file-backed repair entry points.
 // Defined outside the qpdf guard so both builds expose the file route.
 namespace {
-
-// Sibling staging file for an atomic publish: a refused repair leaves an existing destination
-// byte-for-byte untouched. The pid + counter suffix keeps concurrent repairs from colliding.
-std::string staging_sibling(const char* path) {
-    static std::atomic<unsigned> counter{0};
-    const unsigned n = counter.fetch_add(1, std::memory_order_relaxed);
-#if defined(_WIN32)
-    const long pid = static_cast<long>(GetCurrentProcessId());
-#else
-    const long pid = static_cast<long>(::getpid());
-#endif
-    return std::string(path) + ".jpdfium-repair-" + std::to_string(pid) + "-" + std::to_string(n) +
-           ".tmp";
-}
-
-// Open a fresh sibling staging file with owner-only permissions where the
-// platform supports them. Exclusive creation turns a planted entry into EEXIST,
-// so retry with a fresh suffix instead of failing on the first collision.
-FILE* open_staging_sibling(const char* path, std::string& stagingOut) {
-    constexpr int kAttempts = 32;
-    for (int attempt = 0; attempt < kAttempts; ++attempt) {
-        stagingOut = staging_sibling(path);
-#if defined(_WIN32)
-        const int fd = _open(stagingOut.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
-                             _S_IREAD | _S_IWRITE);
-        if (fd < 0) {
-            if (errno == EEXIST) continue;
-            return nullptr;
-        }
-        FILE* f = _fdopen(fd, "wb");
-        if (!f) {
-            _close(fd);
-            std::remove(stagingOut.c_str());
-            return nullptr;
-        }
-#else
-        const int fd = ::open(stagingOut.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
-        if (fd < 0) {
-            if (errno == EEXIST) continue;
-            return nullptr;
-        }
-        FILE* f = ::fdopen(fd, "wb");
-        if (!f) {
-            ::close(fd);
-            std::remove(stagingOut.c_str());
-            return nullptr;
-        }
-#endif
-        return f;
-    }
-    return nullptr;
-}
-
-// Rename the staging sibling over the destination (POSIX rename is atomic; Windows uses
-// MoveFileEx). The partial staging file is 0600; an existing destination's mode is restored
-// before the rename, and with no destination the restrictive 0600 is kept.
-bool publish_staged(const std::string& staging, const char* destination) {
-#if defined(_WIN32)
-    if (::MoveFileExA(staging.c_str(), destination,
-                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        return true;
-    }
-    // Destination is left exactly as it was when MoveFileEx declines; fall back
-    // to a plain rename only for older filesystems that report the target as
-    // existing. Removing the destination first would destroy the previous file
-    // on a path that then also fails, which is the loss this staging prevents.
-    if (std::rename(staging.c_str(), destination) == 0) return true;
-    std::remove(staging.c_str());
-    return false;
-#else
-    struct stat st;
-    std::memset(&st, 0, sizeof(st));
-    if (::stat(destination, &st) == 0) {
-        // Keep the destination's mode. chmod on the staging file should not
-        // fail; if it does, publishing would silently change the destination's
-        // permissions, so drop the staging file and report failure instead.
-        if (::chmod(staging.c_str(), st.st_mode & 07777) != 0) {
-            std::remove(staging.c_str());
-            return false;
-        }
-    }
-    // A missing destination keeps the staging file's restrictive 0600. No probe
-    // file is created, so no file is ever created world-writable. On failure the
-    // staging file is removed here, matching the Windows branch above.
-    if (std::rename(staging.c_str(), destination) != 0) {
-        std::remove(staging.c_str());
-        return false;
-    }
-    return true;
-#endif
-}
 
 [[maybe_unused]] bool read_whole_file(const char* path, std::vector<uint8_t>& out) {
     // RAII: the handle is released even if resize() throws (bad_alloc), so an
@@ -157,16 +68,20 @@ bool publish_staged(const std::string& staging, const char* destination) {
 // existing output (and never damages the source when input == output).
 [[maybe_unused]] bool write_whole_file(const char* path, const uint8_t* data, int64_t len) {
     if (!path || !data || len <= 0) return false;
-    std::string staging;
-    FILE* f = open_staging_sibling(path, staging);
-    if (!f) return false;
-    const size_t wrote = std::fwrite(data, 1, static_cast<size_t>(len), f);
-    const bool flushed = std::fclose(f) == 0;
-    if (!flushed || wrote != static_cast<size_t>(len) || !publish_staged(staging, path)) {
-        std::remove(staging.c_str());
+    std::string error;
+    try {
+        return jpdfium_staging::WriteAndPublish(
+            path,
+            [&](jpdfium_staging::StagedFile& staged) {
+                const size_t wrote = std::fwrite(data, 1, static_cast<size_t>(len), staged.file);
+                if (wrote != static_cast<size_t>(len)) {
+                    throw std::runtime_error("cannot write the staging file");
+                }
+            },
+            &error);
+    } catch (...) {
         return false;
     }
-    return true;
 }
 
 }  // namespace
@@ -180,7 +95,6 @@ bool publish_staged(const std::string& staging, const char* destination) {
 #include <qpdf/QPDFWriter.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
-#include "jpdfium_staging.h"
 
 // Helper: serialize qpdf warnings to JSON array
 static std::string warnings_to_json(const std::vector<QPDFExc>& warnings) {
@@ -257,68 +171,42 @@ static int try_qpdf_repair(const uint8_t* input, int64_t inputLen, uint8_t** out
     }
 }
 
-// Helper: file-to-file qpdf recovery. Streams the document straight from disk to a sibling
-// staging file renamed over the destination on success, so the file route never holds a
+// Helper: file-to-file qpdf recovery. Streams the document straight from disk to a staged
+// sibling file published over the destination only on success, so the file route never holds a
 // whole-document native buffer and a failed repair never truncates an existing output.
 static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, int32_t flags,
                                 std::string& errorMsg) {
-    // Keep the owner-only staging handle open and hand it to qpdf so the bytes
-    // are written through the exact inode secured at 0600. Reopening it by
-    // name (setOutputFilename) would let another principal in a writable
-    // directory swap the entry before qpdf opens it.
-    std::string staging;
-    FILE* probe = open_staging_sibling(outputPath, staging);
-    if (!probe) return JPDFIUM_REPAIR_FAILED;
-
-    int result = JPDFIUM_REPAIR_FAILED;
     try {
-        {
-            QPDF pdf;
-            pdf.setSuppressWarnings(true);
-            jpdfium_qpdf_io::ProcessFileBuffered(pdf, inputPath);
+        QPDF pdf;
+        pdf.setSuppressWarnings(true);
+        jpdfium_qpdf_io::ProcessFileBuffered(pdf, inputPath);
 
-            QPDFWriter writer(pdf);
-            jpdfium_qpdf_io::BufferedFileWriter buffered{"jpdfium-out", probe};
-            buffered.attach(writer);
-
-            if (flags & JPDFIUM_REPAIR_NORMALIZE_XREF) {
-                writer.setObjectStreamMode(qpdf_o_disable);
-            }
-            writer.setLinearization(false);
-            writer.setCompressStreams(true);
-            if (flags & JPDFIUM_REPAIR_FORCE_V14) {
-                writer.forcePDFVersion("1.4");
-            }
-
-            jpdfium_qpdf_internal::WriterLock lock{-1};
-            writer.write();
-            buffered.finish();
-            const bool closed = std::fclose(probe) == 0;
-            probe = nullptr;
-            result = !closed                     ? JPDFIUM_REPAIR_FAILED
-                     : pdf.getWarnings().empty() ? JPDFIUM_REPAIR_CLEAN
-                                                 : JPDFIUM_REPAIR_FIXED;
+        std::string writeError;
+        const bool written = jpdfium_qpdf_io::WriteQpdfToPath(
+            pdf, outputPath, -1, false,
+            [&](QPDFWriter& writer) {
+                if (flags & JPDFIUM_REPAIR_NORMALIZE_XREF) {
+                    writer.setObjectStreamMode(qpdf_o_disable);
+                }
+                writer.setLinearization(false);
+                writer.setCompressStreams(true);
+                if (flags & JPDFIUM_REPAIR_FORCE_V14) {
+                    writer.forcePDFVersion("1.4");
+                }
+            },
+            &writeError);
+        if (!written) {
+            errorMsg = writeError;
+            return JPDFIUM_REPAIR_FAILED;
         }
+        return pdf.getWarnings().empty() ? JPDFIUM_REPAIR_CLEAN : JPDFIUM_REPAIR_FIXED;
     } catch (QPDFExc& e) {
-        if (probe) {
-            std::fclose(probe);
-            probe = nullptr;
-        }
         errorMsg = e.what();
-        result = JPDFIUM_REPAIR_FAILED;
+        return JPDFIUM_REPAIR_FAILED;
     } catch (std::exception& e) {
-        if (probe) {
-            std::fclose(probe);
-            probe = nullptr;
-        }
         errorMsg = e.what();
-        result = JPDFIUM_REPAIR_FAILED;
-    }
-    if (result == JPDFIUM_REPAIR_FAILED || !publish_staged(staging, outputPath)) {
-        std::remove(staging.c_str());
         return JPDFIUM_REPAIR_FAILED;
     }
-    return result;
 }
 
 // Locate the last "startxref" numeric offset span once so the delta
