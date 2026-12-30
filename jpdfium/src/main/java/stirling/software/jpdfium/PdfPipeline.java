@@ -299,20 +299,18 @@ public final class PdfPipeline {
         TempFileCleanup tempCleanup = new TempFileCleanup(chunkFiles, resultFiles);
         try {
             try {
-                for (int[] chunk : chunks) {
-                    Path chunkFile = createPipelineTemp("chunk-");
-                    chunkFiles.add(chunkFile);
-                    // Reuse the probe's source file so the qpdf route does not
-                    // re-save the whole document once per chunk.
-                    try (PdfDocument part =
-                            PdfSplit.extractPageRange(
-                                    probe,
-                                    chunk[0],
-                                    chunk[1],
-                                    StorageOptions.builder().reuseSourceFile(true).build())) {
-                        part.saveTo(chunkFile, SaveOptions.ephemeral());
-                    }
+                for (int[] _ : chunks) {
+                    chunkFiles.add(createPipelineTemp("chunk-"));
                     resultFiles.add(createPipelineTemp("result-"));
+                }
+                // The path-based range extractor reads the input directly; the probe is
+                // only needed for the page count and zero-page return above.
+                probe.close();
+                try {
+                    PdfSplit.extractPageRangesToFiles(input, chunks, chunkFiles,
+                            StorageOptions.builder().durable(false).build());
+                } catch (IOException e) {
+                    throw new UncheckedIOException("Failed to extract pipeline chunks", e);
                 }
             } finally {
                 probe.close();
@@ -351,26 +349,9 @@ public final class PdfPipeline {
                 }
                 collectVoidResults(futures);
 
-                List<PdfDocument> documentsToMerge = new ArrayList<>();
-                RuntimeException closeFailure;
-                Throwable primary = null;
-                try {
-                    for (Path resultFile : resultFiles) {
-                        documentsToMerge.add(PdfDocument.open(resultFile));
-                    }
-                    merged = PdfMerge.merge(documentsToMerge);
-                } catch (RuntimeException | Error e) {
-                    primary = e;
-                    throw e;
-                } finally {
-                    closeFailure = closeAllCollectingFailure(documentsToMerge);
-                    if (primary != null && closeFailure != null) {
-                        primary.addSuppressed(closeFailure);
-                    }
-                }
-                if (closeFailure != null) {
-                    throw closeFailure;
-                }
+                // File-backed merge reads each chunk result directly; no per-chunk
+                // PdfDocument open or second temp serialization is needed.
+                merged = PdfMerge.mergeFiles(resultFiles);
                 shutdownAttempted = true;
                 try {
                     shutdownAndReport(executor, "processParallelFromFile");
@@ -442,27 +423,49 @@ public final class PdfPipeline {
 
     @SuppressWarnings("PMD.CloseResource")
     private static PdfDocument processParallel(byte[] sourceBytes, ProcessingMode mode, PageOperation op) {
+        PdfDocument source = PdfDocument.open(sourceBytes);
         int totalPages;
-        try (PdfDocument probe = PdfDocument.open(sourceBytes)) {
-            totalPages = probe.pageCount();
+        try {
+            totalPages = source.pageCount();
+        } catch (Throwable t) {
+            try {
+                source.close();
+            } catch (Throwable closeError) {
+                t.addSuppressed(closeError);
+            }
+            throw t;
         }
         if (totalPages == 0) {
-            return PdfDocument.open(sourceBytes);
+            return source;
         }
 
-        int parallelism = mode.parallelism();
-        int pagesPerChunk = mode.chunkSize() > 0
-                ? mode.chunkSize()
-                : Math.max(1, (totalPages + parallelism - 1) / parallelism);
+        int parallelism;
+        int pagesPerChunk;
+        List<int[]> chunks;
+        List<byte[]> chunkBytes;
+        try {
+            parallelism = mode.parallelism();
+            pagesPerChunk = mode.chunkSize() > 0
+                    ? mode.chunkSize()
+                    : Math.max(1, (totalPages + parallelism - 1) / parallelism);
 
-        List<int[]> chunks = new ArrayList<>();
-        for (int start = 0; start < totalPages; start += pagesPerChunk) {
-            int end = Math.min(start + pagesPerChunk - 1, totalPages - 1);
-            chunks.add(new int[]{start, end});
+            chunks = new ArrayList<>();
+            for (int start = 0; start < totalPages; start += pagesPerChunk) {
+                int end = Math.min(start + pagesPerChunk - 1, totalPages - 1);
+                chunks.add(new int[]{start, end});
+            }
+
+            chunkBytes = new ArrayList<>();
+        } catch (Throwable t) {
+            try {
+                source.close();
+            } catch (Throwable closeError) {
+                t.addSuppressed(closeError);
+            }
+            throw t;
         }
-
-        List<byte[]> chunkBytes = new ArrayList<>();
-        try (PdfDocument source = PdfDocument.open(sourceBytes)) {
+        // Reuse the probe document for chunk extraction instead of close+reopen.
+        try (source) {
             for (int[] chunk : chunks) {
                 try (PdfDocument part = PdfSplit.extractPageRange(source, chunk[0], chunk[1])) {
                     chunkBytes.add(part.saveBytes());

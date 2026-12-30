@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.StorageOptions;
+import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfPageEditor;
 import stirling.software.jpdfium.doc.PdfSecurity;
 import stirling.software.jpdfium.panama.NativeRuntime;
@@ -13,6 +14,8 @@ import stirling.software.jpdfium.panama.QpdfLib;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
@@ -20,10 +23,12 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -384,6 +389,123 @@ class PdfMergeSplitFilesTest {
             assertEquals(PdfVerifier.pageText(bytesPath, i, "bytes path"),
                     PdfVerifier.pageText(filePath, i, "file path"),
                     "page " + i + " text differs between split paths");
+        }
+    }
+
+    @Test
+    void manyRangesExtractAllPages(@TempDir Path tmp) throws Exception {
+        Path source = tmp.resolve("source.pdf");
+        Files.write(source, SyntheticPdfFactory.createDiverse(6));
+        int totalPages;
+        try (PdfDocument doc = PdfDocument.open(source)) {
+            totalPages = doc.pageCount();
+        }
+        List<int[]> ranges = new ArrayList<>();
+        for (int start = 0; start < totalPages; start += 2) {
+            ranges.add(new int[] {start, Math.min(start + 1, totalPages - 1)});
+        }
+        List<Path> outputs = new ArrayList<>();
+        for (int i = 0; i < ranges.size(); i++) {
+            outputs.add(tmp.resolve("p" + i + ".pdf"));
+        }
+
+        PdfSplit.extractPageRangesToFiles(source, ranges, outputs, StorageOptions.defaults());
+
+        for (int i = 0; i < ranges.size(); i++) {
+            int expected = ranges.get(i)[1] - ranges.get(i)[0] + 1;
+            assertEquals(expected, PdfVerifier.pageCount(Files.readAllBytes(outputs.get(i)),
+                    "range " + i + " output"));
+        }
+    }
+
+    @Test
+    void manyRangesExtractIntoSingleAndMultipleDirectories(@TempDir Path tmp) throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        Path source = tmp.resolve("source.pdf");
+        byte[] sourceBytes = SyntheticPdfFactory.createDiverse(6);
+        Files.write(source, sourceBytes);
+        List<int[]> ranges = List.of(
+                new int[] {0, 1}, new int[] {2, 3}, new int[] {4, 5});
+        int[] firsts = ranges.stream().mapToInt(r -> r[0]).toArray();
+        int[] lasts = ranges.stream().mapToInt(r -> r[1]).toArray();
+        Path singleDir = Files.createDirectory(tmp.resolve("single"));
+        Path multiDir = Files.createDirectory(tmp.resolve("multi"));
+        Path multiA = Files.createDirectory(multiDir.resolve("a"));
+        Path multiB = Files.createDirectory(multiDir.resolve("b"));
+        Map<String, List<Path>> layouts = Map.of(
+                "single", List.of(singleDir.resolve("part0.pdf"),
+                        singleDir.resolve("part1.pdf"), singleDir.resolve("part2.pdf")),
+                "multi", List.of(multiA.resolve("part0.pdf"),
+                        multiB.resolve("part1.pdf"), multiA.resolve("part2.pdf")));
+
+        for (Map.Entry<String, List<Path>> layout : layouts.entrySet()) {
+            List<Path> outputs = layout.getValue();
+            PdfSplit.extractPageRangesToFiles(source, ranges, outputs, StorageOptions.defaults());
+            for (int i = 0; i < ranges.size(); i++) {
+                byte[] out = Files.readAllBytes(outputs.get(i));
+                assertEquals(lasts[i] - firsts[i] + 1,
+                        PdfVerifier.pageCount(out, "range " + i + " in " + layout.getKey()));
+                for (int p = 0; p < lasts[i] - firsts[i] + 1; p++) {
+                    assertEquals(
+                            PdfVerifier.pageText(sourceBytes, firsts[i] + p, "source"),
+                            PdfVerifier.pageText(out, p, "range " + i + " page " + p));
+                }
+            }
+        }
+        for (Path dir : List.of(singleDir, multiDir, multiA, multiB)) {
+            assertNoStagingFiles(dir);
+        }
+    }
+
+    @Test
+    void nativeFallbackSkipsOnlyTheRangeTheBatchFailedOn() {
+        // -1 means the batched path is unsupported: every range may try natively.
+        assertTrue(PdfSplit.allowNativeFileForRange(0, true, -1));
+        assertTrue(PdfSplit.allowNativeFileForRange(2, true, -1));
+        // A partial batch result suppresses only the first unwritten range.
+        assertFalse(PdfSplit.allowNativeFileForRange(0, true, 0));
+        assertTrue(PdfSplit.allowNativeFileForRange(1, true, 0));
+        assertFalse(PdfSplit.allowNativeFileForRange(1, true, 1));
+        assertTrue(PdfSplit.allowNativeFileForRange(2, true, 1));
+        // No batch attempt at all leaves the per-range native path enabled.
+        assertTrue(PdfSplit.allowNativeFileForRange(0, false, -1));
+    }
+
+    @Test
+    void partialBatchDispatchesOnlyLaterRangesNatively() throws Exception {
+        List<String> partial = new ArrayList<>();
+        PdfSplit.dispatchFallbackRanges(4, true, 1,
+                (i, allowNative) -> partial.add(i + ":" + allowNative));
+        assertEquals(List.of("1:false", "2:true", "3:true"), partial);
+
+        List<String> unsupported = new ArrayList<>();
+        PdfSplit.dispatchFallbackRanges(3, true, -1,
+                (i, allowNative) -> unsupported.add(i + ":" + allowNative));
+        assertEquals(List.of("0:true", "1:true", "2:true"), unsupported);
+    }
+
+    @Test
+    void mergeFilesReadsNonDefaultFileSystemPaths(@TempDir Path tmp) throws Exception {
+        assumeTrue(QpdfLib.isMergeFilesSupported(), "needs file-backed qpdf merge symbol");
+        assumeTrue(PdfMerger.isSupported(), "needs in-memory qpdf merge symbol");
+        Path zip = tmp.resolve("inputs.zip");
+        try (FileSystem fs = FileSystems.newFileSystem(zip, Map.of("create", "true"))) {
+            Path a = fs.getPath("/a.pdf");
+            Path b = fs.getPath("/b.pdf");
+            Files.write(a, SyntheticPdfFactory.createDiverse(2));
+            Files.write(b, SyntheticPdfFactory.createDiverse(3));
+            assertFalse(a.getFileSystem().equals(FileSystems.getDefault()),
+                    "test path must live on a non-default filesystem");
+            int expectedPages;
+            try (PdfDocument aDoc = PdfDocument.open(Files.readAllBytes(a));
+                 PdfDocument bDoc = PdfDocument.open(Files.readAllBytes(b))) {
+                expectedPages = aDoc.pageCount() + bDoc.pageCount();
+            }
+
+            try (PdfDocument merged = PdfMerge.mergeFiles(List.of(a, b))) {
+                assertEquals(expectedPages, merged.pageCount(),
+                        "non-default filesystem paths must merge through the byte fallback");
+            }
         }
     }
 
