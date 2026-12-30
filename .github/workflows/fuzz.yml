@@ -154,13 +154,13 @@ jobs:
           mkdir -p native/build-fuzz/filter-corpus
           mkdir -p native/build-fuzz/document-ops-corpus native/build-fuzz/redact-corpus native/build-fuzz/io-cache-corpus
           python3 - <<'PY'
-import pathlib
-out = pathlib.Path("native/build-fuzz/io-cache-corpus")
-for mode in range(16):
-    ops = bytes([(i * 17) & 0xFF for i in range(64)])
-    payload = bytes([(i * 31 + mode) & 0xFF for i in range(4096)])
-    (out / f"io_mode_{mode:02d}.bin").write_bytes(bytes([mode, 16, 0, 0]) + ops + payload)
-PY
+          import pathlib
+          out = pathlib.Path("native/build-fuzz/io-cache-corpus")
+          for mode in range(16):
+              ops = bytes([(i * 17) & 0xFF for i in range(64)])
+              payload = bytes([(i * 31 + mode) & 0xFF for i in range(4096)])
+              (out / f"io_mode_{mode:02d}.bin").write_bytes(bytes([mode, 16, 0, 0]) + ops + payload)
+          PY
           # One valid seed per simple filter: A85, ASCIIHex, RunLength, Flate.
           printf '\00087cURD]~>' > native/build-fuzz/filter-corpus/ascii85.seed
           printf '\0064142>' > native/build-fuzz/filter-corpus/asciihex.seed

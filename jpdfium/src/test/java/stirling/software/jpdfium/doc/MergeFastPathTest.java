@@ -1,6 +1,7 @@
 package stirling.software.jpdfium.doc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,6 +11,7 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -24,13 +26,16 @@ import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSObject;
 import org.apache.pdfbox.cos.COSObjectKey;
+import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationUnknown;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -124,6 +129,92 @@ class MergeFastPathTest {
     }
 
     @Test
+    void applyRedactionMethodsInvalidateSourceBytesBeforeMerge() throws Exception {
+        // Pre-bake a REDACT annotation into the input PDF so PdfDocument.open(bytes)
+        // starts at contentGeneration == 0 with retained sourceBytes and no prior
+        // rawHandle() calls masking mutation tracking.
+        byte[] withRedactAnnot = pdfWithExistingRedactAnnotation("TOP_SECRET_TOKEN");
+
+        try (PdfDocument docSingle = PdfDocument.open(withRedactAnnot)) {
+            assertEquals(0, docSingle.contentGeneration());
+            try (PdfPage page = docSingle.page(0)) {
+                page.applyRedaction(0);
+            }
+            assertTrue(docSingle.contentGeneration() > 0,
+                    "applyRedaction must invalidate original sourceBytes");
+            byte[] merged = PdfMerger.mergeDocuments(docSingle);
+            assertNotNull(merged);
+            try (PdfDocument reopened = PdfDocument.open(merged);
+                    PdfPage page = reopened.page(0)) {
+                assertFalse(page.extractText().contains("TOP_SECRET_TOKEN"),
+                        "merge must not restore redacted text after applyRedaction");
+            }
+        }
+
+        try (PdfDocument docAll = PdfDocument.open(withRedactAnnot)) {
+            assertEquals(0, docAll.contentGeneration());
+            try (PdfPage page = docAll.page(0)) {
+                assertTrue(page.applyRedactions());
+            }
+            assertTrue(docAll.contentGeneration() > 0,
+                    "applyRedactions must invalidate original sourceBytes");
+            byte[] merged = PdfMerger.mergeDocuments(docAll);
+            assertNotNull(merged);
+            try (PdfDocument reopened = PdfDocument.open(merged);
+                    PdfPage page = reopened.page(0)) {
+                assertFalse(page.extractText().contains("TOP_SECRET_TOKEN"),
+                        "merge must not restore redacted text after applyRedactions");
+            }
+        }
+    }
+
+    @Test
+    void imageDeduplicationDoesNotCollideOnDelimiterKeys() throws Exception {
+        // Construct two image XObjects with identical raw bytes whose decoded
+        // dictionary keys would produce the exact same unescaped "k=v;" string:
+        //   A: /W=0, /Width=1, /Width=2;/Z=3
+        //   B: /W=0;/Width=1, /Width=2, /Z=3
+        byte[] raw = new byte[] {0x10, 0x20};
+        byte[] pdfA = collidingImagePdf(1, raw, true);
+        byte[] pdfB = collidingImagePdf(2, raw, false);
+
+        byte[] merged = PdfMerger.mergeBytes(List.of(pdfA, pdfB));
+        assertNotNull(merged);
+        try (PDDocument pd = Loader.loadPDF(merged)) {
+            assertEquals(2, pd.getNumberOfPages());
+            COSObjectKey key0 = null;
+            COSObjectKey key1 = null;
+            int width0 = -1;
+            int width1 = -1;
+            for (int p = 0; p < 2; p++) {
+                PDPage page = pd.getPage(p);
+                COSDictionary xobjs = page.getResources().getCOSObject()
+                        .getCOSDictionary(COSName.XOBJECT);
+                assertNotNull(xobjs);
+                COSName name = xobjs.keySet().iterator().next();
+                COSBase rawItem = xobjs.getItem(name);
+                COSObjectKey key = rawItem instanceof COSObject obj ? obj.getKey() : null;
+                var xobj = page.getResources().getXObject(name);
+                assertTrue(xobj instanceof PDImageXObject);
+                int w = ((PDImageXObject) xobj).getWidth();
+                if (p == 0) {
+                    key0 = key;
+                    width0 = w;
+                } else {
+                    key1 = key;
+                    width1 = w;
+                }
+            }
+            assertEquals(1, width0, "first image must keep /Width 1");
+            assertEquals(2, width1, "second image must keep /Width 2");
+            assertNotNull(key0);
+            assertNotNull(key1);
+            assertFalse(key0.equals(key1),
+                    "images with distinct dimensions must never deduplicate onto one object");
+        }
+    }
+
+    @Test
     void modifiedDocumentUsesLiveStateNotStaleSourceBytes() throws Exception {
         byte[] original = singlePagePdf("Original");
         try (PdfDocument doc = PdfDocument.open(original)) {
@@ -208,6 +299,56 @@ class MergeFastPathTest {
             cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
             cs.showText(text);
             cs.endText();
+        }
+    }
+
+    private static byte[] pdfWithExistingRedactAnnotation(String secret) throws Exception {
+        try (PDDocument doc = new PDDocument();
+                ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            doc.addPage(page);
+            writeTextPage(doc, page, secret);
+            COSDictionary annotDict = new COSDictionary();
+            annotDict.setName(COSName.TYPE, "Annot");
+            annotDict.setName(COSName.SUBTYPE, "Redact");
+            PDAnnotationUnknown redactAnnot = new PDAnnotationUnknown(annotDict);
+            redactAnnot.setRectangle(new PDRectangle(60, 690, 260, 30));
+            page.getAnnotations().add(redactAnnot);
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    private static byte[] collidingImagePdf(int width, byte[] rawPixels, boolean variantA)
+            throws Exception {
+        try (PDDocument doc = new PDDocument();
+                ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            doc.addPage(page);
+            COSStream imgStream = doc.getDocument().createCOSStream();
+            imgStream.setName(COSName.TYPE, "XObject");
+            imgStream.setName(COSName.SUBTYPE, "Image");
+            imgStream.setInt(COSName.WIDTH, width);
+            imgStream.setInt(COSName.HEIGHT, 1);
+            imgStream.setInt(COSName.BITS_PER_COMPONENT, 8);
+            imgStream.setName(COSName.COLORSPACE, "DeviceGray");
+            if (variantA) {
+                imgStream.setInt(COSName.getPDFName("W"), 0);
+                imgStream.setInt(COSName.getPDFName("Width=2;/Z"), 3);
+            } else {
+                imgStream.setInt(COSName.getPDFName("W=0;/Width"), 1);
+                imgStream.setInt(COSName.getPDFName("Z"), 3);
+            }
+            try (OutputStream os = imgStream.createRawOutputStream()) {
+                os.write(rawPixels);
+            }
+            PDResources resources = new PDResources();
+            COSDictionary xobjs = new COSDictionary();
+            xobjs.setItem(COSName.getPDFName("Im0"), imgStream);
+            resources.getCOSObject().setItem(COSName.XOBJECT, xobjs);
+            page.setResources(resources);
+            doc.save(out);
+            return out.toByteArray();
         }
     }
 

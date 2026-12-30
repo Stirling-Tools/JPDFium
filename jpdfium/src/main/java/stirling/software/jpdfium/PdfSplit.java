@@ -285,6 +285,9 @@ public final class PdfSplit {
                 FileExtract extracted = extractToTemp(extractFrom, pageIndices, remappedBookmarks, options);
                 if (extracted.part() != null) return extracted.part();
                 rejected = extracted.rejected();
+            } catch (JPDFiumException e) {
+                if (isSaveRefusal(e)) throw e;
+                // Fall through to the in-memory paths below
             } catch (Exception _) {
                 // Fall through to the in-memory paths below
             } finally {
@@ -392,6 +395,9 @@ public final class PdfSplit {
                 FileExtract extracted = extractToTemp(extractFrom, pageIndices, remappedBookmarks, options);
                 if (extracted.part() != null) return extracted.part();
                 rejected = extracted.rejected();
+            } catch (JPDFiumException e) {
+                if (isSaveRefusal(e)) throw e;
+                // Fall through to the in-memory paths below
             } catch (Exception _) {
                 // Fall through to the in-memory paths below
             } finally {
@@ -730,7 +736,14 @@ public final class PdfSplit {
         }
     }
 
+    private static boolean isSaveRefusal(JPDFiumException e) {
+        return e.isRedactIncomplete() || e.isUncommittedMarks();
+    }
+
     private static Path reusableSource(PdfDocument doc, StorageOptions options) {
+        if (doc.isContentModified() || doc.contentGeneration() != 0) {
+            return null;
+        }
         Path src = doc.sourcePath();
         return src != null && options.reuseSourceFile() && Files.isReadable(src) ? src : null;
     }

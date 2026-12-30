@@ -266,7 +266,8 @@ class SplitFastPathTest {
     @Test
     void parallelFailureRollsBackCreatedOutputs(@TempDir Path tmp) throws Exception {
         assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
-        assumeTrue(QpdfLib.isExtractRangesFilesSupported(), "needs multi-range qpdf extract symbol");
+        assumeTrue(QpdfLib.isExtractRangesFilesExSupported(),
+                "needs deterministic worker-controlled multi-range qpdf extract symbol");
         Path source = tmp.resolve("source.pdf");
         Files.write(source, textPdf(4));
 
@@ -283,20 +284,44 @@ class SplitFastPathTest {
         lastPages[7] = 99;
         Files.writeString(outputs.get(0), "keep");
 
-        int written = QpdfLib.extractRangesToFiles(source, firstPages, lastPages, outputs, false);
-        if (Runtime.getRuntime().availableProcessors() > 1) {
-            assertEquals(-1, written, "parallel failure must return -1");
-            assertEquals("keep", Files.readString(outputs.get(0)),
-                    "failed parallel split must not overwrite an existing output");
-            for (int i = 1; i < count; i++) {
-                assertFalse(Files.exists(outputs.get(i)),
-                        "failed parallel split must roll back output " + i);
-            }
-        } else {
-            // Single-core hosts take the serial path, which completes the valid
-            // prefix (0..6) before rejecting out-of-range page 99 on range 7.
-            assertEquals(7, written, "serial fallback writes valid prefix before failing");
-            assertFalse(Files.exists(outputs.get(7)), "failing range must not be created");
+        int written = QpdfLib.extractRangesToFiles(source, firstPages, lastPages, outputs, false, 2);
+        assertEquals(-1, written, "parallel failure must return -1");
+        assertEquals("keep", Files.readString(outputs.get(0)),
+                "failed parallel split must not overwrite an existing output");
+        for (int i = 1; i < count; i++) {
+            assertFalse(Files.exists(outputs.get(i)),
+                    "failed parallel split must roll back output " + i);
         }
+    }
+
+    @Test
+    void serialFailureWritesValidPrefixWithoutRollback(@TempDir Path tmp) throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        assumeTrue(QpdfLib.isExtractRangesFilesExSupported(),
+                "needs deterministic worker-controlled multi-range qpdf extract symbol");
+        Path source = tmp.resolve("source.pdf");
+        Files.write(source, textPdf(4));
+
+        int count = 8;
+        int[] firstPages = new int[count];
+        int[] lastPages = new int[count];
+        List<Path> outputs = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            firstPages[i] = i % 4;
+            lastPages[i] = i % 4;
+            outputs.add(tmp.resolve("serial-" + i + ".pdf"));
+        }
+        firstPages[7] = 99;
+        lastPages[7] = 99;
+
+        int written = QpdfLib.extractRangesToFiles(source, firstPages, lastPages, outputs, false, 1);
+        assertEquals(7, written, "serial execution writes valid prefix before failing");
+        for (int i = 0; i < 7; i++) {
+            assertTrue(Files.exists(outputs.get(i)), "prefix output " + i + " must exist");
+            try (PDDocument part = Loader.loadPDF(outputs.get(i).toFile())) {
+                assertEquals(1, part.getNumberOfPages());
+            }
+        }
+        assertFalse(Files.exists(outputs.get(7)), "failing range must not be created");
     }
 }

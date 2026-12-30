@@ -926,8 +926,13 @@ public final class PdfPage implements AutoCloseable {
                              boolean wholeWord, boolean useRegex, boolean removeContent) {
         ensureOpen();
         requireContentRemoval(removeContent);
-        JpdfiumLib.redactWords(handle, words, argbColor, padding, wholeWord, useRegex, true);
-        ownerDoc.markContentModified();
+        try {
+            JpdfiumLib.redactWords(handle, words, argbColor, padding, wholeWord, useRegex, true);
+            ownerDoc.markContentModified();
+        } catch (JPDFiumException e) {
+            if (e.isRedactIncomplete() || e.isContentMutated()) ownerDoc.markContentModified();
+            throw e;
+        }
     }
 
     /**
@@ -1518,7 +1523,23 @@ public final class PdfPage implements AutoCloseable {
      */
     public int applyRedaction(int annotIndex) {
         ensureOpen();
-        return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        try {
+            int removed = EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+            markRedacted();
+            return removed;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            if (!(t instanceof UnsupportedOperationException)) {
+                try {
+                    markRedacted();
+                } catch (Throwable markFailure) {
+                    NativeRuntime.rethrowFatal(markFailure);
+                    t.addSuppressed(markFailure);
+                }
+            }
+            if (t instanceof RuntimeException re) throw re;
+            throw new JPDFiumException("applyRedaction failed", t);
+        }
     }
 
     /**
@@ -1528,7 +1549,25 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean applyRedactions() {
         ensureOpen();
-        return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        try {
+            boolean applied = EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+            if (applied) {
+                markRedacted();
+            }
+            return applied;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            if (!(t instanceof UnsupportedOperationException)) {
+                try {
+                    markRedacted();
+                } catch (Throwable markFailure) {
+                    NativeRuntime.rethrowFatal(markFailure);
+                    t.addSuppressed(markFailure);
+                }
+            }
+            if (t instanceof RuntimeException re) throw re;
+            throw new JPDFiumException("applyRedactions failed", t);
+        }
     }
 
     /**

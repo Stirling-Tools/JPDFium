@@ -1496,6 +1496,13 @@ extern "C" JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages_file(const char*, c
     return -1;
 }
 
+extern "C" JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files_ex(const char*, const int32_t*,
+                                                                       const int32_t*, int32_t,
+                                                                       const char* const*,
+                                                                       int32_t) noexcept {
+    return -1;
+}
+
 static uint64_t g_stub_raw_doc = 0;
 
 int64_t jpdfium_doc_raw_handle(int64_t) noexcept {

@@ -19,6 +19,7 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure.PDMarkInfo;
+import org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure.PDStructureElement;
 import org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure.PDStructureTreeRoot;
 import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
 import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
@@ -36,6 +37,7 @@ import stirling.software.jpdfium.doc.PdfPageReorder;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.model.SaveOptions;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.QpdfLib;
 
@@ -98,10 +100,13 @@ class NextTierFastPathTest {
                 assertEquals(3, reopened.pageCount());
             }
 
-            // Streaming incremental save enforces maxOutputBytes before publishing.
+            // Streaming incremental save enforces maxOutputBytes before publishing
+            // and preserves the native ERR_TOO_LARGE status code.
             Path cappedOut = tempDir.resolve("inc-capped.pdf");
-            assertThrows(JPDFiumException.class,
+            JPDFiumException cappedEx = assertThrows(JPDFiumException.class,
                     () -> doc.saveIncremental(cappedOut, SaveOptions.maxOutputBytes(64)));
+            assertEquals(JpdfiumLib.ERR_TOO_LARGE, cappedEx.nativeCode(),
+                    "capped incremental save must preserve ERR_TOO_LARGE");
             assertTrue(!Files.exists(cappedOut), "capped incremental save must not publish");
 
             try (PdfPage page = doc.page(0)) {
@@ -124,7 +129,8 @@ class NextTierFastPathTest {
             PDMarkInfo markInfo = new PDMarkInfo();
             markInfo.setMarked(true);
             pd.getDocumentCatalog().setMarkInfo(markInfo);
-            pd.getDocumentCatalog().setStructureTreeRoot(new PDStructureTreeRoot());
+            PDStructureTreeRoot structRoot = new PDStructureTreeRoot();
+            pd.getDocumentCatalog().setStructureTreeRoot(structRoot);
 
             for (int i = 0; i < 3; i++) {
                 PDPage page = new PDPage(PDRectangle.A4);
@@ -142,6 +148,11 @@ class NextTierFastPathTest {
                 dest.setPage(page);
                 item.setDestination(dest);
                 outline.addLast(item);
+                if (i == 0) {
+                    PDStructureElement para = new PDStructureElement("P", structRoot);
+                    para.setPage(page);
+                    structRoot.appendKid(para);
+                }
             }
             // Empty user password with owner password -> encrypted PDF readable by default probe.
             AccessPermission ap = new AccessPermission();
@@ -172,6 +183,37 @@ class NextTierFastPathTest {
                         "reorder must preserve /StructTreeRoot");
                 assertTrue(catalog.containsKey(COSName.MARK_INFO),
                         "reorder must preserve /MarkInfo");
+                // Verify bookmark destinations follow the moved page objects:
+                // original [0, 1, 2] -> reordered [2, 0, 1], so Chapter 3 -> 0,
+                // Chapter 1 -> 1, Chapter 2 -> 2.
+                PDDocumentOutline outOutline = pd.getDocumentCatalog().getDocumentOutline();
+                assertTrue(outOutline != null);
+                int seenItems = 0;
+                for (PDOutlineItem item : outOutline.children()) {
+                    PDPage target = item.findDestinationPage(pd);
+                    assertTrue(target != null, "outline destination must resolve: " + item.getTitle());
+                    int targetIdx = pd.getPages().indexOf(target);
+                    int expectedIdx = switch (item.getTitle()) {
+                        case "Chapter 3" -> 0;
+                        case "Chapter 1" -> 1;
+                        case "Chapter 2" -> 2;
+                        default -> -1;
+                    };
+                    assertEquals(expectedIdx, targetIdx,
+                            "bookmark " + item.getTitle() + " must follow its page");
+                    seenItems++;
+                }
+                assertEquals(3, seenItems);
+                // Verify the populated structure element's /Pg reference still
+                // points to original page 0 (now at index 1).
+                PDStructureTreeRoot outStruct = pd.getDocumentCatalog().getStructureTreeRoot();
+                assertTrue(outStruct != null && !outStruct.getKids().isEmpty());
+                Object firstKid = outStruct.getKids().getFirst();
+                assertTrue(firstKid instanceof PDStructureElement);
+                PDPage structPage = ((PDStructureElement) firstKid).getPage();
+                assertTrue(structPage != null, "structure element /Pg must resolve");
+                assertEquals(1, pd.getPages().indexOf(structPage),
+                        "structure element must follow original page 0 to index 1");
                 PDFTextStripper stripper = new PDFTextStripper();
                 stripper.setStartPage(1);
                 stripper.setEndPage(1);

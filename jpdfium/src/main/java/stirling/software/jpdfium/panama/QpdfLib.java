@@ -438,6 +438,12 @@ public final class QpdfLib {
             "jpdfium_qpdf_extract_ranges_files",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
 
+    private static final MethodHandle EXTRACT_RANGES_FILES_EX_HANDLE =
+            Symbols.downcallOptionalUnguarded(
+                    "jpdfium_qpdf_extract_ranges_files_ex",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS,
+                            JAVA_INT));
+
     private static final MethodHandle SANITIZE_FILE_HANDLE = Symbols.downcallOptionalUnguarded(
             "jpdfium_qpdf_sanitize_file", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
     private static final MethodHandle ENCRYPT_FILE_HANDLE = Symbols.downcallOptionalUnguarded(
@@ -1175,10 +1181,22 @@ public final class QpdfLib {
         }
     }
 
+    public static boolean isExtractRangesFilesExSupported() {
+        return EXTRACT_RANGES_FILES_EX_HANDLE != null;
+    }
+
     public static int extractRangesToFiles(Path input, int[] firstPages, int[] lastPages,
                                            List<Path> outputs, boolean durable) {
+        return extractRangesToFiles(input, firstPages, lastPages, outputs, durable, 0);
+    }
+
+    public static int extractRangesToFiles(Path input, int[] firstPages, int[] lastPages,
+                                           List<Path> outputs, boolean durable, int maxThreads) {
         int count = outputs == null ? 0 : outputs.size();
-        if (EXTRACT_RANGES_FILES_HANDLE == null || input == null || count == 0
+        boolean useEx = EXTRACT_RANGES_FILES_EX_HANDLE != null;
+        MethodHandle handle = maxThreads > 0 ? EXTRACT_RANGES_FILES_EX_HANDLE
+                : (useEx ? EXTRACT_RANGES_FILES_EX_HANDLE : EXTRACT_RANGES_FILES_HANDLE);
+        if (handle == null || input == null || count == 0
                 || firstPages == null || lastPages == null
                 || firstPages.length != count || lastPages.length != count) {
             return -1;
@@ -1199,9 +1217,14 @@ public final class QpdfLib {
                 transactions.add(tx);
                 paths.setAtIndex(ADDRESS, i, call.cString(tx.staging().toAbsolutePath().toString()));
             }
-            int written = (int) EXTRACT_RANGES_FILES_HANDLE.invokeExact(
-                    call.cString(input.toAbsolutePath().toString()),
-                    call.copyInts(firstPages), call.copyInts(lastPages), count, paths);
+            int written = useEx
+                    ? (int) handle.invokeExact(
+                            call.cString(input.toAbsolutePath().toString()),
+                            call.copyInts(firstPages), call.copyInts(lastPages), count, paths,
+                            maxThreads)
+                    : (int) handle.invokeExact(
+                            call.cString(input.toAbsolutePath().toString()),
+                            call.copyInts(firstPages), call.copyInts(lastPages), count, paths);
             for (int i = 0; i < written; i++) {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new IOException("qpdf extract interrupted before publication");

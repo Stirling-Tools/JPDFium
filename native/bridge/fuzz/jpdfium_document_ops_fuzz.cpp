@@ -14,10 +14,20 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
 
 #include "jpdfium.h"
+
+extern "C" int32_t jpdfium_qpdf_reorder_pages(const uint8_t* input, int64_t inputLen,
+                                              const int32_t* pageIndices, int32_t pageCount,
+                                              uint8_t** output, int64_t* outputLen);
+extern "C" int32_t jpdfium_qpdf_reorder_pages_file(const char* in_path, const int32_t* pageIndices,
+                                                   int32_t pageCount, const char* out_path);
+extern "C" int32_t jpdfium_doc_save_incremental_to_file(int64_t doc, const char* path,
+                                                        int64_t max_bytes,
+                                                        int64_t* out_bytes) noexcept;
 
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -75,6 +85,28 @@ bool makeTempPath(TempFile* out) {
     out->path.assign(name.data());
     return true;
 }
+
+struct TempDir {
+    std::string path;
+    ~TempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+};
+
+bool makeTempDir(TempDir* out) {
+    const char* tmp = std::getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = "/tmp";
+    std::string pattern = std::string(tmp) + "/jpdfium-fuzz-dir-XXXXXX";
+    std::vector<char> name(pattern.begin(), pattern.end());
+    name.push_back('\0');
+    char* created = ::mkdtemp(name.data());
+    if (!created) return false;
+    out->path.assign(created);
+    return true;
+}
 #endif
 
 void ensureInit() {
@@ -101,12 +133,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     int64_t doc = 0;
     if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &doc) != JPDFIUM_OK) return 0;
 
-    int32_t pageCount = 0;
-    if (jpdfium_doc_page_count(doc, &pageCount) != JPDFIUM_OK || pageCount <= 0) {
+    int32_t rawPageCount = 0;
+    if (jpdfium_doc_page_count(doc, &rawPageCount) != JPDFIUM_OK || rawPageCount <= 0) {
         jpdfium_doc_close(doc);
         return 0;
     }
-    if (pageCount > kMaxPages) pageCount = kMaxPages;
+    const int32_t pageCount = rawPageCount > kMaxPages ? kMaxPages : rawPageCount;
 
     // Batch JPEG page replacement + one-shot verification on a separate
     // copy (the main document stays untouched for the crop operations
@@ -283,13 +315,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         TempFile inputFile;
         TempFile outputFile;
         if (makeTempFile(data, size, &inputFile) && makeTempPath(&outputFile)) {
-            auto verifyOutputFile = [](const std::string& path) {
+            auto verifyOutputFile = [](const std::string& path, int32_t expectedPages) {
                 int64_t checkDoc = 0;
-                if (jpdfium_doc_open(path.c_str(), &checkDoc) == JPDFIUM_OK && checkDoc != 0) {
-                    int32_t outPages = 0;
-                    (void)jpdfium_doc_page_count(checkDoc, &outPages);
-                    jpdfium_doc_close(checkDoc);
+                if (jpdfium_doc_open(path.c_str(), &checkDoc) != JPDFIUM_OK || checkDoc == 0) {
+                    abort();
                 }
+                int32_t outPages = 0;
+                const int32_t pcRc = jpdfium_doc_page_count(checkDoc, &outPages);
+                jpdfium_doc_close(checkDoc);
+                if (pcRc != JPDFIUM_OK || outPages <= 0) abort();
+                if (expectedPages > 0 && outPages != expectedPages) abort();
             };
             const int32_t optimizeFlags = static_cast<int32_t>(data[8] & 0xFF);
             const int32_t compressionLevel =
@@ -301,51 +336,96 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             if (jpdfium_qpdf_optimize_file(inputFile.path.c_str(), outputFile.path.c_str(),
                                            optimizeFlags, objectStreamMode, streamDataMode,
                                            decodeLevel) == JPDFIUM_OK) {
-                verifyOutputFile(outputFile.path);
+                verifyOutputFile(outputFile.path, 0);
             }
             if (jpdfium_qpdf_optimize_ex_file(
                     inputFile.path.c_str(), outputFile.path.c_str(),
                     optimizeFlags | JPDFIUM_QPDF_RECOMPRESS_FLATE | JPDFIUM_QPDF_COMPRESS_STREAMS,
                     compressionLevel, objectStreamMode, streamDataMode, decodeLevel,
                     jpegQuality) == JPDFIUM_OK) {
-                verifyOutputFile(outputFile.path);
+                verifyOutputFile(outputFile.path, 0);
             }
             if (jpdfium_qpdf_sanitize_file(inputFile.path.c_str(), outputFile.path.c_str(),
                                            flags) == JPDFIUM_OK) {
-                verifyOutputFile(outputFile.path);
+                verifyOutputFile(outputFile.path, 0);
             }
             const char* mergePaths[3] = {inputFile.path.c_str(), inputFile.path.c_str(),
                                          inputFile.path.c_str()};
             if (jpdfium_qpdf_merge_files(mergePaths, 3, outputFile.path.c_str()) == JPDFIUM_OK) {
-                verifyOutputFile(outputFile.path);
+                verifyOutputFile(outputFile.path, 0);
             }
             if (jpdfium_qpdf_extract_pages_file(inputFile.path.c_str(), indices, requested,
                                                 outputFile.path.c_str()) == JPDFIUM_OK) {
-                verifyOutputFile(outputFile.path);
+                verifyOutputFile(outputFile.path, requested);
+            }
+            // In-place QPDF page reorder (both memory and file entry points)
+            // with a bounded deterministic permutation of all pages.
+            if (rawPageCount <= kMaxPages) {
+                std::vector<int32_t> perm(static_cast<size_t>(rawPageCount));
+                for (int32_t i = 0; i < rawPageCount; ++i) perm[static_cast<size_t>(i)] = i;
+                for (int32_t i = rawPageCount - 1; i > 0; --i) {
+                    const int32_t j =
+                        static_cast<int32_t>(data[static_cast<size_t>(i) % size] % (i + 1));
+                    std::swap(perm[static_cast<size_t>(i)], perm[static_cast<size_t>(j)]);
+                }
+                uint8_t* reordered = nullptr;
+                int64_t reorderedLen = 0;
+                if (jpdfium_qpdf_reorder_pages(data, static_cast<int64_t>(size), perm.data(),
+                                               rawPageCount, &reordered,
+                                               &reorderedLen) == JPDFIUM_OK) {
+                    if (!reordered || reorderedLen <= 0) abort();
+                    int64_t checkDoc = 0;
+                    if (jpdfium_doc_open_bytes(reordered, reorderedLen, &checkDoc) != JPDFIUM_OK ||
+                        checkDoc == 0) {
+                        abort();
+                    }
+                    int32_t outPages = 0;
+                    const int32_t pcRc = jpdfium_doc_page_count(checkDoc, &outPages);
+                    jpdfium_doc_close(checkDoc);
+                    freeBuffer(reordered);
+                    if (pcRc != JPDFIUM_OK || outPages != rawPageCount) abort();
+                }
+                if (jpdfium_qpdf_reorder_pages_file(inputFile.path.c_str(), perm.data(),
+                                                    rawPageCount,
+                                                    outputFile.path.c_str()) == JPDFIUM_OK) {
+                    verifyOutputFile(outputFile.path, rawPageCount);
+                }
             }
             // Exercise multi-range extraction across both serial (2 ranges) and
-            // parallel (8 distinct ranges) execution paths.
-            const int32_t rangeCount = (data[14] & 1) ? 8 : 2;
-            TempFile rangeOuts[8];
-            int32_t firsts[8] = {};
-            int32_t lasts[8] = {};
-            const char* rangePaths[8] = {};
-            bool rangesReady = true;
-            for (int32_t r = 0; r < rangeCount; ++r) {
-                if (!makeTempPath(&rangeOuts[r])) {
-                    rangesReady = false;
-                    break;
+            // parallel (8 absent destinations in a private temp dir) paths.
+            TempDir rangeDir;
+            if (makeTempDir(&rangeDir)) {
+                const int32_t rangeCount = (data[14] & 1) ? 8 : 2;
+                std::string rangeOutStrings[8];
+                int32_t firsts[8] = {};
+                int32_t lasts[8] = {};
+                const char* rangePaths[8] = {};
+                for (int32_t r = 0; r < rangeCount; ++r) {
+                    rangeOutStrings[r] = rangeDir.path + "/part-" + std::to_string(r) + ".pdf";
+                    const int32_t pIdx = pageCount > 0 ? (r % pageCount) : 0;
+                    firsts[r] = pIdx;
+                    lasts[r] = pIdx;
+                    rangePaths[r] = rangeOutStrings[r].c_str();
                 }
-                const int32_t pIdx = pageCount > 0 ? (r % pageCount) : 0;
-                firsts[r] = pIdx;
-                lasts[r] = pIdx;
-                rangePaths[r] = rangeOuts[r].path.c_str();
-            }
-            if (rangesReady) {
                 const int32_t rangeWritten = jpdfium_qpdf_extract_ranges_files(
                     inputFile.path.c_str(), firsts, lasts, rangeCount, rangePaths);
                 for (int32_t r = 0; r < rangeWritten && r < rangeCount; ++r) {
-                    verifyOutputFile(rangeOuts[r].path);
+                    verifyOutputFile(rangeOutStrings[r], lasts[r] - firsts[r] + 1);
+                }
+            }
+            // Streaming incremental save to file (both uncapped and byte-capped).
+            {
+                TempFile incOut;
+                if (makeTempPath(&incOut)) {
+                    int64_t incFileBytes = 0;
+                    const int64_t cap =
+                        (data[13] & 1) ? static_cast<int64_t>(64 + (data[12] & 0x7F)) : 0;
+                    const int32_t incRc = jpdfium_doc_save_incremental_to_file(
+                        doc, incOut.path.c_str(), cap, &incFileBytes);
+                    if (incRc == JPDFIUM_OK) {
+                        if (incFileBytes <= 0 || (cap > 0 && incFileBytes > cap)) abort();
+                        verifyOutputFile(incOut.path, rawPageCount);
+                    }
                 }
             }
         }

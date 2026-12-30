@@ -41,6 +41,9 @@ import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.doc.ActionType;
 import stirling.software.jpdfium.doc.Bookmark;
 import stirling.software.jpdfium.doc.PdfBookmarkEditor;
+import stirling.software.jpdfium.exception.RedactIncompleteException;
+import stirling.software.jpdfium.exception.UncommittedMarksException;
+import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.model.StorageOptions;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.QpdfLib;
@@ -487,5 +490,35 @@ class PdfMergeSplitPreservationTest {
             bytesBookmarks = check.bookmarks().size();
         }
         assertEquals(bytesBookmarks, fileBookmarks, "bookmark count must agree between merge paths");
+    }
+
+    @Test
+    void extractPageRangeRefusesIncompleteAndUncommittedRedactionsInAutoAndMemory() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        byte[] src = SyntheticPdfFactory.createDiverse(2);
+
+        try (PdfDocument uncommitted = PdfDocument.open(src)) {
+            try (PdfPage page = uncommitted.page(0)) {
+                page.markRedactRegion(Rect.of(50, 700, 120, 24), 0xFF000000);
+            }
+            assertThrows(UncommittedMarksException.class,
+                    () -> PdfSplit.extractPageRange(uncommitted, 0, 0, StorageOptions.defaults()),
+                    "AUTO extract must propagate uncommitted-marks save refusal");
+            assertThrows(UncommittedMarksException.class,
+                    () -> PdfSplit.extractPageRange(uncommitted, 0, 0, MEMORY_ONLY),
+                    "MEMORY extract must propagate uncommitted-marks save refusal");
+        }
+
+        try (PdfDocument incomplete = PdfDocument.open(src)) {
+            try (PdfPage page = incomplete.page(0)) {
+                page.markRedactionIncomplete();
+            }
+            assertThrows(RedactIncompleteException.class,
+                    () -> PdfSplit.extractPageRange(incomplete, 0, 0, StorageOptions.defaults()),
+                    "AUTO extract must propagate incomplete-redaction save refusal");
+            assertThrows(RedactIncompleteException.class,
+                    () -> PdfSplit.extractPageRange(incomplete, 0, 0, MEMORY_ONLY),
+                    "MEMORY extract must propagate incomplete-redaction save refusal");
+        }
     }
 }

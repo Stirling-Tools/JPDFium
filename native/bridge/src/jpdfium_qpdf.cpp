@@ -217,16 +217,24 @@ std::string canonicalImageDict(QPDFObjectHandle const& dict) {
         // merge sources (regenerating it on write), and sameImage() compares
         // exact raw byte length and content.
         if (key == "/Length") continue;
-        out += key;
-        out += '=';
         QPDFObjectHandle val = dict.getKey(key);
+        std::string valStr;
         if (!val.isStream() && val.isIndirect() &&
             (val.isInteger() || val.isReal() || val.isName() || val.isBool() || val.isNull() ||
              val.isString())) {
-            out += val.unparseResolved();
+            valStr = val.unparseResolved();
         } else {
-            out += val.unparse();
+            valStr = val.unparse();
         }
+        // Length-prefix both decoded key names and serialized values so keys
+        // containing '=' or ';' cannot collide across entry boundaries.
+        out += std::to_string(key.size());
+        out += ':';
+        out += key;
+        out += '=';
+        out += std::to_string(valStr.size());
+        out += ':';
+        out += valStr;
         out += ';';
     }
     return out;
@@ -3957,13 +3965,14 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages(const uint8_t* input, int64_t 
     }
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
-                                                         const int32_t* firstPages,
-                                                         const int32_t* lastPages,
-                                                         int32_t rangeCount,
-                                                         const char* const* out_paths) {
+extern "C" JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files_ex(
+    const char* in_path, const int32_t* firstPages, const int32_t* lastPages, int32_t rangeCount,
+    const char* const* out_paths, int32_t maxThreads) {
     if (!in_path || !firstPages || !lastPages || rangeCount <= 0 || !out_paths) return -1;
-    if (rangeCount >= 8) {
+    const int32_t hwThreads =
+        static_cast<int32_t>(std::max(1u, std::thread::hardware_concurrency()));
+    const int32_t threadBudget = maxThreads > 0 ? maxThreads : hwThreads;
+    if (rangeCount >= 8 && threadBudget > 1) {
         try {
             std::set<std::string> seen;
             bool distinctDisposableOutputs = true;
@@ -4000,9 +4009,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
                     createdByUs[static_cast<size_t>(i)] = true;
                 }
             }
-            int32_t numThreads = std::min<int32_t>(
-                {rangeCount / 4,
-                 static_cast<int32_t>(std::max(1u, std::thread::hardware_concurrency())), 4});
+            int32_t numThreads = std::min<int32_t>({rangeCount / 4, threadBudget, 4});
             if (distinctDisposableOutputs && numThreads > 1) {
                 std::atomic<bool> failed{false};
                 std::vector<std::atomic<bool>> succeeded(static_cast<size_t>(rangeCount));
@@ -4094,6 +4101,15 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
         std::fprintf(stderr, "jpdfium qpdf extract ranges: unknown error\n");
     }
     return written;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
+                                                         const int32_t* firstPages,
+                                                         const int32_t* lastPages,
+                                                         int32_t rangeCount,
+                                                         const char* const* out_paths) {
+    return jpdfium_qpdf_extract_ranges_files_ex(in_path, firstPages, lastPages, rangeCount,
+                                                out_paths, 0);
 }
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages(const uint8_t* input, int64_t inputLen,
@@ -4447,6 +4463,13 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_reorder_pages(const uint8_t*, int64_t, const
                                                   uint8_t** output, int64_t* outputLen) {
     if (output) *output = nullptr;
     if (outputLen) *outputLen = 0;
+    return -1;
+}
+
+extern "C" JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files_ex(const char*, const int32_t*,
+                                                                       const int32_t*, int32_t,
+                                                                       const char* const*,
+                                                                       int32_t) {
     return -1;
 }
 

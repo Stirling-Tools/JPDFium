@@ -1886,18 +1886,20 @@ extern "C" JPDFIUM_EXPORT int32_t jpdfium_doc_save_incremental_to_file(
     if (w->core->contentRedacted) return JPDFIUM_ERR_REDACTED_SAVE;
     if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
 
+    struct SaveFailure {
+        int32_t rc;
+    };
     try {
         int64_t written = 0;
-        int32_t writeRc = JPDFIUM_OK;
         std::string error;
 #if !defined(_WIN32)
         const bool ok = jpdfium_staging::WriteAndPublishFd(
             path,
             [&](int fd, const char*) {
-                writeRc =
+                const int32_t writeRc =
                     jpdfium_io::SavePdfToFd(w->core->doc, fd, max_bytes, written, FPDF_INCREMENTAL);
                 if (writeRc != JPDFIUM_OK) {
-                    throw std::runtime_error("incremental save to fd failed");
+                    throw SaveFailure{writeRc};
                 }
             },
             &error);
@@ -1905,17 +1907,19 @@ extern "C" JPDFIUM_EXPORT int32_t jpdfium_doc_save_incremental_to_file(
         const bool ok = jpdfium_staging::WriteAndPublish(
             path,
             [&](jpdfium_staging::StagedFile& staged) {
-                writeRc = jpdfium_io::SavePdfToOpenFileNoClose(w->core->doc, staged.file, max_bytes,
-                                                               written, FPDF_INCREMENTAL);
+                const int32_t writeRc = jpdfium_io::SavePdfToOpenFileNoClose(
+                    w->core->doc, staged.file, max_bytes, written, FPDF_INCREMENTAL);
                 if (writeRc != JPDFIUM_OK) {
-                    throw std::runtime_error("incremental save to file failed");
+                    throw SaveFailure{writeRc};
                 }
             },
             &error);
 #endif
-        if (!ok) return writeRc != JPDFIUM_OK ? writeRc : JPDFIUM_ERR_IO;
+        if (!ok) return JPDFIUM_ERR_IO;
         if (out_bytes) *out_bytes = written;
         return JPDFIUM_OK;
+    } catch (const SaveFailure& e) {
+        return e.rc;
     } catch (const std::runtime_error&) {
         return JPDFIUM_ERR_IO;
     } catch (...) {
