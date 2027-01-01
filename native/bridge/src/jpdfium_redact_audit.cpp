@@ -375,6 +375,18 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
             if (!obj) continue;
             float ol, ob, or_, ot;
             if (FPDFPageObj_GetBounds(obj, &ol, &ob, &or_, &ot)) {
+                // Reject non-finite bounds anywhere. Apply the magnitude cap
+                // only when an object overlaps the keep region so finite
+                // wholly-outside paths can still be deleted cleanly.
+                constexpr float kMaxSaneCoord = 2000000.0f;
+                for (float coord : {ol, ob, or_, ot}) {
+                    if (!std::isfinite(coord)) return JPDFIUM_ERR_INVALID;
+                }
+                if (rectsOverlap(ol, ob, or_, ot, kL, kB, kR, kT)) {
+                    for (float coord : {ol, ob, or_, ot}) {
+                        if (std::abs(coord) > kMaxSaneCoord) return JPDFIUM_ERR_INVALID;
+                    }
+                }
                 pageMinX = std::min(pageMinX, ol);
                 pageMinY = std::min(pageMinY, ob);
                 pageMaxX = std::max(pageMaxX, or_);

@@ -239,8 +239,18 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
             // the name does not fit or the page has no font info; zero it so the
             // JSON never carries uninitialised stack bytes.
             std::memset(fontbuf, 0, sizeof(fontbuf));
-            FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
-            float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
+            const unsigned long nameLen =
+                FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
+            float size = 0;
+            if (nameLen > 0) {
+                size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
+            } else {
+                // No font for this char: FPDFText_GetFontSize dereferences it
+                // without a null check. The loose box is font-independent.
+                FS_RECTF looseBox{};
+                if (FPDFText_GetLooseCharBox(tp.get(), i, &looseBox))
+                    size = looseBox.top - looseBox.bottom;
+            }
 
             // Worst case is about 660 bytes: 510 of escaped font name plus
             // keys and numbers.
@@ -339,9 +349,17 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
                 l = r = b = t = 0.0;
             }
             std::memset(fontbuf, 0, sizeof(fontbuf));
-            FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
+            const unsigned long nameLen =
+                FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
             fontbuf[sizeof(fontbuf) - 1] = '\0';
-            float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
+            float size = 0;
+            if (nameLen > 0) {
+                size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
+            } else {
+                FS_RECTF looseBox{};
+                if (FPDFText_GetLooseCharBox(tp.get(), i, &looseBox))
+                    size = looseBox.top - looseBox.bottom;
+            }
 
             // Fonts repeat across long runs, so a last-font check avoids
             // the map on the common path; on a miss the durable index

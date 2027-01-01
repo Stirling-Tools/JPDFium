@@ -761,7 +761,8 @@ bool pageHasAnnotations(FPDF_PAGE page) {
 }
 
 #ifndef JPDFIUM_HAS_QPDF
-// Without qpdf, fail closed on widgets whose normal appearance PDFium cannot read.
+// Fallback fail-closed check for builds without the qpdf verdict below:
+// widgets whose normal appearance PDFium cannot read have a near-empty AP.
 bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     const int count = FPDFPage_GetAnnotCount(page);
     for (int i = 0; i < count; ++i) {
@@ -882,6 +883,143 @@ bool pageTreeLeafSafe(QPDFObjectHandle const& node, std::set<QPDFObjGen>& visite
 
 // PDFium's FPDFPage_Flatten dereferences appearance streams without a null
 // check. One save and qpdf parse yields the safe/unsafe verdict for every page.
+// qpdf's object model drops unresolved references (getKeys/unparse), so a
+// dangling appearance-state entry (a missing object) looks safe above while
+// the live document would crash FPDFPage_Flatten on the null object. The
+// PDFium-saved bytes still carry the reference textually, so scan them:
+// collect defined indirect objects, then require every reference inside an
+// /AP dictionary to be defined. Conservative: any dangling AP reference
+// marks every page unsafe (flatten fails closed).
+bool parsePdfUintAt(std::string_view text, size_t pos, uint64_t& value, size_t& end) {
+    value = 0;
+    end = pos;
+    bool any = false;
+    while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) {
+        const uint64_t digit = static_cast<uint64_t>(text[end] - '0');
+        if (value > (std::numeric_limits<uint64_t>::max() - digit) / 10u) return false;
+        value = value * 10u + digit;
+        ++end;
+        any = true;
+    }
+    return any;
+}
+
+bool parsePdfRefAt(std::string_view text, size_t pos, uint64_t& num, uint64_t& gen, size_t& end) {
+    if (!parsePdfUintAt(text, pos, num, end)) return false;
+    size_t p = end;
+    while (p < text.size() && text[p] == ' ') ++p;
+    if (p == end || p >= text.size()) return false;
+    if (!parsePdfUintAt(text, p, gen, end)) return false;
+    p = end;
+    while (p < text.size() && text[p] == ' ') ++p;
+    if (p == end || p >= text.size() || text[p] != 'R') return false;
+    if (p + 1 < text.size() && std::isalnum(static_cast<unsigned char>(text[p + 1]))) return false;
+    end = p + 1;
+    return true;
+}
+
+bool isPdfSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\0';
+}
+
+size_t findPdfDictEnd(std::string_view text, size_t dictStart) {
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for (size_t q = dictStart; q < text.size();) {
+        const char c = text[q];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == ')') {
+                inString = false;
+            }
+            ++q;
+            continue;
+        }
+        if (c == '(') {
+            inString = true;
+            ++q;
+            continue;
+        }
+        if (c == '<' && q + 1 < text.size() && text[q + 1] == '<') {
+            ++depth;
+            q += 2;
+            continue;
+        }
+        if (c == '>' && q + 1 < text.size() && text[q + 1] == '>') {
+            q += 2;
+            if (--depth == 0) return q;
+            continue;
+        }
+        ++q;
+    }
+    return std::string_view::npos;
+}
+
+bool savedBytesHaveDanglingAppearanceRefs(const std::vector<uint8_t>& bytes) {
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    std::set<std::pair<uint64_t, uint64_t>> defined;
+    // Collect indirect object headers (allowing CR or LF line starts).
+    for (size_t i = 1; i < text.size(); ++i) {
+        if ((text[i - 1] != '\n' && text[i - 1] != '\r') ||
+            !std::isdigit(static_cast<unsigned char>(text[i])))
+            continue;
+        uint64_t num = 0;
+        uint64_t gen = 0;
+        size_t end = 0;
+        size_t p = i;
+        if (!parsePdfUintAt(text, p, num, p)) continue;
+        size_t q = p;
+        while (q < text.size() && text[q] == ' ') ++q;
+        if (q == p || !parsePdfUintAt(text, q, gen, end)) continue;
+        if (text.compare(end, 4, " obj") == 0) defined.insert({num, gen});
+    }
+
+    // Check every exact /AP dictionary or indirect reference value.
+    size_t search = 0;
+    while (true) {
+        const size_t ap = text.find("/AP", search);
+        if (ap == std::string_view::npos) return false;
+        search = ap + 3;
+        if (search >= text.size() || (!isPdfSpace(text[search]) && text[search] != '<')) continue;
+        size_t valStart = search;
+        while (valStart < text.size() && isPdfSpace(text[valStart])) ++valStart;
+        if (valStart >= text.size()) return false;
+
+        if (text.compare(valStart, 2, "<<") != 0) {
+            uint64_t num = 0;
+            uint64_t gen = 0;
+            size_t end = valStart;
+            if (parsePdfRefAt(text, valStart, num, gen, end)) {
+                if (!defined.count({num, gen})) return true;
+                search = end;
+            }
+            continue;
+        }
+        const size_t dictEnd = findPdfDictEnd(text, valStart);
+        if (dictEnd == std::string_view::npos) return false;
+        for (size_t q = valStart; q < dictEnd;) {
+            if (!std::isdigit(static_cast<unsigned char>(text[q]))) {
+                ++q;
+                continue;
+            }
+            uint64_t num = 0;
+            uint64_t gen = 0;
+            size_t end = q;
+            if (parsePdfRefAt(text, q, num, gen, end) && end <= dictEnd) {
+                if (!defined.count({num, gen})) return true;
+                q = end;
+            } else {
+                ++q;
+            }
+        }
+        search = dictEnd;
+    }
+}
+
 std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
     std::vector<uint8_t> bytes;
     if (!doc || !saveFpdfBytes(doc, bytes) || bytes.empty()) return std::nullopt;
@@ -900,6 +1038,7 @@ std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
         std::vector<bool> safe;
         for (const QPDFObjectHandle& page : pdf.getAllPages())
             safe.push_back(pageAppearanceSafe(page));
+        if (savedBytesHaveDanglingAppearanceRefs(bytes)) std::fill(safe.begin(), safe.end(), false);
         return safe;
     } catch (...) {
         return std::nullopt;

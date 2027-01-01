@@ -68,12 +68,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             if (jpdfium_doc_page_count(doc, &count) == JPDFIUM_OK && count > 0) {
                 const int32_t pageIndex =
                     static_cast<int32_t>(selector % static_cast<uint32_t>(count));
+                const int32_t targetPage = (selector & 0x10) ? -1 : pageIndex;
                 int32_t fixed = 0;
-                if (selector & 0x01) (void)jpdfium_font_fix_tounicode(doc, pageIndex, &fixed);
-                if (selector & 0x02) (void)jpdfium_font_repair_widths(doc, pageIndex, &fixed);
+                if (selector & 0x01) (void)jpdfium_font_fix_tounicode(doc, targetPage, &fixed);
+                if (selector & 0x02) (void)jpdfium_font_repair_widths(doc, targetPage, &fixed);
                 if (selector & 0x04) {
                     char* fjson = nullptr;
-                    if (jpdfium_font_normalize_page(doc, pageIndex, &fjson) == JPDFIUM_OK) {
+                    if (jpdfium_font_normalize_page(doc, targetPage, &fjson) == JPDFIUM_OK) {
                         freeJson(fjson);
                     }
                 }

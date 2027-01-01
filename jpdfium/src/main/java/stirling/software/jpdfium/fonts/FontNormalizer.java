@@ -3,10 +3,12 @@ package stirling.software.jpdfium.fonts;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.model.FontType;
 import stirling.software.jpdfium.panama.FontLib;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.util.NativeJsonParser;
 
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
+import java.lang.foreign.MemorySegment;
 
 /**
  * Font normalization pipeline - fixes broken fonts that cause auto-redact failures,
@@ -53,7 +55,9 @@ public final class FontNormalizer {
      */
     public static Result normalizePage(PdfDocument doc, int pageIndex) {
         LOG.log(Level.DEBUG, "Normalizing fonts on page {0}", pageIndex);
+        MemorySegment before = doc.rawHandleForRead();
         String json = FontLib.normalizePage(doc.nativeHandle(), pageIndex);
+        refreshRawHandleIfChanged(doc, before);
         Result result = parseResultJson(json);
         LOG.log(Level.INFO,
                 "Page {0}: {1} fonts processed, {2} ToUnicode fixed, {3} widths repaired, {4} Type1 converted, {5} re-subset",
@@ -69,21 +73,14 @@ public final class FontNormalizer {
      * @return aggregated result across all pages
      */
     public static Result normalizeAll(PdfDocument doc) {
-        LOG.log(Level.DEBUG, "Normalizing all {0} pages", doc.pageCount());
-        int totalFonts = 0;
-        int totalTuc = 0;
-        int totalWidths = 0;
-        int totalType1 = 0;
-        int totalResubset = 0;
-        for (int i = 0; i < doc.pageCount(); i++) {
-            Result r = normalizePage(doc, i);
-            totalFonts += r.fontsProcessed;
-            totalTuc += r.toUnicodeFixed;
-            totalWidths += r.widthsRepaired;
-            totalType1 += r.type1Converted;
-            totalResubset += r.resubset;
-        }
-        Result total = new Result(totalFonts, totalTuc, totalWidths, totalType1, totalResubset);
+        LOG.log(Level.DEBUG, "Normalizing all {0} pages in one native pass", doc.pageCount());
+        // pageIndex -1 asks the native pipeline to collect shared resources and
+        // fonts once, then serialize/reload the document once instead of once
+        // per page.
+        MemorySegment before = doc.rawHandleForRead();
+        String json = FontLib.normalizePage(doc.nativeHandle(), -1);
+        refreshRawHandleIfChanged(doc, before);
+        Result total = parseResultJson(json);
         LOG.log(Level.INFO,
                 "Document total: {0} fonts processed, {1} ToUnicode fixed, {2} widths repaired",
                 total.fontsProcessed, total.toUnicodeFixed, total.widthsRepaired);
@@ -102,11 +99,19 @@ public final class FontNormalizer {
      * @return number of fonts repaired
      */
     public static int fixToUnicode(PdfDocument doc, int pageIndex) {
+        MemorySegment before = doc.rawHandleForRead();
         int fixed = FontLib.fixToUnicode(doc.nativeHandle(), pageIndex);
+        refreshRawHandleIfChanged(doc, before);
         if (fixed > 0) {
             LOG.log(Level.INFO, "Page {0}: fixed /ToUnicode CMap for {1} font(s)", pageIndex, fixed);
         }
         return fixed;
+    }
+
+    private static void refreshRawHandleIfChanged(PdfDocument doc, MemorySegment before) {
+        if (!JpdfiumLib.docRawHandle(doc.nativeHandle()).equals(before)) {
+            doc.refreshRawHandle();
+        }
     }
 
     /**
